@@ -372,6 +372,7 @@ def parse_config_header(path: Path) -> tuple[dict[str, Setting], list[str]]:
         "NOXTLS_PROFILE_TLS_SERVER_PKI",
         "NOXTLS_PROFILE_CRYPTO_ONLY",
         "NOXTLS_PROFILE_FIPS_LIKE",
+        "NOXTLS_PROFILE_CNSA2_TLS13",
         "NOXTLS_PROFILE_UT_ALL_FEATURES",
     ]
     for p in profile_names:

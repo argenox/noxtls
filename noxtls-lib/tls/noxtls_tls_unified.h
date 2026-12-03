@@ -107,6 +107,17 @@ typedef struct
     uint16_t maximum_record_payload;
     /** 1 when ver.pending_session holds a TLS 1.3 client session to import at connect. */
     uint8_t tls13_session_configured;
+#if NOXTLS_FEATURE_TLS13
+    noxtls_tls13_cnsa2_mode_t cnsa2_mode;
+    const struct noxtls_x509_verify_policy *tls13_peer_verify_policy;
+    const uint8_t **tls13_client_cert_chain;
+    const uint32_t *tls13_client_cert_chain_lens;
+    uint32_t tls13_client_cert_chain_count;
+#if NOXTLS_FEATURE_ML_DSA
+    const uint8_t *server_private_mldsa87;
+    const uint8_t *client_private_mldsa87;
+#endif
+#endif
     /** Protocol context (TLS 1.2 or TLS 1.3, one at a time). */
     noxtls_tls_version_context_t ver;
 } noxtls_tls_connection_t;
@@ -117,6 +128,28 @@ noxtls_return_t noxtls_tls_connection_init(noxtls_tls_connection_t *conn, tls_ro
 
 /** Initialize for a fixed TLS version only (TLS_VERSION_1_2 or TLS_VERSION_1_3). */
 noxtls_return_t noxtls_tls_connection_init_version(noxtls_tls_connection_t *conn, tls_role_t role, uint16_t version);
+
+#if NOXTLS_FEATURE_TLS13
+/** Select CNSA 2.0 behavior before starting a TLS 1.3-capable connection. */
+noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *conn,
+                                                     noxtls_tls13_cnsa2_mode_t mode);
+/** Return 1 if an established connection met the CNSA 2.0 TLS profile. */
+int noxtls_tls_connection_is_cnsa2(const noxtls_tls_connection_t *conn);
+/** Set the application-owned peer verification policy for TLS 1.3. */
+noxtls_return_t noxtls_tls_connection_set_tls13_peer_verify_policy(noxtls_tls_connection_t *conn,
+    const struct noxtls_x509_verify_policy *policy);
+/** Set application-owned client intermediates in leaf-to-root order, excluding the leaf. */
+noxtls_return_t noxtls_tls_connection_set_tls13_client_cert_chain(noxtls_tls_connection_t *conn,
+    const uint8_t **certs, const uint32_t *cert_lens, uint32_t count);
+#if NOXTLS_FEATURE_ML_DSA
+/** Set an application-owned expanded ML-DSA-87 server key before accept. */
+noxtls_return_t noxtls_tls_connection_set_server_private_mldsa87(noxtls_tls_connection_t *conn,
+    const uint8_t *key, uint32_t key_len);
+/** Set an application-owned DER client certificate and expanded ML-DSA-87 key before connect. */
+noxtls_return_t noxtls_tls_connection_set_client_cert_mldsa87(noxtls_tls_connection_t *conn,
+    const uint8_t *cert_der, uint32_t cert_len, const uint8_t *key, uint32_t key_len);
+#endif
+#endif
 
 /** Free connection and clear struct. */
 noxtls_return_t noxtls_tls_connection_free(noxtls_tls_connection_t *conn);

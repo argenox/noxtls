@@ -246,6 +246,9 @@ endif()
 
 # Post-quantum KAT suites (each gated on its NOXTLS_CFG_FEATURE_* option).
 add_subdirectory(pq)
+add_subdirectory(cnsa2_tls)
+add_subdirectory(cnsa2_pki)
+add_subdirectory(cnsa2_firmware)
 
 # Constant-time bignum / RSA / DSA regression tests (ut/pkc_ct).
 if(TARGET noxtls_pkc)

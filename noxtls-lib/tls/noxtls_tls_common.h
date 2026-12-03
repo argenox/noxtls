@@ -135,10 +135,11 @@ extern "C" {
 #define TLS_SIGSCHEME_ECDSA_BRAINPOOLP384R1_TLS13_SHA384 ((uint16_t)0x081BU)
 #define TLS_SIGSCHEME_ECDSA_BRAINPOOLP512R1_TLS13_SHA512 ((uint16_t)0x081CU)
 #define TLS_SIGSCHEME_ED25519 ((uint16_t)0x0807U)
-#define TLS_SIGSCHEME_ED448 ((uint16_t)0x0808U) /* Private-use IDs for PQ/hybrid prototyping; switch to final IANA IDs when standardized. */
-#define TLS_SIGSCHEME_MLDSA44 ((uint16_t)0xFEA0U)
-#define TLS_SIGSCHEME_MLDSA65 ((uint16_t)0xFEA1U)
-#define TLS_SIGSCHEME_MLDSA87 ((uint16_t)0xFEA2U)
+#define TLS_SIGSCHEME_ED448 ((uint16_t)0x0808U)
+/* IANA TLS SignatureScheme assignments (RFC 9881 / draft-ietf-tls-mldsa). */
+#define TLS_SIGSCHEME_MLDSA44 ((uint16_t)0x0904U)
+#define TLS_SIGSCHEME_MLDSA65 ((uint16_t)0x0905U)
+#define TLS_SIGSCHEME_MLDSA87 ((uint16_t)0x0906U)
 #define TLS_SIGSCHEME_RSA_PSS_SHA256_MLDSA44 ((uint16_t)0xFEB0U)
 #define TLS_SIGSCHEME_RSA_PSS_SHA256_MLDSA65 ((uint16_t)0xFEB1U)
 #define TLS_SIGSCHEME_RSA_PSS_SHA384_MLDSA87 ((uint16_t)0xFEB2U)
@@ -164,10 +165,10 @@ extern "C" {
 #define TLS_NAMED_GROUP_SECP521R1 ((uint16_t)25U) /* secp521r1 (NIST P-521) */
 #define TLS_NAMED_GROUP_X25519 ((uint16_t)29U) /* x25519 (Curve25519) */
 #define TLS_NAMED_GROUP_X448 ((uint16_t)30U) /* x448 (Curve448) */
-/* Private-use IDs for PQ/hybrid prototyping plus current IANA assignment where available. */
-#define TLS_NAMED_GROUP_MLKEM512 ((uint16_t)0xFE30U)
-#define TLS_NAMED_GROUP_MLKEM768 ((uint16_t)0xFE31U)
-#define TLS_NAMED_GROUP_MLKEM1024 ((uint16_t)0xFE32U)
+/* IANA TLS Supported Groups assignments for standalone FIPS 203 ML-KEM. */
+#define TLS_NAMED_GROUP_MLKEM512 ((uint16_t)0x0200U)
+#define TLS_NAMED_GROUP_MLKEM768 ((uint16_t)0x0201U)
+#define TLS_NAMED_GROUP_MLKEM1024 ((uint16_t)0x0202U)
 #define TLS_NAMED_GROUP_X25519_MLKEM512 ((uint16_t)0xFE40U)
 #define TLS_NAMED_GROUP_X25519_MLKEM768 ((uint16_t)0x11ECU)
 #define TLS_NAMED_GROUP_X25519_MLKEM768_LEGACY ((uint16_t)0xFE41U)

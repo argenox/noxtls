@@ -49,12 +49,21 @@
       "name": "FIPS-like",
       "description": "Conservative algorithm set oriented toward FIPS-style deployments."
     },
+    "NOXTLS_PROFILE_CNSA2_TLS13": {
+      "name": "CNSA 2.0 TLS 1.3",
+      "description": "Requires the CNSA 2.0 TLS profile for TLS 1.3 and optional DTLS 1.3."
+    },
     "NOXTLS_PROFILE_UT_ALL_FEATURES": {
       "name": "Unit Test (All Features)",
       "description": "Enables legacy and broad coverage for automated testing."
     }
   },
   "settings": {
+    "NOXTLS_CNSA2_TLS13": {
+      "name": "Require CNSA 2.0 for TLS",
+      "category": "tls",
+      "parent": "NOXTLS_FEATURE_TLS13"
+    },
     "NOXTLS_FEATURE_MD4": { "legacy": true, "name": "MD4" },
     "NOXTLS_FEATURE_MD5": { "legacy": true, "name": "MD5" },
     "NOXTLS_FEATURE_SHA1": { "legacy": true, "name": "SHA-1" },

@@ -64,6 +64,7 @@
  *   NOXTLS_PROFILE_TLS_SERVER_PKI
  *   NOXTLS_PROFILE_CRYPTO_ONLY
  *   NOXTLS_PROFILE_FIPS_LIKE
+ *   NOXTLS_PROFILE_CNSA2_TLS13
  *   NOXTLS_PROFILE_UT_ALL_FEATURES
  *
  * If none is defined, the build uses per-feature defaults below.
@@ -73,8 +74,57 @@
      defined(NOXTLS_PROFILE_TLS_SERVER_PKI) + \
      defined(NOXTLS_PROFILE_CRYPTO_ONLY) + \
      defined(NOXTLS_PROFILE_FIPS_LIKE) + \
+     defined(NOXTLS_PROFILE_CNSA2_TLS13) + \
      defined(NOXTLS_PROFILE_UT_ALL_FEATURES)) > 1
 #error "Only one NOXTLS_PROFILE_* may be defined at a time."
+#endif
+
+/* The CNSA TLS profile applies to all TLS 1.3 contexts in this build. */
+#if defined(NOXTLS_PROFILE_CNSA2_TLS13)
+#if defined(NOXTLS_CNSA2_TLS13) && (NOXTLS_CNSA2_TLS13 != 1)
+#error "NOXTLS_PROFILE_CNSA2_TLS13 requires NOXTLS_CNSA2_TLS13=1."
+#endif
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 1
+#endif
+#ifndef NOXTLS_FEATURE_TLS10
+#define NOXTLS_FEATURE_TLS10 0
+#endif
+#ifndef NOXTLS_FEATURE_TLS11
+#define NOXTLS_FEATURE_TLS11 0
+#endif
+#ifndef NOXTLS_FEATURE_TLS12
+#define NOXTLS_FEATURE_TLS12 0
+#endif
+#ifndef NOXTLS_FEATURE_DTLS_ECJPAKE
+#define NOXTLS_FEATURE_DTLS_ECJPAKE 0
+#endif
+#ifndef NOXTLS_FEATURE_SLH_DSA
+#define NOXTLS_FEATURE_SLH_DSA 0
+#endif
+#ifndef NOXTLS_FEATURE_FALCON
+#define NOXTLS_FEATURE_FALCON 0
+#endif
+#ifndef NOXTLS_FEATURE_SHA1
+#define NOXTLS_FEATURE_SHA1 0
+#endif
+#ifndef NOXTLS_FEATURE_MD4
+#define NOXTLS_FEATURE_MD4 0
+#endif
+#ifndef NOXTLS_FEATURE_MD5
+#define NOXTLS_FEATURE_MD5 0
+#endif
+#ifndef NOXTLS_FEATURE_ML_KEM
+#define NOXTLS_FEATURE_ML_KEM 1
+#endif
+#ifndef NOXTLS_FEATURE_ML_DSA
+#define NOXTLS_FEATURE_ML_DSA 1
+#endif
+#endif
+
+/* Require the CNSA 2.0 TLS profile for each TLS 1.3 context. */
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 0
 #endif
 
 /* Side-channel profile selection

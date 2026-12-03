@@ -94,11 +94,17 @@ function(_noxtls_add_imported_static name)
   set_target_properties("${_target}" PROPERTIES
     IMPORTED_LOCATION "${_lib_path}"
     INTERFACE_INCLUDE_DIRECTORIES "${_NOXTLS_INCLUDE_DIRS}"
+    INTERFACE_COMPILE_DEFINITIONS "@NOXTLS_SDK_COMPILE_DEFINITIONS@"
   )
 endfunction()
 
 foreach(_comp IN LISTS _NOXTLS_SUPPORTED_COMPONENTS)
   _noxtls_add_imported_static("${_comp}")
+  if(TARGET "NoxTLS::${_comp}")
+    set(NoxTLS_${_comp}_FOUND TRUE)
+  else()
+    set(NoxTLS_${_comp}_FOUND FALSE)
+  endif()
 endforeach()
 
 # Wire dependency edges (order matters for static archives).

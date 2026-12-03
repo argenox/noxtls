@@ -129,6 +129,6 @@ Deterministic hooks used by test and vector-conformance harnesses.
 
 ## Security notes
 
-- ML-DSA signature IDs currently use private-use code points for prototyping and may change when standardized IDs are available.
+- Pure ML-DSA in TLS uses IANA signature schemes 0x0904 through 0x0906.
 - Always validate `signature_len` against `noxtls_mldsa_signature_len(param)`.
 - Treat private keys and transient randomness/seed buffers as sensitive material.

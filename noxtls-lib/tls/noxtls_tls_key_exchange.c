@@ -535,6 +535,7 @@ noxtls_return_t noxtls_tls_ecdhe_compute_shared_secret_x448(tls_ecdhe_context_t 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_FEATURE_TLS12
 /**
  * @brief TLS 1.2 server: send ECDHE ServerKeyExchange (optional RSA signature over transcript prefix + params).
  * @param[in,out] ctx TLS 1.2 server context.
@@ -1051,7 +1052,9 @@ noxtls_return_t noxtls_tls12_ecdhe_recv_client_key_exchange(tls12_context_t *ctx
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/* ========== TLS 1.2 DHE (FFDHE) ========== */
+#endif /* NOXTLS_FEATURE_TLS12 */
+
+/* ========== DHE (FFDHE) context ========== */
 
 /**
  * @brief Initialize DHE context buffers for an RFC 7919 FFDHE named group.
@@ -1118,6 +1121,7 @@ noxtls_return_t noxtls_tls_dhe_context_free(tls_dhe_context_t *ctx)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_FEATURE_TLS12
 /* TLS 1.2: rsa sign (PKCS#1) in SignatureAndHashAlgorithm (RFC 5246). */
 #define TLS12_SIG_SCHEME_RSA_PKCS1 0x01U
 
@@ -2134,6 +2138,8 @@ noxtls_return_t noxtls_tls12_dhe_recv_client_key_exchange(const tls12_context_t 
     return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
 }
+
+#endif /* NOXTLS_FEATURE_TLS12 */
 
 /**
  * @brief TLS 1.3: encode one KeyShareEntry (group, length, key bytes).

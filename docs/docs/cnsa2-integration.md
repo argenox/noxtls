@@ -30,6 +30,8 @@ For a staged migration build, keep the general build profile and explicitly sele
 
 The CNSA mode and peer-verification-policy setter configure the TLS 1.3 path only. Policy values are `NOXTLS_TLS13_CNSA2_DISABLED`, `NOXTLS_TLS13_CNSA2_PREFER`, and `NOXTLS_TLS13_CNSA2_STRICT`. On a general build, `PREFER` puts CNSA 2.0 first but can still permit a TLS 1.2 connection; such a TLS 1.2 session is not CNSA-compliant and uses the application's legacy TLS 1.2 trust configuration. Strict mode requires the TLS 1.3 profile. A `NOXTLS_CNSA2_TLS13` build remains strict. Set policy before the handshake begins, check the unified setter's return value, and use `is_cnsa2()` only after the handshake to record whether that established connection met the profile. An application must not convert a failed strict handshake into a transparent classical retry. If a product deliberately permits a separate compatibility route, make it a separately configured, observable policy with customer approval and evidence.
 
+Strict connections use full certificate handshakes with 0-RTT disabled. Ticket resumption and the optional certificate-and-external-PSK authentication mode are outside this implementation. Configure peers to use the assigned standalone ML-KEM-1024 group `0x0202` and ML-DSA-87 signature scheme `0x0906`. Deployments using earlier NoxTLS private code points need to upgrade both peers.
+
 ## Identity and certificate material
 
 Configure ML-DSA-87 identity material for every endpoint role used by the application. The unified connection API includes `noxtls_tls_connection_set_server_private_mldsa87()` for server signing material and `noxtls_tls_connection_set_client_cert_mldsa87()` for client certificate material. The client setter takes a DER certificate and expanded ML-DSA-87 private key; both setters retain application-owned buffers by pointer and take explicit lengths. Preserve those buffers for the lifetime of the connection. Set peer verification with `noxtls_tls_connection_set_tls13_peer_verify_policy()` before the handshake; this setter retains a pointer to the policy object, which in turn references caller-owned trust-anchor and CRL data. Keep the policy and its referenced data alive and unchanged through verification. Supply explicit verification time when required by the policy and device clock design.
@@ -47,7 +49,11 @@ Application checklist:
 
 ## Revocation status
 
+Provision a unique chain to a trusted anchor for each peer. If multiple cross-signed issuers can verify the same certificate, NoxTLS checks the selected path and fails when that path violates the strict policy. Qualify rollover chains against your exact trust bundle before deploying them.
+
 The CNSA 2.0 TLS profile draft requires certificate status information by CRL distribution points or OCSP, and the corresponding certificate profile defines requirements for authenticated revocation information. The NoxTLS implementation in this work supports provisioned CRLs through `noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy()`. It requires an explicit verification time, non-empty caller-supplied trust anchors, and current applicable CRL coverage for every non-anchor certificate in the selected path. There is no OCSP implementation in this scope, so do not assume online OCSP retrieval or stapling is available.
+
+Use an explicit `fullName` distribution point in each non-anchor certificate. Provision the correct issuer CRL for that certificate, including a matching distribution point when the CRL limits its scope. The strict verifier supports direct, full-coverage CRLs.
 
 For a provisioned-CRL deployment, the application and customer PKI process must answer all of the following:
 

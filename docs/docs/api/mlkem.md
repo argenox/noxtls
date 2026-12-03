@@ -119,6 +119,6 @@ For TLS 1.3 integration details (pure ML-KEM groups and X25519+ML-KEM hybrid gro
 
 ## Security notes
 
-- ML-KEM group and signature IDs currently use private-use code points for prototyping and may change when IANA assignments finalize.
+- Standalone ML-KEM groups use the assigned IANA TLS named-group values. Some experimental hybrids retain private-use values.
 - Keep ML-KEM secret keys in protected storage and clear temporary buffers after use.
 - Use authenticated key schedule construction (for TLS this is handled by the protocol implementation).

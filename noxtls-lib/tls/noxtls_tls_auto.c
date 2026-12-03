@@ -58,9 +58,16 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
     (void)tls10_ctx;
     (void)tls11_ctx;
 
-    if ((base_ctx == NULL) || (tls12_ctx == NULL) || (negotiated_version == NULL)) {
+    if ((base_ctx == NULL) || (negotiated_version == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+#if NOXTLS_FEATURE_TLS12
+    if (tls12_ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+#else
+    (void)tls12_ctx;
+#endif
 
     if (base_ctx->role != TLS_ROLE_SERVER) {
         return NOXTLS_RETURN_FAILED;
@@ -93,6 +100,17 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
         }
         return rc;
     }
+
+#if NOXTLS_FEATURE_TLS13
+    if ((tls13_ctx != NULL) && (tls13_ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT) &&
+        (detected_version != TLS_VERSION_1_3)) {
+        if (base_ctx->send_callback != NULL) {
+            (void)noxtls_tls_send_alert(base_ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+        }
+        (void)noxtls_free(client_hello_data);
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
 
     /* Store Client Hello in the appropriate context for later use. */
     // NOLINTNEXTLINE(bugprone-branch-clone): TLS 1.0 and 1.1 flows intentionally mirror setup/cleanup with version-specific accept calls.
@@ -204,6 +222,7 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
         }
     } else if ((detected_version == TLS_VERSION_1_2) ||
                ((detected_version == TLS_VERSION_1_3) && (tls13_ctx == NULL)) ){
+#if NOXTLS_FEATURE_TLS12
         if ((detected_version == TLS_VERSION_1_3) && (tls13_ctx == NULL)) {
             if (noxtls_tls_client_hello_supported_versions_has(client_hello_data,
                                                               client_hello_len,
@@ -244,6 +263,13 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
             tls12_ctx->base.base.pending_client_hello = NULL;
             tls12_ctx->base.base.pending_client_hello_len = 0U;
         }
+#else
+        if (base_ctx->send_callback != NULL) {
+            (void)noxtls_tls_send_alert(base_ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+        }
+        (void)noxtls_free(client_hello_data);
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
     } else {
         if (base_ctx->send_callback != NULL) {
             (void)noxtls_tls_send_alert(base_ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);

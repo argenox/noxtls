@@ -39,6 +39,13 @@ See API references:
 - [TLS 1.3 PQC](/docs/api/tls13_pqc)
 - [Certificates API](/docs/api/certs)
 
+## CNSA 2.0 TLS
+
+NoxTLS provides an opt-in strict profile for the CNSA 2.0 TLS 1.3
+draft and a per-connection policy for staged migration. The strong
+parameter sets and their use in TLS, certificates and revocation status
+are part of the profile. Start with the [CNSA 2.0 integration guide](./cnsa2-integration.md).
+
 ## Migration approach
 
 Recommended adoption model:
@@ -63,7 +70,7 @@ Related docs:
 
 - [Configuration Guide](/docs/configuration-guide)
 - [Build Configuration Checks](/docs/api/build_config)
-- [`PQC_STATUS.md`](https://github.com/argenox/noxtls/blob/main/noxtls/PQC_STATUS.md)
+- [CNSA 2.0 release readiness and evidence](./cnsa2-readiness.md)
 
 ## Security notes
 

@@ -69,6 +69,10 @@ typedef uint32_t noxtls_mlkem_param_t;
 #endif
 #include "common/noxtls_pq_param_typedefs.h"
 
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -270,6 +274,12 @@ struct tls13_hs_state_s
 NOXTLS_MSVC_WARNING_POP
 typedef struct tls13_hs_state_s tls13_hs_state_t;
 
+/** Runtime CNSA Suite 2.0 profile policy for TLS 1.3 / DTLS 1.3. */
+typedef uint32_t noxtls_tls13_cnsa2_mode_t;
+#define NOXTLS_TLS13_CNSA2_DISABLED ((noxtls_tls13_cnsa2_mode_t)0U)
+#define NOXTLS_TLS13_CNSA2_PREFER   ((noxtls_tls13_cnsa2_mode_t)1U)
+#define NOXTLS_TLS13_CNSA2_STRICT   ((noxtls_tls13_cnsa2_mode_t)2U)
+
 /* TLS 1.3 Context */
 NOXTLS_MSVC_WARNING_PUSH
 NOXTLS_MSVC_DISABLE_PADDING
@@ -281,6 +291,20 @@ struct tls13_context_s
     
     /* Handshake state */
     uint16_t cipher_suite;          /* Selected cipher suite */
+    /** CNSA profile policy selected for this context. A strict build pins this to STRICT. */
+    noxtls_tls13_cnsa2_mode_t cnsa2_mode;
+    /** Set only after a completed handshake that passed the CNSA TLS 1.3 profile checks. */
+    uint8_t cnsa2_established;
+    /** Peer certificate passed the CNSA peer-chain policy; used for final result reporting. */
+    uint8_t cnsa2_peer_cert_valid;
+    /** Local certificate passed the CNSA profile policy when the local identity is used. */
+    uint8_t cnsa2_local_cert_valid;
+    /** Peer CertificateVerify used pure ML-DSA-87. */
+    uint8_t cnsa2_peer_cv_valid;
+    /** Local CertificateVerify used pure ML-DSA-87. */
+    uint8_t cnsa2_local_cv_valid;
+    /** Client's own ClientHello or server's peer ClientHello met CNSA preference order. */
+    uint8_t cnsa2_offer_valid;
     
     /* Key derivation */
     uint8_t client_application_traffic_secret[TLS13_SECRET_MAX]; /* Client application traffic secret */
@@ -407,6 +431,10 @@ struct tls13_context_s
     uint8_t client_auth_requested;   /* Client: set when server sent CertificateRequest */
     uint8_t *client_cert;            /* Client: cert to send (DER). Server: received client cert (owned). */
     uint32_t client_cert_len;
+    /** Optional client intermediate certificates, excluding the leaf (DER, non-owning). */
+    const uint8_t **client_cert_chain;
+    const uint32_t *client_cert_chain_len;
+    uint32_t client_cert_chain_count;
     void *client_cert_parsed;        /* Server: parsed client X.509 view borrowing client_cert (x509_certificate_t*); released after CertificateVerify unless NOXTLS_TLS_RETAIN_PEER_CERT */
     void *client_private_rsa;       /* Client: RSA key (rsa_key_t*) for signing CertificateVerify */
     void *client_private_ecdsa;     /* Client: ECC key (ecc_key_t*) for ECDSA CertificateVerify */
@@ -549,6 +577,11 @@ noxtls_return_t noxtls_dtls13_context_init_with_workspaces(tls13_context_t *ctx,
                                                            uint8_t *handshake_workspace,
                                                            uint32_t handshake_workspace_len);
 noxtls_return_t noxtls_tls13_context_free(tls13_context_t *ctx);
+
+/** Select CNSA mode before a handshake. A NOXTLS_CNSA2_TLS13 build always remains STRICT. */
+noxtls_return_t noxtls_tls13_set_cnsa2_mode(tls13_context_t *ctx, noxtls_tls13_cnsa2_mode_t mode);
+/** Returns 1 only after an established CNSA-compliant TLS 1.3 / DTLS 1.3 handshake. */
+int noxtls_tls13_is_cnsa2(const tls13_context_t *ctx);
 /**
  * @brief Wipe every ticket in the process-global TLS 1.3 server ticket store.
  *
@@ -606,6 +639,11 @@ void noxtls_tls13_set_server_certificate_chain(tls13_context_t *ctx,
                                                const uint8_t **certs,
                                                const uint32_t *cert_lens,
                                                uint32_t cert_count);
+/** Set optional client intermediate certificates (DER, borrowed pointers; leaf is configured separately). */
+noxtls_return_t noxtls_tls13_set_client_certificate_chain(tls13_context_t *ctx,
+                                                          const uint8_t **certs,
+                                                          const uint32_t *cert_lens,
+                                                          uint32_t cert_count);
 
 /** Set server RSA private key (rsa_key_t*) for CertificateVerify. Call before handshake if using server auth with RSA. */
 void noxtls_tls13_set_server_private_rsa(tls13_context_t *ctx, void *rsa_key);

@@ -25,7 +25,7 @@ When building with CMake, common knobs include:
 | `NOXTLS_BUILD_MACOS_APPLICATION_SLICES` | macOS only: build apps for `arm64` and `x86_64` via target `noxtls_macos_application_slices` | `OFF` |
 | `NOXTLS_APPLICATIONS_BINARY_DIR` | Output directory for application executables (defaults to `binary/` or `binary-<arch>/` on macOS) | `binary/` |
 | `BUILD_TESTS` | Build unit/integration tests | `OFF` |
-| `NOXTLS_PROFILE` | Preset feature profile (`default`, `minimal_tls_client`, `tls_server_pki`, `crypto_only`, `fips_like_profile`) | `default` |
+| `NOXTLS_PROFILE` | Preset feature profile (`default`, `minimal_tls_client`, `tls_server_pki`, `crypto_only`, `fips_like_profile`, `cnsa2_tls13`) | `default` |
 | `NOXTLS_SIDECHANNEL_PROFILE` | Side-channel hardening profile (`performance`, `balanced`, `constant_time_strict`) | `balanced` |
 | `NOXTLS_CFG_TLS12_ENABLE_LEGACY_CIPHER_SUITES` | Enable legacy TLS 1.2 / DTLS 1.2 suites: every CBC-mode (AES-CBC, ARIA-CBC, 3DES), static-RSA key exchange (`TLS_RSA_WITH_*`) and 3DES suite | `OFF` |
 | `NOXTLS_CFG_TLS12_ENABLE_SHA1_SIGNATURES` | Enable SHA-1 signatures (rsa_pkcs1_sha1, ecdsa_sha1) in TLS 1.2 / DTLS 1.2 handshakes | `OFF` |
@@ -170,6 +170,7 @@ See [MISRA C:2025](./misra-c.md) for the recommended settings for safety-oriente
 - `tls_server_pki`: full TLS server PKI baseline
 - `crypto_only`: crypto primitives only (TLS/X.509 disabled)
 - `fips_like_profile`: conservative modern set (legacy primitives disabled)
+- `cnsa2_tls13` requires the CNSA 2.0 TLS profile for TLS 1.3 and optional DTLS 1.3. See [CNSA 2.0 integration](./cnsa2-integration.md).
 
 ### Side-channel profiles
 
@@ -242,12 +243,16 @@ cmake --build noxtls/build-pqc
 Optional strict vector-conformance mode:
 
 ```bash
+python -I noxtls/ut/pq/tools/fetch_official_vectors.py --dest noxtls/build-pq-vectors
 cmake -S noxtls -B noxtls/build-pqc-strict \
   -DBUILD_TESTS=ON \
   -DBUILD_APPLICATIONS=OFF \
   -DNOXTLS_CFG_FEATURE_ML_KEM=ON \
   -DNOXTLS_CFG_FEATURE_ML_DSA=ON \
-  -DNOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON
+  -DNOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON \
+  -DNOXTLS_PQ_OFFICIAL_VECTOR_DIR="$PWD/noxtls/build-pq-vectors"
+cmake --build noxtls/build-pqc-strict
+ctest --test-dir noxtls/build-pqc-strict -L official --output-on-failure
 ```
 
 PQC references:
