@@ -10,6 +10,9 @@
 #include "noxtls_misra_refs.h"
 
 #include "noxtls_config.h"
+#if NOXTLS_FEATURE_SHA384
+#include "firmware/noxtls_firmware.h"
+#endif
 #if NOXTLS_FEATURE_RSA || NOXTLS_FEATURE_DSA || NOXTLS_FEATURE_ECC || NOXTLS_FEATURE_DH
 #include "rsa/noxtls_bn_platform.h"
 #endif
@@ -56,6 +59,16 @@
 
 static void noxtls_pkc_misra_api_refs(void)
 {
+#if NOXTLS_FEATURE_SHA384
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_manifest_encode);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_manifest_decode);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_policy_check);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_verify_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_verify_update);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_verify_finish);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_authorize_boot);
+    NOXTLS_MISRA_REF_FN(&noxtls_firmware_verify_clear);
+#endif
 #if NOXTLS_FEATURE_RSA || NOXTLS_FEATURE_DSA || NOXTLS_FEATURE_ECC || NOXTLS_FEATURE_DH
     NOXTLS_MISRA_REF_FN(&noxtls_bn_platform_register);
 #endif
