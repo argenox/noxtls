@@ -103,6 +103,7 @@ CMAKE_BOOL_CACHE_VARS: frozenset[str] = frozenset(
         "NOXTLS_FEATURE_ED448",
         "NOXTLS_FEATURE_DSA",
         "NOXTLS_FEATURE_ML_KEM",
+        "NOXTLS_FEATURE_HQC",
         "NOXTLS_FEATURE_ML_DSA",
         "NOXTLS_FEATURE_SLH_DSA",
         "NOXTLS_FEATURE_SPAKE2P",

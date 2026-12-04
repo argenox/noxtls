@@ -55,6 +55,7 @@ set(_NOXTLS_INCLUDE_DIRS
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/ed448"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/dsa"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/mlkem"
+  "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/hqc"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/mldsa"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/slhdsa"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/falcon"

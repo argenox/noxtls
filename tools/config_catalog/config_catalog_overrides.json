@@ -64,6 +64,14 @@
       "category": "tls",
       "parent": "NOXTLS_FEATURE_TLS13"
     },
+    "NOXTLS_FEATURE_HQC": {
+      "name": "HQC",
+      "parent": "NOXTLS_FEATURE_PKC",
+      "dependencies_all": [
+        { "ref": "NOXTLS_FEATURE_SHA3", "value": "1" },
+        { "ref": "NOXTLS_FEATURE_AES_256", "value": "1" }
+      ]
+    },
     "NOXTLS_FEATURE_MD4": { "legacy": true, "name": "MD4" },
     "NOXTLS_FEATURE_MD5": { "legacy": true, "name": "MD5" },
     "NOXTLS_FEATURE_SHA1": { "legacy": true, "name": "SHA-1" },

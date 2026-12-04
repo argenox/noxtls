@@ -1567,6 +1567,10 @@
 #ifndef NOXTLS_FEATURE_ML_KEM
 #define NOXTLS_FEATURE_ML_KEM 0
 #endif
+/* Enables HQC v5.1.0 key encapsulation APIs (pre-standard). */
+#ifndef NOXTLS_FEATURE_HQC
+#define NOXTLS_FEATURE_HQC 0
+#endif
 /* Enables ML-DSA (FIPS 204) signature APIs and TLS PQ signature support. */
 #ifndef NOXTLS_FEATURE_ML_DSA
 #define NOXTLS_FEATURE_ML_DSA 0

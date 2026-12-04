@@ -50,6 +50,9 @@
 #if NOXTLS_FEATURE_ML_KEM
 #include "mlkem/noxtls_mlkem.h"
 #endif
+#if NOXTLS_FEATURE_HQC
+#include "hqc/noxtls_hqc.h"
+#endif
 #if NOXTLS_FEATURE_SLH_DSA
 #include "slhdsa/noxtls_slhdsa.h"
 #endif
@@ -142,6 +145,16 @@ static void noxtls_pkc_misra_api_refs(void)
     { uint32_t v = (uint32_t)NOXTLS_MLKEM_SHARED_SECRET_LEN; (void)v; }
     { uint32_t v = (uint32_t)MLKEM_N; (void)v; }
     { uint32_t v = (uint32_t)MLKEM_QINV; (void)v; }
+#endif
+#if NOXTLS_FEATURE_HQC
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_public_key_len);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_ciphertext_len);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_message_len);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_keygen);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_encaps);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_decaps);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_keygen_derand);
+    NOXTLS_MISRA_REF_FN(&noxtls_hqc_encaps_derand);
 #endif
 #if NOXTLS_FEATURE_SLH_DSA
     { uint32_t v = (uint32_t)NOXTLS_SLHDSA_MAX_CONTEXT_LEN; (void)v; }

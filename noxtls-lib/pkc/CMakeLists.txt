@@ -172,6 +172,10 @@ endif()
 if(NOXTLS_CFG_FEATURE_ML_KEM)
     list(APPEND PKC_SOURCES mlkem/noxtls_mlkem.c)
 endif()
+if(NOXTLS_CFG_FEATURE_HQC)
+    list(APPEND PKC_SOURCES hqc/noxtls_hqc.c hqc/noxtls_hqc128.c
+        hqc/noxtls_hqc192.c hqc/noxtls_hqc256.c)
+endif()
 if(NOXTLS_CFG_FEATURE_ML_DSA)
     list(APPEND PKC_SOURCES
         mldsa/noxtls_mldsa.c
@@ -249,6 +253,7 @@ target_include_directories(noxtls_pkc PUBLIC
     ${NOXTLS_LIB_ROOT}/pkc/ed448
     ${NOXTLS_LIB_ROOT}/pkc/dsa
     ${NOXTLS_LIB_ROOT}/pkc/mlkem
+    ${NOXTLS_LIB_ROOT}/pkc/hqc
     ${NOXTLS_LIB_ROOT}/pkc/mldsa
     ${NOXTLS_LIB_ROOT}/pkc/slhdsa
     ${NOXTLS_LIB_ROOT}/pkc/falcon
