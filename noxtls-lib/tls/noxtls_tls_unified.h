@@ -109,6 +109,9 @@ typedef struct
     uint8_t tls13_session_configured;
 #if NOXTLS_FEATURE_TLS13
     noxtls_tls13_cnsa2_mode_t cnsa2_mode;
+#if NOXTLS_FEATURE_HQC
+    uint16_t hqc_group;
+#endif
     const struct noxtls_x509_verify_policy *tls13_peer_verify_policy;
     const uint8_t **tls13_client_cert_chain;
     const uint32_t *tls13_client_cert_chain_lens;
@@ -133,6 +136,10 @@ noxtls_return_t noxtls_tls_connection_init_version(noxtls_tls_connection_t *conn
 /** Select CNSA 2.0 behavior before starting a TLS 1.3-capable connection. */
 noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *conn,
                                                      noxtls_tls13_cnsa2_mode_t mode);
+#if NOXTLS_FEATURE_HQC
+/** Require the selected private-use HQC group on a TLS 1.3-capable connection. */
+noxtls_return_t noxtls_tls_connection_set_hqc_group(noxtls_tls_connection_t *conn, uint16_t group);
+#endif
 /** Return 1 if an established connection met the CNSA 2.0 TLS profile. */
 int noxtls_tls_connection_is_cnsa2(const noxtls_tls_connection_t *conn);
 /** Set the application-owned peer verification policy for TLS 1.3. */

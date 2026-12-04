@@ -221,7 +221,13 @@ struct tls13_hs_state_s
     uint32_t mlkem_server_public_key_len;
     uint8_t mlkem_server_secret_key[NOXTLS_MLKEM_MAX_SECRET_KEY_LEN];
     uint32_t mlkem_server_secret_key_len;
+#if NOXTLS_FEATURE_HQC
+    uint8_t hqc_client_secret_key[32U];
+    uint8_t hqc_client_ecdh_private[56U];
+    uint8_t hybrid_shared_secret[120U]; /* HQC + ML-KEM + X448 */
+#else
     uint8_t hybrid_shared_secret[NOXTLS_MLKEM_SHARED_SECRET_LEN + 64U];
+#endif
     uint32_t hybrid_shared_secret_len;
 #if NOXTLS_FEATURE_DH
     uint8_t ffdhe_shared_secret[NOXTLS_FFDHE_MAX_P_BYTES]; /* RFC 7919; max modulus is FFDHE8192 (server) */
@@ -383,6 +389,9 @@ struct tls13_context_s
     /* Optional client supported_groups override used when building ClientHello. */
     const uint16_t *client_supported_groups;
     uint32_t client_supported_groups_count;
+#if NOXTLS_FEATURE_HQC
+    uint16_t hqc_group; /* Explicit private-use group for either endpoint role. */
+#endif
     /* Optional client signature_algorithms override used when building ClientHello. */
     const uint16_t *client_signature_algorithms;
     uint32_t client_signature_algorithms_count;
@@ -628,6 +637,11 @@ void noxtls_tls13_set_client_fallback_scsv(tls13_context_t *ctx, int enable);
 void noxtls_tls13_set_server_cipher_suites(tls13_context_t *ctx, const uint16_t *suites, uint32_t count);
 /** Override the client's supported_groups list used for ClientHello construction. Call before handshake. */
 void noxtls_tls13_set_client_supported_groups(tls13_context_t *ctx, const uint16_t *groups, uint32_t count);
+#if NOXTLS_FEATURE_HQC
+/** Require the selected private-use HQC group in TLS/DTLS 1.3. Set at
+ * initialization on both peers. A zero value disables the requirement. */
+noxtls_return_t noxtls_tls13_set_hqc_group(tls13_context_t *ctx, uint16_t group);
+#endif
 /** Override the client's signature_algorithms list used for ClientHello construction. Call before handshake. */
 void noxtls_tls13_set_client_signature_algorithms(tls13_context_t *ctx, const uint16_t *algorithms, uint32_t count);
 /** Server: set supported ALPN protocol names (non-owning). */

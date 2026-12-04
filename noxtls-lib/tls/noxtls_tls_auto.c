@@ -102,7 +102,12 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
     }
 
 #if NOXTLS_FEATURE_TLS13
-    if ((tls13_ctx != NULL) && (tls13_ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT) &&
+    if ((tls13_ctx != NULL) &&
+        ((tls13_ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT)
+#if NOXTLS_FEATURE_HQC
+         || (tls13_ctx->hqc_group != 0U)
+#endif
+        ) &&
         (detected_version != TLS_VERSION_1_3)) {
         if (base_ctx->send_callback != NULL) {
             (void)noxtls_tls_send_alert(base_ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);

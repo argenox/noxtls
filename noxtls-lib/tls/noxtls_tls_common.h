@@ -173,6 +173,16 @@ extern "C" {
 #define TLS_NAMED_GROUP_X25519_MLKEM768 ((uint16_t)0x11ECU)
 #define TLS_NAMED_GROUP_X25519_MLKEM768_LEGACY ((uint16_t)0xFE41U)
 #define TLS_NAMED_GROUP_X25519_MLKEM1024 ((uint16_t)0xFE42U) /* RFC 7919 FFDHE (finite-field DH) */
+/* Private-use groups for draft-preussmattsson-tls-hqckem-03 experiments. */
+#define TLS_NAMED_GROUP_HQCKEM128                 ((uint16_t)0xFE50U)
+#define TLS_NAMED_GROUP_HQCKEM192                 ((uint16_t)0xFE51U)
+#define TLS_NAMED_GROUP_HQCKEM256                 ((uint16_t)0xFE52U)
+#define TLS_NAMED_GROUP_HQCKEM192X25519           ((uint16_t)0xFE53U)
+#define TLS_NAMED_GROUP_HQCKEM256X448             ((uint16_t)0xFE54U)
+#define TLS_NAMED_GROUP_HQCKEM192MLKEM768         ((uint16_t)0xFE55U)
+#define TLS_NAMED_GROUP_HQCKEM256MLKEM1024        ((uint16_t)0xFE56U)
+#define TLS_NAMED_GROUP_HQCKEM192MLKEM768X25519   ((uint16_t)0xFE57U)
+#define TLS_NAMED_GROUP_HQCKEM256MLKEM1024X448   ((uint16_t)0xFE58U)
 #define TLS_NAMED_GROUP_FFDHE2048 ((uint16_t)256U)
 #define TLS_NAMED_GROUP_FFDHE3072 ((uint16_t)257U)
 #define TLS_NAMED_GROUP_FFDHE4096 ((uint16_t)258U)

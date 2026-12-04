@@ -95,6 +95,9 @@ static void noxtls_tls_misra_api_refs(void)
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_set_verify_crl);
 #if NOXTLS_FEATURE_TLS13
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_set_cnsa2_mode);
+#if NOXTLS_FEATURE_HQC
+    NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_set_hqc_group);
+#endif
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_is_cnsa2);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_set_tls13_peer_verify_policy);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_set_tls13_client_cert_chain);
@@ -159,6 +162,9 @@ static void noxtls_tls_misra_api_refs(void)
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_context_free);
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_context_init);
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_set_cnsa2_mode);
+#if NOXTLS_FEATURE_HQC
+    NOXTLS_MISRA_REF_FN(&noxtls_tls13_set_hqc_group);
+#endif
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_is_cnsa2);
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_set_client_certificate_chain);
     NOXTLS_MISRA_REF_FN(&noxtls_tls13_get_channel_binding);

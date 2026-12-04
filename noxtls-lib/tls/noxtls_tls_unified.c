@@ -31,6 +31,9 @@
 #include "noxtls_tls_unified.h"
 #include "noxtls_tls12.h"
 #include "noxtls_tls13.h"
+#if NOXTLS_FEATURE_HQC
+#include "noxtls_tls13_hqc.h"
+#endif
 #include "noxtls_ct.h"
 
 #if !(NOXTLS_FEATURE_TLS12 || NOXTLS_FEATURE_TLS13)
@@ -135,11 +138,19 @@ static noxtls_return_t unified_apply_client_auth_tls13(noxtls_tls_connection_t *
 static noxtls_return_t unified_tls13_init(noxtls_tls_connection_t *conn, tls_role_t role)
 {
     noxtls_return_t rc = noxtls_tls13_context_init(&conn->ver.tls13, role);
-    if((rc == NOXTLS_RETURN_SUCCESS) && (conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED)) {
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
         rc = noxtls_tls13_set_cnsa2_mode(&conn->ver.tls13, conn->cnsa2_mode);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            (void)noxtls_tls13_context_free(&conn->ver.tls13);
-        }
+    }
+#if NOXTLS_FEATURE_HQC
+    if((rc == NOXTLS_RETURN_SUCCESS) && (conn->hqc_group != 0U)) {
+        rc = noxtls_tls13_set_hqc_group(&conn->ver.tls13, conn->hqc_group);
+    }
+#endif
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_tls13_context_free(&conn->ver.tls13);
     }
     return rc;
 }
@@ -203,9 +214,14 @@ static void unified_apply_server_client_auth_tls13(noxtls_tls_connection_t *conn
 }
 #endif
 
-static int unified_requires_cnsa2(const noxtls_tls_connection_t *conn)
+static int unified_requires_tls13(const noxtls_tls_connection_t *conn)
 {
 #if NOXTLS_FEATURE_TLS13
+#if NOXTLS_FEATURE_HQC
+    if(conn->hqc_group != 0U) {
+        return 1;
+    }
+#endif
     return (conn->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT) ? 1 : 0;
 #else
     (void)conn;
@@ -302,6 +318,9 @@ noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *co
     if(mode != NOXTLS_TLS13_CNSA2_STRICT) { return NOXTLS_RETURN_NOT_SUPPORTED; }
 #endif
     if(mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+#if NOXTLS_FEATURE_HQC
+        if(conn->hqc_group != 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+#endif
         if(!(NOXTLS_FEATURE_ML_KEM && NOXTLS_FEATURE_ML_DSA && NOXTLS_FEATURE_AES_GCM &&
              NOXTLS_FEATURE_AES_256 && NOXTLS_FEATURE_SHA384 && NOXTLS_FEATURE_SHA3 &&
              NOXTLS_TLS13_PEER_CERTIFICATES)) {
@@ -314,6 +333,24 @@ noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *co
     conn->cnsa2_mode = mode;
     return NOXTLS_RETURN_SUCCESS;
 }
+
+#if NOXTLS_FEATURE_HQC
+noxtls_return_t noxtls_tls_connection_set_hqc_group(noxtls_tls_connection_t *conn, uint16_t group)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if(conn->handshake_started != 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if(group != 0U) {
+        if((conn->config_offers_tls13 == 0U) || (tls13_hqc_group(group) == NULL)) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+    }
+    conn->hqc_group = group;
+    return NOXTLS_RETURN_SUCCESS;
+}
+#endif
 
 int noxtls_tls_connection_is_cnsa2(const noxtls_tls_connection_t *conn)
 {
@@ -850,7 +887,7 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
         }
     }
 
-    if((unified_requires_cnsa2(conn) != 0) && (detected_version != TLS_VERSION_1_3)) {
+    if((unified_requires_tls13(conn) != 0) && (detected_version != TLS_VERSION_1_3)) {
         if(conn->base.send_callback != NULL) {
             (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
         }
@@ -1129,7 +1166,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
                  * Handle it exactly like the first-call path instead of leaking the internal
                  * NEGOTIATED_TLS12 code to the caller.
                  */
-                if((conn->fixed_version != 0U) || (unified_requires_cnsa2(conn) != 0)) {
+                if((conn->fixed_version != 0U) || (unified_requires_tls13(conn) != 0)) {
                     /* Fixed TLS 1.3-only: peer selected TLS 1.2 -> protocol_version. */
                     if(conn->ver.tls13.base.base.send_callback != NULL) {
                         (void)noxtls_tls_send_alert(&conn->ver.tls13.base.base, TLS_ALERT_LEVEL_FATAL,
@@ -1260,7 +1297,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             return unified_poll_result(conn, rc);
         }
 #if NOXTLS_FEATURE_TLS12
-        if((rc == NOXTLS_RETURN_NEGOTIATED_TLS12) && (unified_requires_cnsa2(conn) == 0)) {
+        if((rc == NOXTLS_RETURN_NEGOTIATED_TLS12) && (unified_requires_tls13(conn) == 0)) {
             rc = unified_client_downgrade_to_tls12(conn);
             return unified_poll_result(conn, rc);
         }
@@ -1276,7 +1313,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
         conn->is_tls13 = 0U;
         return (rc == NOXTLS_RETURN_NEGOTIATED_TLS12) ? NOXTLS_RETURN_NOT_SUPPORTED : rc;
     }
-    if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+    if((conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) || (unified_requires_tls13(conn) != 0)) {
         return rc;
     }
 #endif

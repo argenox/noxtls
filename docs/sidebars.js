@@ -168,6 +168,7 @@ const sidebars = {
           label: 'Post-Quantum',
           items: [
             'api/mlkem',
+            'api/hqc',
             'api/mldsa',
             'api/slhdsa',
             'api/tls13_pqc',

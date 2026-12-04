@@ -31,6 +31,14 @@ function(noxtls_lb_add_suite exe source)
     endforeach()
 endfunction()
 
+if(NOXTLS_CFG_FEATURE_TLS13 AND NOXTLS_CFG_FEATURE_HQC)
+    set(_hqc_cases tls13_hqc_key_exchange)
+    if(NOXTLS_CFG_FEATURE_DTLS)
+        list(APPEND _hqc_cases dtls13_hqc_key_exchange)
+    endif()
+    noxtls_lb_add_suite(hqc_loopback_test hqc_loopback_test.c ${_hqc_cases})
+endif()
+
 if(NOXTLS_CFG_FEATURE_TLS13)
     noxtls_lb_add_suite(tls13_loopback_test tls13_loopback_test.c
         tls13_x25519_aes128gcm
