@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Fetch the pinned public NIST ACVP corpus used by strict PQ tests.
 
-The checkout is sparse and pinned to the ACVP-Server v1.1.0.40 commit. The
-checked-in SHA-256 lock is applied before any copied file is accepted. After
-fetching, strict builds work offline and verify the same lock at configure and
-build time.
+Read Git blobs from the pinned ACVP-Server v1.1.0.40 commit and verify their
+SHA-256 digests. Strict builds can then work offline and verify the same lock
+at configure and build time.
 """
 
 import argparse
@@ -28,12 +27,12 @@ FILES = (
 
 
 def run_git(args, cwd=None):
-    result = subprocess.run(["git"] + args, cwd=cwd, text=True,
+    result = subprocess.run(["git"] + args, cwd=cwd,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip()
+        detail = (result.stderr or result.stdout).decode(errors="replace").strip()
         raise RuntimeError("git %s failed: %s" % (" ".join(args), detail))
-    return result.stdout.strip()
+    return result.stdout
 
 
 def fetch(destination, repo_root, source_dir=None):
@@ -50,22 +49,16 @@ def fetch(destination, repo_root, source_dir=None):
         if not (checkout / ".git").is_dir():
             run_git(["clone", "--filter=blob:none", "--no-checkout", "--depth", "1",
                      "--branch", REF, "--single-branch", REPOSITORY, str(checkout)])
-    revision = run_git(["rev-parse", "HEAD"], cwd=checkout)
+    revision = run_git(["rev-parse", "HEAD"], cwd=checkout).decode("ascii").strip()
     if revision != COMMIT:
         raise RuntimeError("ACVP-Server %s resolved to %s, expected %s" % (REF, revision, COMMIT))
-    if source_dir is None:
-        run_git(["sparse-checkout", "init", "--cone"], cwd=checkout)
-        directories = sorted({(SOURCE_ROOT / rel).parent.as_posix() for rel in FILES})
-        run_git(["sparse-checkout", "set"] + directories, cwd=checkout)
-        run_git(["checkout", COMMIT], cwd=checkout)
 
     for rel in FILES:
-        source = checkout / SOURCE_ROOT / rel
+        # Git's working tree may translate line endings according to host settings.
+        object_name = "%s:%s" % (COMMIT, (SOURCE_ROOT / rel).as_posix())
         output = destination / rel
-        if not source.is_file():
-            raise RuntimeError("pinned ACVP checkout is missing %s" % rel)
         output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, output)
+        output.write_bytes(run_git(["cat-file", "blob", object_name], cwd=checkout))
     shutil.copyfile(lock, destination / "SHA256SUMS")
     verify = subprocess.run([
         sys.executable, "-I", str(verifier), "--root", str(destination),

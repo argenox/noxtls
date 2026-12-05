@@ -30,7 +30,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check availability of private UTNox dependency
+        id: utnox
+        env:
+          UTNOX_TOKEN: ${{ secrets.SUBMODULE_PAT }}
+        run: |
+          if [[ -n "$UTNOX_TOKEN" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::UTNox credentials unavailable. Running the public small-workspace tests."
+          fi
+
       - name: Checkout pinned UTNox test dependency
+        if: steps.utnox.outputs.available == 'true'
         uses: actions/checkout@v4
         with:
           repository: argenox/utnox
@@ -45,12 +58,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake ninja-build openssl python3
 
       - name: Configure and build
+        env:
+          HAVE_UTNOX: ${{ steps.utnox.outputs.available }}
         run: |
+          utnox_args=()
+          if [[ "$HAVE_UTNOX" == true ]]; then
+            utnox_args+=(
+              -DNOXTLS_BUILD_DTLS13_RECOVERY_TESTS=ON
+              -DNOXTLS_BUILD_TLS13_PEER_CERT_TESTS=ON
+              "-DNOXTLS_ERROR_UTNOX=$GITHUB_WORKSPACE/.ci-deps/utnox/utnox"
+            )
+          fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=ON -DBUILD_APPLICATIONS=ON \
-            -DNOXTLS_BUILD_REGRESSION_TESTS=ON -DNOXTLS_BUILD_DTLS13_RECOVERY_TESTS=ON \
-            -DNOXTLS_BUILD_TLS13_PEER_CERT_TESTS=ON \
-            -DNOXTLS_ERROR_UTNOX="$GITHUB_WORKSPACE/.ci-deps/utnox/utnox" \
+            -DNOXTLS_BUILD_REGRESSION_TESTS=ON "${utnox_args[@]}" \
             "-DCMAKE_C_FLAGS=-DNOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE=${{ matrix.workspace }}"
           cmake --build build -j "$(nproc)"
 

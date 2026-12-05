@@ -33,7 +33,7 @@ jobs:
         run: |
           ./Configure --prefix="$RUNNER_TEMP/openssl" no-shared no-tests
           make -j 4
-          make install_sw
+          make install_sw install_ssldirs
           echo "$RUNNER_TEMP/openssl/bin" >> "$GITHUB_PATH"
       - name: Fetch the pinned official vector corpus
         if: matrix.profile == 'cnsa2_tls13'

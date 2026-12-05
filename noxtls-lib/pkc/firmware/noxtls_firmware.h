@@ -81,7 +81,7 @@ noxtls_return_t noxtls_firmware_manifest_decode(noxtls_firmware_manifest_t *mani
 
 /**
  * Check the local CNSA firmware allow-list and key/signature sizes before
- * doing expensive verification.  Bare LMS and single-tree XMSS only. 
+ * doing expensive verification.  Bare LMS and single-tree XMSS only.
  */
 noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *manifest,
                                              const uint8_t *public_key,

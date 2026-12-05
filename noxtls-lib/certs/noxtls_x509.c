@@ -7813,6 +7813,7 @@ static int x509_cnsa2_cert_is_self_signed(const x509_certificate_t *cert)
     return (noxtls_x509_certificate_verify_signature(cert, cert) == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
 }
 
+#if NOXTLS_FEATURE_ML_DSA
 /**
  * @brief Detect CA policy processing extensions unsupported by the path policy engine.
  * @internal
@@ -7838,6 +7839,7 @@ static int x509_cnsa2_cert_has_unsupported_policy_extensions(const x509_certific
     }
     return 0;
 }
+#endif
 
 static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t *cert,
                                                         int is_ca,
@@ -8903,7 +8905,9 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
     uint8_t version = 0U;
     uint8_t pkcs8_algorithm_oid[32];
     uint32_t pkcs8_algorithm_oid_len = 0U;
+#if NOXTLS_FEATURE_ML_DSA
     uint8_t pkcs8_algorithm_params_present = 0U;
+#endif
     /* id-ecPublicKey namedCurve from the AlgorithmIdentifier (RFC 5915 Section 3 / RFC 5480). */
     uint8_t alg_curve_oid[32];
     uint32_t alg_curve_oid_len = 0U;
@@ -8972,7 +8976,9 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
         if(asn1_get_oid(&alg_ptr, alg_end, pkcs8_algorithm_oid, &pkcs8_algorithm_oid_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_FAILED;
         }
+#if NOXTLS_FEATURE_ML_DSA
         pkcs8_algorithm_params_present = ((uintptr_t)alg_ptr < (uintptr_t)alg_end) ? 1U : 0U;
+#endif
         if(((uintptr_t)alg_ptr < (uintptr_t)alg_end) && (*alg_ptr == 0x06U)) {
             const uint8_t *curve_ptr = alg_ptr;
             if(asn1_get_oid(&curve_ptr, alg_end, alg_curve_oid, &alg_curve_oid_len) != NOXTLS_RETURN_SUCCESS) {

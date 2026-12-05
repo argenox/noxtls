@@ -1,8 +1,9 @@
 # NIST ACVP-Server release v1.1.0.40
 # Upstream commit: d98cad66639bf9d0822129c4bcae7a169fcf9ca6
 # Paths are relative to NOXTLS_PQ_OFFICIAL_VECTOR_DIR.
-f6e36caecb05050313e0fe6a7f2727668c844bfe6c2455e0b2c48610f9003c65  ML-DSA-keyGen-FIPS204/internalProjection.json
-a025ec090b140eb5af699a1cb95be6bc9de7ab813ea7ab4f7b3f87dfe8952ed1  ML-DSA-sigGen-FIPS204/internalProjection.json
-2f9fd74ed6242a7fdae10ea124317986d89004fe1fc3aa29786fd8391f018f69  ML-DSA-sigVer-FIPS204/internalProjection.json
-2cb370d3d36e247beaa2d15eeb804f9e4e43899ec6fa34f9b340b692cdbd983c  ML-KEM-encapDecap-FIPS203/internalProjection.json
-4905fb814cce99243a8de96eed1d1b0031b4aadea2a883d0724cda78ea604374  ML-KEM-keyGen-FIPS203/internalProjection.json
+# Digests cover Git blob bytes before working-tree line-ending conversion.
+6027a0ad263de2fa4a96a6bc086b17daa494dcadeb4a51e31b1258225c1d382f  ML-DSA-keyGen-FIPS204/internalProjection.json
+9217e65242588b63fb8169cd64d1d92f6611cf41380802d7e043fffc07b0562a  ML-DSA-sigGen-FIPS204/internalProjection.json
+85827fd9f058d617b956301d342f2792d66ff188987ccce87f014f0bdb282457  ML-DSA-sigVer-FIPS204/internalProjection.json
+e2d53b623c3ff79a52695d72ed10595ee1743ad6260ed0a3ff89d51bb5d474eb  ML-KEM-encapDecap-FIPS203/internalProjection.json
+80a2f859ecdebdba349a55fd3ccb1b8b33ee9c0eab08b171f0ed1a6e3bb45fb9  ML-KEM-keyGen-FIPS203/internalProjection.json
