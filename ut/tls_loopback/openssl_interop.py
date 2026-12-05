@@ -227,6 +227,8 @@ def case_server_tls12_ticket_resumption(a):
 # CertificateVerify scheme so its hash differs from the suite PRF hash. The certificate is
 # required, so a client that could not sign with a listed scheme fails the handshake.
 MTLS = ["--request-client-cert", "--require-client-cert"]
+RSA_MTLS = MTLS + ["--client-ca", "rsa_root.pem"]
+EC_MTLS = MTLS + ["--client-ca", "ec_root.pem"]
 RSA_CLIENT = ["-cert", "rsa_client.pem", "-key", "rsa_client_key.pem"]
 EC_CLIENT = ["-cert", "ec_client.pem", "-key", "ec_client_key.pem"]
 
@@ -240,7 +242,7 @@ def case_server_tls12_ems_sha384(a):
 
 def case_server_tls12_mtls_rsa_pss_sha384(a):
     # SHA-256 PRF, rsa_pss_rsae_sha384 CertificateVerify.
-    noxtls_server(a, RSA_SERVER + MTLS,
+    noxtls_server(a, RSA_SERVER + RSA_MTLS,
                   ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256", "-client_sigalgs",
                    "rsa_pss_rsae_sha384"] + RSA_CLIENT,
                   ["Protocol  : TLSv1.2", "ECDHE-RSA-AES128-GCM-SHA256"], ca="rsa_root.pem")
@@ -248,14 +250,14 @@ def case_server_tls12_mtls_rsa_pss_sha384(a):
 
 def case_server_tls12_mtls_rsa_pkcs1_sha384(a):
     # SHA-256 PRF, rsa_pkcs1_sha384 CertificateVerify.
-    noxtls_server(a, RSA_SERVER + MTLS,
+    noxtls_server(a, RSA_SERVER + RSA_MTLS,
                   ["-tls1_2", "-cipher", "ECDHE-RSA-CHACHA20-POLY1305", "-client_sigalgs", "RSA+SHA384"] + RSA_CLIENT,
                   ["Protocol  : TLSv1.2", "ECDHE-RSA-CHACHA20-POLY1305"], ca="rsa_root.pem")
 
 
 def case_server_tls12_mtls_ecdsa_sha256_prf_sha384(a):
     # SHA-384 PRF, ecdsa_secp256r1_sha256 CertificateVerify.
-    noxtls_server(a, RSA_SERVER + MTLS,
+    noxtls_server(a, RSA_SERVER + EC_MTLS,
                   ["-tls1_2", "-cipher", "ECDHE-RSA-AES256-GCM-SHA384", "-client_sigalgs", "ECDSA+SHA256"] + EC_CLIENT,
                   ["Protocol  : TLSv1.2", "ECDHE-RSA-AES256-GCM-SHA384"], ca="rsa_root.pem")
 
@@ -264,7 +266,7 @@ def case_server_tls12_mtls_no_resumption(a):
     # A server that authenticates clients never resumes (an abbreviated handshake has no
     # CertificateVerify): the offered session is declined and the second connection runs a
     # full handshake with a fresh transcript and CertificateVerify again.
-    noxtls_server(a, RSA_SERVER + MTLS,
+    noxtls_server(a, RSA_SERVER + RSA_MTLS,
                   ["-tls1_2", "-cipher", "ECDHE-RSA-AES256-GCM-SHA384", "-no_ticket"] + RSA_CLIENT,
                   ["New, TLSv1.2"], ca="rsa_root.pem", sessions=2)
 
