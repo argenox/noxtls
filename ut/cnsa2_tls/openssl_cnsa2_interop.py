@@ -620,9 +620,9 @@ def test_openssl_client_against_server(a, work, pki, mtls=False):
     srv, srv_log = start_c_server(a, server_port, work, pki, mtls)
     proxy = TcpProxy(server_port)
     try:
-        request = b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"
+        # The test server sends its payload immediately and closes without reading.
         rc, out = run(openssl_s_client_args(a, proxy.port, pki, mtls), work,
-                      timeout=90, input_data=request)
+                      timeout=90, input_data=b"")
         proxy.stop()
         hello = client_hello_from(proxy, "OpenSSL client mTLS" if mtls else "OpenSSL client", rc, out)
         assert_strict_hello(hello, "OpenSSL client", allow_psk_modes=True)
