@@ -626,11 +626,13 @@ def test_openssl_client_against_server(a, work, pki, mtls=False):
         proxy.stop()
         hello = client_hello_from(proxy, "OpenSSL client mTLS" if mtls else "OpenSSL client", rc, out)
         assert_strict_hello(hello, "OpenSSL client", allow_psk_modes=True)
+        server_rc = srv.proc.wait(timeout=10)
         endpoint_log = read_log(srv_log)
         expect(rc == 0, "OpenSSL s_client failed against NoxTLS (exit %d)\n%s\n%s" %
                (rc, out, endpoint_log))
         expect("Verify return code: 0 (ok)" in out, "OpenSSL did not verify the NoxTLS server cert\n" + out)
         expect("CNSA2-OK" in out, "OpenSSL did not receive NoxTLS application data\n" + out)
+        expect(server_rc == 0, "NoxTLS server failed after sending application data\n" + endpoint_log)
         expect("HANDSHAKE_OK cnsa2=1 suite=0x1302 group=0x0202" in endpoint_log,
                "NoxTLS server did not report strict CNSA2 result / wire IDs\n" + endpoint_log)
         print("PASS: OpenSSL client <-> NoxTLS server%s" % (" with mTLS" if mtls else ""))
@@ -703,6 +705,7 @@ def test_server_rejects_classic_client_hello(a, work, pki):
                "test peer did not send classical-only parameters: group=%s sigalg=%s cipher=%s" %
                (fmt_ids(hello["groups"]), fmt_ids(hello["sigalgs"]), fmt_ids(hello["ciphers"])))
         assert_no_early_data(hello, "classical OpenSSL client", allow_psk_modes=True)
+        srv.proc.wait(timeout=10)
         log = read_log(srv_log)
         expect("HANDSHAKE_OK" not in log and "CNSA2-OK" not in out,
                "strict NoxTLS server accepted a classical-only OpenSSL ClientHello\n%s\n%s" % (out, log))
