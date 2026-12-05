@@ -1286,11 +1286,13 @@ static uint16_t tls13_select_server_group(const tls13_context_t *ctx)
         TLS_NAMED_GROUP_FFDHE8192
     };
     uint32_t i = 0U;
+#if NOXTLS_FEATURE_HQC
     const uint16_t hqc_group = tls13_configured_hqc_group(ctx);
     if(hqc_group != 0U) {
         return ((tls13_client_supports_group(ctx, hqc_group) != 0) &&
                 (tls13_client_has_key_share_for_group(ctx, hqc_group) != 0)) ? hqc_group : 0U;
     }
+#endif
     if(tls13_cnsa2_strict(ctx) != 0) {
         return ((tls13_client_supports_group(ctx, TLS_NAMED_GROUP_MLKEM1024) != 0) &&
                 (tls13_client_has_key_share_for_group(ctx, TLS_NAMED_GROUP_MLKEM1024) != 0)) ?
@@ -1346,10 +1348,12 @@ static uint16_t tls13_select_hrr_group(const tls13_context_t *ctx)
        (ctx->hs->client_extensions.supported_groups->groups == NULL)) {
         return 0U;
     }
+#if NOXTLS_FEATURE_HQC
     const uint16_t hqc_group = tls13_configured_hqc_group(ctx);
     if(hqc_group != 0U) {
         return (tls13_client_supports_group(ctx, hqc_group) != 0) ? hqc_group : 0U;
     }
+#endif
     /*
      * For HRR, select the first server-supported group from the client's
      * supported_groups list so behavior follows client-advertised preference.
