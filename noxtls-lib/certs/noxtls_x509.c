@@ -113,6 +113,7 @@ static int x509_oid_is_falcon(const uint8_t *o, uint32_t l);
 #if NOXTLS_FEATURE_ML_DSA
 static int x509_oid_is_mldsa(const uint8_t *o, uint32_t l);
 #endif
+static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl);
 
 static noxtls_return_t noxtls_x509_validate_ecc_public_key_bytes(const uint8_t *pubkey,
                                                                  uint32_t pubkey_len,
@@ -1354,6 +1355,8 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
     cert->key_usage_bits = 0U;
     cert->ext_key_usage_bits = 0U;
     cert->ext_flags = 0U;
+    cert->key_usage_critical = 0U;
+    cert->basic_constraints_critical = 0U;
     cert->basic_constraints_ca = -1;
     cert->basic_constraints_path_len = X509_BC_PATH_LEN_ABSENT;
     cert->authority_key_id = NULL;
@@ -1427,6 +1430,7 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 cert->ext_flags = (uint8_t)(cert->ext_flags | X509_EXT_FLAG_KEY_USAGE);
+                cert->key_usage_critical = (ext_critical != 0) ? 1U : 0U;
                 {
                     uint32_t unused = (uint32_t)bs[0];
                     const uint8_t *bits_data = &bs[1];
@@ -1464,6 +1468,7 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                    ((uintptr_t)bc_ptr != (uintptr_t)bc_end)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
+                cert->basic_constraints_critical = (ext_critical != 0) ? 1U : 0U;
                 {
                     const uint8_t *p = bc_seq;
                     const uint8_t *pe = &bc_seq[bc_seq_len];
@@ -2374,6 +2379,8 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     /* rsaEncryption 1.2.840.113549.1.1.1 and id-RSASSA-PSS 1.2.840.113549.1.1.10 (RFC 3279, RFC 4055). */
     static const uint8_t s_oid_rsa_encryption[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x01U };
     static const uint8_t s_oid_rsassa_pss[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0AU };
+    /* RFC 9935 id-alg-ml-kem-512/768/1024 OIDs under 2.16.840.1.101.3.4.4.{1,2,3}. */
+    static const uint8_t s_oid_mlkem_prefix[] = { 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x04U };
 
     const uint8_t *spki_ptr = spki;
     const uint8_t *spki_end = &spki[spki_len];
@@ -2396,6 +2403,7 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     }
     cert->public_key_algorithm_oid = pkalg;
     cert->public_key_algorithm_oid_len = (uint8_t)pkalg_len;
+    cert->public_key_algorithm_params_present = ((uintptr_t)spki_alg_ptr < (uintptr_t)spki_alg_end) ? 1U : 0U;
 
     /* id-ecPublicKey parameters: namedCurve OID (RFC 5480 2.1.1). Other forms leave the curve unset. */
     if((oid_equal(pkalg, pkalg_len, s_oid_ec_public_key, (uint32_t)sizeof(s_oid_ec_public_key)) != 0) &&
@@ -2416,6 +2424,9 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     if((public_key_len == 0U) || (x509_bytes_remaining(spki_ptr, spki_end) < (size_t)public_key_len)) {
         return NOXTLS_RETURN_SUCCESS;
     }
+    if(spki_ptr[0] != 0U) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
     /* Skip unused bits byte */
     spki_ptr = &spki_ptr[1];
     public_key_len -= 1U;
@@ -2424,6 +2435,23 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     }
     cert->public_key = spki_ptr;
     cert->public_key_len = public_key_len;
+
+#if NOXTLS_FEATURE_ML_KEM
+    if((pkalg_len == (uint32_t)(sizeof(s_oid_mlkem_prefix) + 1U)) &&
+       (noxtls_ct_memcmp(pkalg, s_oid_mlkem_prefix, sizeof(s_oid_mlkem_prefix)) == 0) &&
+       (pkalg[sizeof(s_oid_mlkem_prefix)] >= 1U) && (pkalg[sizeof(s_oid_mlkem_prefix)] <= 3U)) {
+        noxtls_mlkem_param_t mlkem_param = (noxtls_mlkem_param_t)pkalg[sizeof(s_oid_mlkem_prefix)];
+        if((cert->public_key_algorithm_params_present != 0U) ||
+           (public_key_len != noxtls_mlkem_public_key_len(mlkem_param))) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        cert->has_mlkem = 1U;
+        cert->mlkem_public_key = spki_ptr;
+        cert->mlkem_param = mlkem_param;
+    }
+#else
+    (void)s_oid_mlkem_prefix;
+#endif
 
     /* Dispatch on the SubjectPublicKeyInfo algorithm OID, never on the key's first byte. */
     if((oid_equal(pkalg, pkalg_len, s_oid_rsa_encryption, (uint32_t)sizeof(s_oid_rsa_encryption)) != 0) ||
@@ -2556,7 +2584,9 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
     const uint8_t *tbs_ptr = NULL;
     const uint8_t *tbs_end = NULL;
     const uint8_t *seq_data = NULL;
+    const uint8_t *tbs_sig_alg_tlv = NULL;
     uint32_t seq_len = 0U;
+    uint32_t tbs_sig_alg_tlv_len = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     /* Extension-derived fields start as "absent" (also for certificates without extensions):
@@ -2564,6 +2594,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
     cert->basic_constraints_ca = -1;
     cert->basic_constraints_path_len = X509_BC_PATH_LEN_ABSENT;
     cert->ext_flags = 0U;
+    cert->signature_algorithm_params_present = 0U;
+    cert->public_key_algorithm_params_present = 0U;
+    cert->key_usage_critical = 0U;
+    cert->basic_constraints_critical = 0U;
 
     /* Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue } */
     if(asn1_get_tlv_span(&ptr, end, 0x30U, &cert_body, &cert_body_len) != NOXTLS_RETURN_SUCCESS) {
@@ -2597,14 +2631,13 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         }
         {
             const uint8_t *version_end = &tbs_ptr[version_wrapper_len];
+            const uint8_t *version = NULL;
             uint32_t ver_len = 0U;
-            if((asn1_get_tag(&tbs_ptr, version_end, 0x02U) == NOXTLS_RETURN_SUCCESS) &&
-               (asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) == NOXTLS_RETURN_SUCCESS) &&
-               (ver_len > 0U)) {
-                cert->version = tbs_ptr[ver_len - 1U];
+            if((asn1_get_integer_span(&tbs_ptr, version_end, &version, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
+               (ver_len != 1U) || (version[0] > 2U) || ((uintptr_t)tbs_ptr != (uintptr_t)version_end)) {
+                return NOXTLS_RETURN_CERT_PARSE_FAILED;
             }
-            /* A malformed inner INTEGER leaves the version unset; resume at the (bounded) wrapper end. */
-            tbs_ptr = version_end;
+            cert->version = version[0];
         }
     } else {
         cert->version = 0U;  /* v1 */
@@ -2621,10 +2654,12 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         cert->serial_number_len = (uint8_t)serial_len;
     }
 
-    /* TBSCertificate signature AlgorithmIdentifier (replaced by the outer one below). */
+    /* TBSCertificate signature AlgorithmIdentifier (the outer identifier must match it). */
+    tbs_sig_alg_tlv = tbs_ptr;
     if(asn1_get_sequence(&tbs_ptr, tbs_end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
+    tbs_sig_alg_tlv_len = (uint32_t)((uintptr_t)tbs_ptr - (uintptr_t)tbs_sig_alg_tlv);
     {
         const uint8_t *alg_ptr = seq_data;
         const uint8_t *oid = NULL;
@@ -2634,6 +2669,7 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         }
         cert->signature_algorithm_oid = oid;
         cert->signature_algorithm_oid_len = (uint8_t)oid_len;
+        cert->signature_algorithm_params_present = ((uintptr_t)alg_ptr < (uintptr_t)(&seq_data[seq_len])) ? 1U : 0U;
     }
 
     /* issuer Name */
@@ -2708,6 +2744,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
                     rc = (ext_rc == NOXTLS_RETURN_FAILED) ? NOXTLS_RETURN_CERT_PARSE_FAILED : ext_rc;
                     return rc;
                 }
+                if((cert->has_mlkem != 0U) && ((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) &&
+                   (cert->key_usage_bits != X509_KEY_USAGE_KEY_ENCIPHERMENT)) {
+                    return NOXTLS_RETURN_CERT_PARSE_FAILED;
+                }
             }
         }
     }
@@ -2715,7 +2755,9 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
     /* Outer signatureAlgorithm */
     {
         const uint8_t *sig_alg_data = NULL;
+        const uint8_t *sig_alg_tlv = ptr;
         uint32_t sig_alg_len = 0U;
+        uint32_t sig_alg_tlv_len = 0U;
         const uint8_t *sig_alg_ptr = NULL;
         const uint8_t *oid = NULL;
         uint32_t oid_len = 0U;
@@ -2723,9 +2765,13 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
         sig_alg_ptr = sig_alg_data;
-        if(asn1_get_oid_span(&sig_alg_ptr, &sig_alg_data[sig_alg_len], &oid, &oid_len) == NOXTLS_RETURN_SUCCESS) {
-            cert->signature_algorithm_oid = oid;
-            cert->signature_algorithm_oid_len = (uint8_t)oid_len;
+        if(asn1_get_oid_span(&sig_alg_ptr, &sig_alg_data[sig_alg_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        sig_alg_tlv_len = (uint32_t)((uintptr_t)ptr - (uintptr_t)sig_alg_tlv);
+        if((sig_alg_tlv_len != tbs_sig_alg_tlv_len) ||
+           (noxtls_ct_memcmp(sig_alg_tlv, tbs_sig_alg_tlv, (size_t)sig_alg_tlv_len) != 0)) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
     }
 
@@ -6452,7 +6498,9 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
     uint32_t tbs_content_len = 0U;
     const uint8_t *tbs_ptr = NULL;
     const uint8_t *tbs_end = NULL;
+    const uint8_t *tbs_sig_alg_tlv = NULL;
     uint8_t bad = 0U;
+    uint32_t tbs_sig_alg_tlv_len = 0U;
 
     if(asn1_get_sequence(&ptr, end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
@@ -6475,33 +6523,24 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
     tbs_ptr = tbs_content;
     tbs_end = &tbs_content[tbs_content_len];
 
-    /* Optional version (INTEGER, usually v2 = 1). */
+    /* Optional version (INTEGER: 0 = v1, 1 = v2). */
+    crl->version = 0U;
     if(((uintptr_t)tbs_ptr < (uintptr_t)tbs_end) && (*tbs_ptr == (uint8_t)0x02U)) {
         const uint8_t *version = NULL;
         uint32_t version_len = 0U;
         if((asn1_get_integer_span(&tbs_ptr, tbs_end, &version, &version_len) != NOXTLS_RETURN_SUCCESS) ||
-           (version_len > 4U)) {
+           (version_len != 1U) || (version[0] > 1U)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
-    } else if(((uintptr_t)tbs_ptr < (uintptr_t)tbs_end) && (*tbs_ptr == (uint8_t)0xA0U)) {
-        /* Backward compatibility for older parser behavior. */
-        tbs_ptr = &tbs_ptr[1];
-        {
-            uint32_t wrap_len = (uint32_t)(asn1_get_length(&tbs_ptr, tbs_end));
-            if(wrap_len > (uint32_t)((uintptr_t)tbs_end - (uintptr_t)tbs_ptr)) {
-                return NOXTLS_RETURN_CRL_PARSE_FAILED;
-            }
-            tbs_ptr = &tbs_ptr[wrap_len];
-        }
+        crl->version = version[0];
     }
-     else {
-         /* MISRA 15.7: no remaining alternative */
-     }
 
     /* signature AlgorithmIdentifier inside TBSCertList */
+    tbs_sig_alg_tlv = tbs_ptr;
     if(asn1_get_sequence(&tbs_ptr, tbs_end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
     }
+    tbs_sig_alg_tlv_len = (uint32_t)((uintptr_t)tbs_ptr - (uintptr_t)tbs_sig_alg_tlv);
     {
         const uint8_t *alg_ptr = seq_data;
         const uint8_t *oid = NULL;
@@ -6511,6 +6550,7 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         }
         crl->signature_algorithm_oid = oid;
         crl->signature_algorithm_oid_len = oid_len;
+        crl->signature_algorithm_params_present = ((uintptr_t)alg_ptr < (uintptr_t)(&seq_data[seq_len])) ? 1U : 0U;
     }
 
     /* issuer */
@@ -6618,11 +6658,25 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
     }
 
-    /* Outer signatureAlgorithm + signature */
+    /* Outer signatureAlgorithm must match the TBSCertList identifier exactly. */
     {
         const uint8_t *sig_alg_data = NULL;
+        const uint8_t *sig_alg_tlv = ptr;
         uint32_t sig_alg_len = 0U;
+        uint32_t sig_alg_tlv_len = 0U;
+        const uint8_t *sig_alg_ptr = NULL;
+        const uint8_t *oid = NULL;
+        uint32_t oid_len = 0U;
         if(asn1_get_sequence(&ptr, cert_list_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        sig_alg_ptr = sig_alg_data;
+        if(asn1_get_oid_span(&sig_alg_ptr, &sig_alg_data[sig_alg_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        sig_alg_tlv_len = (uint32_t)((uintptr_t)ptr - (uintptr_t)sig_alg_tlv);
+        if((sig_alg_tlv_len != tbs_sig_alg_tlv_len) ||
+           (noxtls_ct_memcmp(sig_alg_tlv, tbs_sig_alg_tlv, (size_t)sig_alg_tlv_len) != 0)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -6630,9 +6684,10 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         const uint8_t *sig = NULL;
         uint32_t sig_len = 0U;
         if((asn1_get_tlv_span(&ptr, cert_list_end, 0x03U, &sig, &sig_len) != NOXTLS_RETURN_SUCCESS) ||
-           (sig_len == 0U)) {
+           (sig_len == 0U) || (sig[0] != 0U)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
+        crl->signature_unused_bits = sig[0];
         crl->signature = &sig[1];
         crl->signature_len = sig_len - 1U;
     }
@@ -7331,6 +7386,7 @@ static int x509_crl_in_scope(const noxtls_x509_crl_t *crl, const x509_certificat
 static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, const x509_certificate_t *issuer,
                                                const noxtls_x509_crl_t *crl_chain,
                                                const noxtls_x509_verify_policy_t *policy,
+                                               int cnsa2_tls_profile,
                                                noxtls_x509_verify_flags_t *flags_out,
                                                int *covered)
 {
@@ -7352,6 +7408,14 @@ static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, c
         }
         if(x509_crl_in_scope(c, cert) == 0) {
             continue;
+        }
+
+        if((cnsa2_tls_profile != 0) && (x509_cnsa2_tls_crl_is_compliant(c) == 0)) {
+            if(flags_out != NULL) {
+                *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+            }
+            cert_fail_set(NOXTLS_RETURN_CRL_VERIFY_FAILED, cert, NULL, 0, 0);
+            return NOXTLS_RETURN_CRL_VERIFY_FAILED;
         }
 
         if(flags_out != NULL) {
@@ -7652,6 +7716,286 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
 }
 
 /**
+ * @brief Check one certificate against the CNSA 2.0 TLS authentication profile.
+ * @internal
+ */
+static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *cert)
+{
+    /* id-ce-cRLDistributionPoints 2.5.29.31 */
+    static const uint8_t oid_crldp[] = { 0x55U, 0x1DU, 0x1FU };
+    const uint8_t *value = NULL;
+    uint32_t value_len = 0U;
+    const uint8_t *p = NULL;
+    const uint8_t *points = NULL;
+    uint32_t points_len = 0U;
+    const uint8_t *q = NULL;
+    const uint8_t *q_end = NULL;
+    int found_full_name = 0;
+
+    if((cert == NULL) ||
+       (x509_cert_find_extension(cert, oid_crldp, (uint32_t)sizeof(oid_crldp), &value, &value_len) == 0) ||
+       (value == NULL) || (value_len == 0U)) {
+        return 0;
+    }
+    p = value;
+    if((asn1_get_tlv_span(&p, &value[value_len], 0x30U, &points, &points_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)p != (uintptr_t)&value[value_len]) || (points_len == 0U)) {
+        return 0;
+    }
+
+    q = points;
+    q_end = &points[points_len];
+    while((uintptr_t)q < (uintptr_t)q_end) {
+        const uint8_t *point = NULL;
+        uint32_t point_len = 0U;
+        const uint8_t *r = NULL;
+        const uint8_t *point_end = NULL;
+        const uint8_t *dpn = NULL;
+        uint32_t dpn_len = 0U;
+        const uint8_t *full_names = NULL;
+        uint32_t full_names_len = 0U;
+        const uint8_t *g = NULL;
+        const uint8_t *g_end = NULL;
+        uint32_t name_count = 0U;
+
+        if((asn1_get_tlv_span(&q, q_end, 0x30U, &point, &point_len) != NOXTLS_RETURN_SUCCESS) || (point_len == 0U)) {
+            return 0;
+        }
+        r = point;
+        point_end = &point[point_len];
+        /* This strict path supports explicit fullName distribution points. Reason-limited and
+         * cRLIssuer alternatives need additional RFC 5280 coverage accounting. */
+        if((asn1_get_tlv_span(&r, point_end, 0xA0U, &dpn, &dpn_len) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)r != (uintptr_t)point_end)) {
+            return 0;
+        }
+        if((asn1_get_tlv_span(&dpn, &dpn[dpn_len], 0xA0U, &full_names, &full_names_len) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)dpn != (uintptr_t)(&point[point_len])) || (full_names_len == 0U)) {
+            return 0;
+        }
+        g = full_names;
+        g_end = &full_names[full_names_len];
+        while((uintptr_t)g < (uintptr_t)g_end) {
+            uint8_t tag = 0U;
+            const uint8_t *name = NULL;
+            uint32_t name_len = 0U;
+            if(asn1_get_any_tlv(&g, g_end, &tag, &name, &name_len) != NOXTLS_RETURN_SUCCESS) {
+                return 0;
+            }
+            if((tag != 0xA0U) && (tag != 0x81U) && (tag != 0x82U) && (tag != 0xA3U) &&
+               (tag != 0xA4U) && (tag != 0xA5U) && (tag != 0x86U) && (tag != 0x87U) &&
+               (tag != 0x88U)) {
+                return 0;
+            }
+            if(name_len == 0U) {
+                return 0;
+            }
+            name_count += 1U;
+        }
+        if(name_count == 0U) {
+            return 0;
+        }
+        found_full_name = 1;
+    }
+    return found_full_name;
+}
+
+/**
+ * @brief Return whether a certificate is actually self-signed, not merely self-issued.
+ * @internal
+ */
+static int x509_cnsa2_cert_is_self_signed(const x509_certificate_t *cert)
+{
+    if((cert == NULL) ||
+       (x509_dn_equal(cert->issuer, cert->issuer_len, cert->subject, cert->subject_len) == 0)) {
+        return 0;
+    }
+    return (noxtls_x509_certificate_verify_signature(cert, cert) == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+}
+
+#if NOXTLS_FEATURE_ML_DSA
+/**
+ * @brief Detect CA policy processing extensions unsupported by the path policy engine.
+ * @internal
+ */
+static int x509_cnsa2_cert_has_unsupported_policy_extensions(const x509_certificate_t *cert)
+{
+    /* This verifier does not build RFC 5280 policy trees. Fail closed when any CA policy
+     * extension appears rather than silently ignoring a policy assertion or constraint:
+     * certificatePolicies 2.5.29.32, policyMappings 2.5.29.33,
+     * policyConstraints 2.5.29.36, inhibitAnyPolicy 2.5.29.54. */
+    static const uint8_t oid_certificate_policies[] = { 0x55U, 0x1DU, 0x20U };
+    static const uint8_t oid_policy_mappings[] = { 0x55U, 0x1DU, 0x21U };
+    static const uint8_t oid_policy_constraints[] = { 0x55U, 0x1DU, 0x24U };
+    static const uint8_t oid_inhibit_any_policy[] = { 0x55U, 0x1DU, 0x36U };
+    const uint8_t *value = NULL;
+    uint32_t value_len = 0U;
+
+    if((x509_cert_find_extension(cert, oid_certificate_policies, (uint32_t)sizeof(oid_certificate_policies), &value, &value_len) != 0) ||
+       (x509_cert_find_extension(cert, oid_policy_mappings, (uint32_t)sizeof(oid_policy_mappings), &value, &value_len) != 0) ||
+       (x509_cert_find_extension(cert, oid_policy_constraints, (uint32_t)sizeof(oid_policy_constraints), &value, &value_len) != 0) ||
+       (x509_cert_find_extension(cert, oid_inhibit_any_policy, (uint32_t)sizeof(oid_inhibit_any_policy), &value, &value_len) != 0)) {
+        return 1;
+    }
+    return 0;
+}
+#endif
+
+static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t *cert,
+                                                        int is_ca,
+                                                        uint32_t required_eku)
+{
+#if NOXTLS_FEATURE_ML_DSA
+    uint16_t allowed_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE | X509_KEY_USAGE_NON_REPUDIATION;
+    uint16_t required_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE;
+    uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
+    int self_signed = 0;
+
+    if((cert == NULL) || (cert->parsed == 0U) || (cert->raw_data == NULL) || (cert->raw_data_len == 0U) ||
+       (cert->version != 2U) || (cert->signature_algorithm_params_present != 0U) ||
+       (cert->public_key_algorithm_params_present != 0U) || (cert->signature == NULL) ||
+       (cert->signature_len != expected_signature_len) || (cert->signature[-1] != 0U) ||
+       (cert->public_key == NULL) || (cert->public_key[-1] != 0U) ||
+       (x509_oid_is_mldsa(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
+       (x509_oid_is_mldsa(cert->public_key_algorithm_oid, cert->public_key_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
+       (cert->has_mldsa == 0U) || (cert->mldsa_param != NOXTLS_MLDSA_87) ||
+       (cert->mldsa_public_key == NULL) ||
+       (cert->public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87))) {
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+
+    if(is_ca != 0) {
+        self_signed = x509_cnsa2_cert_is_self_signed(cert);
+        allowed_key_usage = (uint16_t)(allowed_key_usage | X509_KEY_USAGE_KEY_CERT_SIGN | X509_KEY_USAGE_CRL_SIGN);
+        required_key_usage = (uint16_t)(X509_KEY_USAGE_KEY_CERT_SIGN | X509_KEY_USAGE_CRL_SIGN);
+        if((cert->basic_constraints_ca != 1) || (cert->basic_constraints_critical == 0U) ||
+           ((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) == 0U) || (cert->key_usage_critical == 0U) ||
+           ((cert->key_usage_bits & required_key_usage) != required_key_usage) ||
+           ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
+           (cert->subject_key_id_len == 0U) ||
+           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
+        if((self_signed == 0) && (cert->authority_key_id_len == 0U)) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
+        if((self_signed != 0) && (cert->basic_constraints_path_len != X509_BC_PATH_LEN_ABSENT)) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
+    } else {
+        if((required_eku != X509_EKU_SERVER_AUTH) && (required_eku != X509_EKU_CLIENT_AUTH)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        if((cert->basic_constraints_ca == 1) ||
+           ((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) == 0U) || (cert->key_usage_critical == 0U) ||
+           ((cert->key_usage_bits & X509_KEY_USAGE_DIGITAL_SIGNATURE) == 0U) ||
+           ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
+           ((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) == 0U) ||
+           ((cert->ext_key_usage_bits & X509_EKU_ANY) != 0U) ||
+           ((cert->ext_key_usage_bits & required_eku) == 0U) ||
+           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
+    }
+    return NOXTLS_RETURN_SUCCESS;
+#else
+    (void)cert;
+    (void)is_ca;
+    (void)required_eku;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+}
+
+/**
+ * @brief Check one CRL's CNSA 2.0 profile fields before its signature is consumed.
+ * @internal
+ */
+static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl)
+{
+#if NOXTLS_FEATURE_ML_DSA
+    uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
+    if((crl == NULL) || (crl->parsed == 0) || (crl->version != 1U) ||
+       (crl->signature_algorithm_params_present != 0U) || (crl->signature_unused_bits != 0U) ||
+       (crl->signature_algorithm_oid == NULL) ||
+       (x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
+       (crl->signature == NULL) || (crl->signature_len != expected_signature_len) ||
+       (crl->signature[-1] != 0U) || (crl->tbs_crl == NULL) || (crl->raw_data == NULL) ||
+       (crl->has_next_update == 0U)) {
+        return 0;
+    }
+    return 1;
+#else
+    (void)crl;
+    return 0;
+#endif
+}
+
+noxtls_return_t noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(const x509_certificate_t *cert,
+                                                                    uint32_t required_eku)
+{
+    if(x509_cnsa2_cert_has_crl_distribution_point(cert) == 0) {
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+    return x509_cnsa2_tls_certificate_check(cert, 0, required_eku);
+}
+
+noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certificate_t *leaf,
+                                                               const x509_certificate_chain_t *presented_chain,
+                                                               uint32_t required_eku)
+{
+    uint32_t i = 0U;
+    uint32_t chain_count = (presented_chain != NULL) ? presented_chain->count : 0U;
+    noxtls_return_t rc = noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(leaf, required_eku);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if((chain_count > 0U) && (presented_chain->certs == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(chain_count > NOXTLS_X509_MAX_PRESENTED_CERTS) {
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+    if((chain_count > 0U) &&
+       (noxtls_x509_certificate_verify_signature(leaf, &presented_chain->certs[0]) != NOXTLS_RETURN_SUCCESS)) {
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+    for(i = 0U; i < chain_count; i += 1U) {
+        const x509_certificate_t *ca = &presented_chain->certs[i];
+        int is_final = (i + 1U == chain_count) ? 1 : 0;
+        int self_signed = x509_cnsa2_cert_is_self_signed(ca);
+
+        if((self_signed == 0) || (is_final == 0)) {
+            if(x509_cnsa2_cert_has_crl_distribution_point(ca) == 0) {
+                cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, ca, NULL, 0, i + 1U);
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
+        }
+        rc = x509_cnsa2_tls_certificate_check(ca, 1, 0U);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+        if(i + 1U < chain_count) {
+            if(noxtls_x509_certificate_verify_signature(ca, &presented_chain->certs[i + 1U]) != NOXTLS_RETURN_SUCCESS) {
+                cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, ca, NULL, 0, i + 1U);
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
+        } else if(self_signed != 0) {
+            if(noxtls_x509_certificate_verify_signature(ca, ca) != NOXTLS_RETURN_SUCCESS) {
+                cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, ca, NULL, 0, i + 1U);
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
+        }
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
  * @brief Verify the trust of a certificate
  *
  * Walks from the leaf to a trust anchor (RFC 5280 Section 6.1 subset).
@@ -7672,6 +8016,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
                                                        const noxtls_x509_verify_policy_t *policy,
                                                        uint32_t required_eku,
                                                        const noxtls_x509_crl_t *crl,
+                                                       int cnsa2_tls_profile,
                                                        noxtls_x509_verify_flags_t *flags_out)
 {
     const x509_certificate_t *current = NULL;
@@ -7701,6 +8046,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
+    /* A CNSA TLS authentication leaf is never itself a trust anchor: that shortcut would skip
+     * issuer CA profile checks and the required leaf CRL coverage. */
+    if((cnsa2_tls_profile != 0) && (x509_chain_contains_cert(trust_anchors, leaf) != 0)) {
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
 
     /* Bound the peer-supplied work before any signature is verified. */
     if((presented_chain != NULL) && (presented_chain->count > NOXTLS_X509_MAX_PRESENTED_CERTS)) {
@@ -7721,6 +8072,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
     } else if(x509_leaf_policy_check(leaf, required_eku) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
+    if(cnsa2_tls_profile != 0) {
+        noxtls_return_t profile_rc = x509_cnsa2_tls_certificate_check(leaf, 0, required_eku);
+        if(profile_rc != NOXTLS_RETURN_SUCCESS) {
+            return profile_rc;
+        }
+    }
 
     current = leaf;
 
@@ -7740,6 +8097,10 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             x509_verify_crl_note_no_match_if_needed(crl, flags_out);
             return NOXTLS_RETURN_SUCCESS;
         }
+        if((cnsa2_tls_profile != 0) && (x509_cnsa2_cert_has_crl_distribution_point(current) == 0)) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, current, NULL, 0, depth);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
 
         /* Prefer an anchor whose key verifies current's signature; else a presented issuer. */
         issuer = x509_find_issuer_in_chain(current, trust_anchors, &sig_budget);
@@ -7757,7 +8118,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
 
         if(crl != NULL) {
             int covered = 0;
-            rc = x509_apply_crl_for_cert(current, issuer, crl, policy, flags_out, &covered);
+            rc = x509_apply_crl_for_cert(current, issuer, crl, policy, cnsa2_tls_profile, flags_out, &covered);
             if(rc != NOXTLS_RETURN_SUCCESS) {
                 return rc;
             }
@@ -7776,6 +8137,13 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         if(rc != NOXTLS_RETURN_SUCCESS) {
             s_cert_fail_info.cert_index = depth + 1U;
             return rc;
+        }
+
+        if(cnsa2_tls_profile != 0) {
+            rc = x509_cnsa2_tls_certificate_check(issuer, 1, 0U);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
         }
 
         /*
@@ -7832,7 +8200,7 @@ noxtls_return_t noxtls_x509_verify_server_cert_trust(const x509_certificate_t *l
                                                      const x509_certificate_chain_t *presented_chain)
 {
     return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_SERVER_AUTH, NULL, NULL);
+                                           X509_EKU_SERVER_AUTH, NULL, 0, NULL);
 }
 
 /**
@@ -7853,7 +8221,7 @@ noxtls_return_t noxtls_x509_verify_server_cert_trust_ex(const x509_certificate_t
                                                         noxtls_x509_verify_flags_t *flags_out)
 {
     return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_SERVER_AUTH, crl, flags_out);
+                                           X509_EKU_SERVER_AUTH, crl, 0, flags_out);
 }
 
 /**
@@ -7870,7 +8238,7 @@ noxtls_return_t noxtls_x509_verify_client_cert_trust(const x509_certificate_t *l
                                                      const x509_certificate_chain_t *presented_chain)
 {
     return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_CLIENT_AUTH, NULL, NULL);
+                                           X509_EKU_CLIENT_AUTH, NULL, 0, NULL);
 }
 
 /**
@@ -7891,7 +8259,7 @@ noxtls_return_t noxtls_x509_verify_client_cert_trust_ex(const x509_certificate_t
                                                          noxtls_x509_verify_flags_t *flags_out)
 {
     return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_CLIENT_AUTH, crl, flags_out);
+                                           X509_EKU_CLIENT_AUTH, crl, 0, flags_out);
 }
 
 /**
@@ -7929,7 +8297,42 @@ noxtls_return_t noxtls_x509_verify_cert_with_policy(const x509_certificate_t *le
     }
 
     return x509_verify_cert_trust_internal(leaf, presented_chain, policy->trust_anchors, policy,
-                                           policy->required_eku, policy->crl, flags_out);
+                                           policy->required_eku, policy->crl, 0, flags_out);
+}
+
+noxtls_return_t noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(const x509_certificate_t *leaf,
+                                                                  const x509_certificate_chain_t *presented_chain,
+                                                                  const noxtls_x509_verify_policy_t *policy,
+                                                                  noxtls_x509_verify_flags_t *flags_out)
+{
+#if NOXTLS_FEATURE_ML_DSA
+    noxtls_x509_verify_policy_t strict_policy;
+#endif
+
+    if(flags_out != NULL) {
+        *flags_out = 0;
+    }
+    if((leaf == NULL) || (policy == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((policy->required_eku != X509_EKU_SERVER_AUTH) &&
+       (policy->required_eku != X509_EKU_CLIENT_AUTH)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((policy->time_mode != NOXTLS_X509_TIME_EXPLICIT) || (policy->crl == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+#if !NOXTLS_FEATURE_ML_DSA
+    (void)presented_chain;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+#else
+    strict_policy = *policy;
+    strict_policy.required_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE;
+    strict_policy.require_key_usage_extension = 1U;
+    strict_policy.require_crl_coverage = 1U;
+    return x509_verify_cert_trust_internal(leaf, presented_chain, strict_policy.trust_anchors, &strict_policy,
+                                           strict_policy.required_eku, strict_policy.crl, 1, flags_out);
+#endif
 }
 
 /**
@@ -8269,6 +8672,116 @@ static int x509_oid_is_ed448(const uint8_t *o, uint32_t l)
 
 #if NOXTLS_FEATURE_ML_DSA
 /**
+ * Decode the RFC 9881 ML-DSA-PrivateKey CHOICE and return its expanded secret key.
+ * The OneAsymmetricKey privateKey OCTET STRING contains one of:
+ *   [0] IMPLICIT OCTET STRING (32-byte seed), OCTET STRING (expanded key), or
+ *   SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }.
+ */
+static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
+                                                       uint32_t encoded_len,
+                                                       noxtls_mldsa_param_t param,
+                                                       uint8_t **secret_out,
+                                                       uint32_t *secret_len_out)
+{
+    const uint8_t *p = encoded;
+    const uint8_t *end = NULL;
+    const uint8_t *value = NULL;
+    const uint8_t *seed = NULL;
+    const uint8_t *expanded = NULL;
+    const uint8_t *sequence = NULL;
+    uint32_t value_len = 0U;
+    uint32_t sequence_len = 0U;
+    uint32_t expanded_len = noxtls_mldsa_secret_key_len(param);
+    uint32_t public_len = noxtls_mldsa_public_key_len(param);
+    uint8_t *secret = NULL;
+    uint8_t *public_key = NULL;
+    uint8_t choice = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((encoded == NULL) || (encoded_len == 0U) || (secret_out == NULL) ||
+       (secret_len_out == NULL) || (expanded_len == 0U) || (public_len == 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    *secret_out = NULL;
+    *secret_len_out = 0U;
+    end = &encoded[encoded_len];
+    choice = encoded[0];
+
+    if(choice == 0x80U) {
+        /* RFC 9881 seed [0] OCTET STRING, IMPLICIT. */
+        if((asn1_get_tlv_span(&p, end, 0x80U, &seed, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)p != (uintptr_t)end) || (value_len != 32U)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    } else if(choice == 0x04U) {
+        /* RFC 9881 expandedKey OCTET STRING. */
+        if((asn1_get_tlv_span(&p, end, 0x04U, &value, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)p != (uintptr_t)end) || (value_len != expanded_len)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        secret = (uint8_t *)NOXTLS_MALLOC(expanded_len);
+        if(secret == NULL) {
+            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        }
+        noxtls_copy_u8(secret, (size_t)expanded_len, value, (size_t)expanded_len);
+        *secret_out = secret;
+        *secret_len_out = expanded_len;
+        return NOXTLS_RETURN_SUCCESS;
+    } else if(choice == 0x30U) {
+        /* RFC 9881 both SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }. */
+        const uint8_t *q = NULL;
+        const uint8_t *q_end = NULL;
+        uint32_t seed_len = 0U;
+        if((asn1_get_tlv_span(&p, end, 0x30U, &sequence, &sequence_len) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)p != (uintptr_t)end)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        q = sequence;
+        q_end = &sequence[sequence_len];
+        if((asn1_get_tlv_span(&q, q_end, 0x04U, &seed, &seed_len) != NOXTLS_RETURN_SUCCESS) ||
+           (seed_len != 32U) ||
+           (asn1_get_tlv_span(&q, q_end, 0x04U, &expanded, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+           (value_len != expanded_len) || ((uintptr_t)q != (uintptr_t)q_end)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    } else {
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    /* Seed-only needs expansion. For the both form, regenerate and compare: accepting an
+     * inconsistent seed/expanded pair would leave importers using different private keys. */
+    secret = (uint8_t *)NOXTLS_MALLOC(expanded_len);
+    public_key = (uint8_t *)NOXTLS_MALLOC(public_len);
+    if((secret == NULL) || (public_key == NULL)) {
+        rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        goto cleanup;
+    }
+    rc = noxtls_mldsa_keygen_ex(param, seed, public_key, secret, NULL, 0U);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        goto cleanup;
+    }
+    if((choice == 0x30U) && (noxtls_ct_memcmp(secret, expanded, (size_t)expanded_len) != 0)) {
+        rc = NOXTLS_RETURN_FAILED;
+        goto cleanup;
+    }
+    *secret_out = secret;
+    *secret_len_out = expanded_len;
+    secret = NULL;
+    rc = NOXTLS_RETURN_SUCCESS;
+
+cleanup:
+    if(secret != NULL) {
+        noxtls_secure_zero(secret, (size_t)expanded_len);
+        (void)noxtls_free(secret);
+    }
+    if(public_key != NULL) {
+        noxtls_secure_zero(public_key, (size_t)public_len);
+        (void)noxtls_free(public_key);
+    }
+    return rc;
+}
+
+/**
  * @brief Check if an OID is ML-DSA
  *
  * This function checks if an OID is ML-DSA.
@@ -8392,12 +8905,18 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
     uint8_t version = 0U;
     uint8_t pkcs8_algorithm_oid[32];
     uint32_t pkcs8_algorithm_oid_len = 0U;
+#if NOXTLS_FEATURE_ML_DSA
+    uint8_t pkcs8_algorithm_params_present = 0U;
+#endif
     /* id-ecPublicKey namedCurve from the AlgorithmIdentifier (RFC 5915 Section 3 / RFC 5480). */
     uint8_t alg_curve_oid[32];
     uint32_t alg_curve_oid_len = 0U;
 
     /* Parse PrivateKeyInfo SEQUENCE */
     if(asn1_get_sequence(&ptr, end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((uintptr_t)ptr != (uintptr_t)end) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -8457,6 +8976,9 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
         if(asn1_get_oid(&alg_ptr, alg_end, pkcs8_algorithm_oid, &pkcs8_algorithm_oid_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_FAILED;
         }
+#if NOXTLS_FEATURE_ML_DSA
+        pkcs8_algorithm_params_present = ((uintptr_t)alg_ptr < (uintptr_t)alg_end) ? 1U : 0U;
+#endif
         if(((uintptr_t)alg_ptr < (uintptr_t)alg_end) && (*alg_ptr == 0x06U)) {
             const uint8_t *curve_ptr = alg_ptr;
             if(asn1_get_oid(&curve_ptr, alg_end, alg_curve_oid, &alg_curve_oid_len) != NOXTLS_RETURN_SUCCESS) {
@@ -8543,32 +9065,28 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
     if(pkcs8_algorithm_oid_len > 0U) {
         int mldsa_param = x509_oid_is_mldsa(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len);
         if(mldsa_param != 0U) {
-            /* PKCS#8 OCTET STRING content holds the raw secret key. Some encodings
-             * additionally wrap it in another OCTET STRING (draft-ietf-lamps-dilithium-certificates
-             * section 5 permits "wrap" + "naked" forms); accept either. */
-            const uint8_t *sk_ptr = info_ptr;
+            /* RFC 9881 requires absent parameters in the ML-DSA AlgorithmIdentifier. */
+            if(pkcs8_algorithm_params_present != 0U) {
+                return NOXTLS_RETURN_FAILED;
+            }
             uint32_t sk_len = private_key_len;
             uint32_t expected_sk = noxtls_mldsa_secret_key_len((noxtls_mldsa_param_t)mldsa_param);
+            uint8_t *expanded_secret = NULL;
             if(expected_sk == 0U) {
                 return NOXTLS_RETURN_FAILED;
             }
-            if(sk_len != expected_sk) {
-                const uint8_t *p = info_ptr;
-                if(asn1_get_tag(&p, &info_ptr[private_key_len], 0x04U) == NOXTLS_RETURN_SUCCESS) {
-                    uint32_t inner = (uint32_t)(asn1_get_length(&p, &info_ptr[private_key_len]));
-                    if((inner == expected_sk) && (x509_bytes_remaining(p, &info_ptr[private_key_len]) >= (size_t)inner)) {
-                        sk_ptr = p;
-                        sk_len = inner;
-                    }
-                }
-            }
-            if(sk_len != expected_sk) {
-                CERT_DEBUG_PRINT("x509_parse_pkcs8: ML-DSA secret length mismatch (%u vs %u)\n", sk_len, expected_sk);
-                return NOXTLS_RETURN_FAILED;
+            rc = x509_mldsa_pkcs8_expanded_secret(info_ptr, private_key_len,
+                                                   (noxtls_mldsa_param_t)mldsa_param,
+                                                   &expanded_secret, &sk_len);
+            if((rc != NOXTLS_RETURN_SUCCESS) || (sk_len != expected_sk) || (expanded_secret == NULL)) {
+                CERT_DEBUG_PRINT("x509_parse_pkcs8: invalid ML-DSA PKCS#8 privateKey choice\n");
+                return rc;
             }
             (void)noxtls_x509_private_key_free(key);
             key->raw_data = (uint8_t*)NOXTLS_MALLOC(len);
             if(key->raw_data == NULL) {
+                noxtls_secure_zero(expanded_secret, (size_t)sk_len);
+                (void)noxtls_free(expanded_secret);
                 return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
             }
             noxtls_copy_u8((uint8_t *)(void *)(key->raw_data), (size_t)len, (const uint8_t *)(const void *)(data), (size_t)len);
@@ -8576,12 +9094,7 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
             key->key_type = X509_PRIVATE_KEY_ML_DSA;
             key->format = X509_PRIVATE_KEY_FORMAT_PKCS8;
             key->pqc_param = (uint32_t)mldsa_param;
-            key->pqc_secret_key = (uint8_t*)NOXTLS_MALLOC(sk_len);
-            if(key->pqc_secret_key == NULL) {
-                (void)noxtls_x509_private_key_free(key);
-                return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-            }
-            noxtls_copy_u8((uint8_t *)(void *)(key->pqc_secret_key), (size_t)sk_len, (const uint8_t *)(const void *)(sk_ptr), (size_t)sk_len);
+            key->pqc_secret_key = expanded_secret;
             key->pqc_secret_key_len = sk_len;
             CERT_DEBUG_PRINT("x509_parse_pkcs8: parsed as ML-DSA PKCS#8 param=%d sk_len=%u\n", mldsa_param, sk_len);
             return NOXTLS_RETURN_SUCCESS;

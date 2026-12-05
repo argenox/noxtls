@@ -1,0 +1,9 @@
+# NIST ACVP-Server release v1.1.0.40
+# Upstream commit: d98cad66639bf9d0822129c4bcae7a169fcf9ca6
+# Paths are relative to NOXTLS_PQ_OFFICIAL_VECTOR_DIR.
+# Digests cover Git blob bytes before working-tree line-ending conversion.
+6027a0ad263de2fa4a96a6bc086b17daa494dcadeb4a51e31b1258225c1d382f  ML-DSA-keyGen-FIPS204/internalProjection.json
+9217e65242588b63fb8169cd64d1d92f6611cf41380802d7e043fffc07b0562a  ML-DSA-sigGen-FIPS204/internalProjection.json
+85827fd9f058d617b956301d342f2792d66ff188987ccce87f014f0bdb282457  ML-DSA-sigVer-FIPS204/internalProjection.json
+e2d53b623c3ff79a52695d72ed10595ee1743ad6260ed0a3ff89d51bb5d474eb  ML-KEM-encapDecap-FIPS203/internalProjection.json
+80a2f859ecdebdba349a55fd3ccb1b8b33ee9c0eab08b171f0ed1a6e3bb45fb9  ML-KEM-keyGen-FIPS203/internalProjection.json

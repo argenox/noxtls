@@ -13,6 +13,7 @@ emitted; --all emits every vector (used once to validate the full set, not
 checked in).  Large expected outputs of keyGen are stored as SHA3-256 digests.
 """
 
+import argparse
 import os
 import sys
 
@@ -32,6 +33,8 @@ PER_GROUP = {
     "encapsulationKeyCheck": 2,
     "decapsulationKeyCheck": 2,
 }
+
+FUNCTIONS = ("encapsulation", "decapsulation", "encapsulationKeyCheck", "decapsulationKeyCheck")
 
 
 def c_str(hexstr):
@@ -58,15 +61,45 @@ def pick(tests, n, key):
 
 
 def main():
-    acvp = sys.argv[1]
-    out_path = sys.argv[2]
-    full = "--all" in sys.argv[3:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("acvp_dir")
+    parser.add_argument("out_header")
+    parser.add_argument("--all", action="store_true", help="emit all matching test cases")
+    parser.add_argument("--parameter-set", choices=sorted(PARAMS),
+                        help="restrict output to one parameter set")
+    parser.add_argument("--source-revision", default="",
+                        help="pinned upstream revision to record in the generated header")
+    args = parser.parse_args()
+    acvp = args.acvp_dir
+    out_path = args.out_header
+    full = args.all
     lim = (lambda f: None) if full else (lambda f: PER_GROUP[f])
 
     kg = pv.load_json(os.path.join(acvp, "ML-KEM-keyGen-FIPS203", "internalProjection.json"))
     ed = pv.load_json(os.path.join(acvp, "ML-KEM-encapDecap-FIPS203", "internalProjection.json"))
-    if kg.get("algorithm") != "ML-KEM" or ed.get("algorithm") != "ML-KEM":
+    if (kg.get("algorithm") != "ML-KEM" or ed.get("algorithm") != "ML-KEM" or
+            kg.get("revision") != "FIPS203" or ed.get("revision") != "FIPS203"):
         raise ValueError("unexpected algorithm field")
+    if args.parameter_set:
+        if not full:
+            raise ValueError("--parameter-set is intended for full strict-vector generation; also pass --all")
+        if not any(g.get("parameterSet") == args.parameter_set for g in kg.get("testGroups", [])):
+            raise ValueError("keyGen has no group for %s" % args.parameter_set)
+        found_functions = {
+            g.get("function") for g in ed.get("testGroups", [])
+            if g.get("parameterSet") == args.parameter_set
+        }
+        missing_functions = sorted(set(FUNCTIONS) - found_functions)
+        if missing_functions:
+            raise ValueError("encapDecap is missing required %s functions for %s" %
+                             (", ".join(missing_functions), args.parameter_set))
+        empty_functions = sorted({
+            g.get("function") for g in ed.get("testGroups", [])
+            if g.get("parameterSet") == args.parameter_set and not g.get("tests")
+        })
+        if empty_functions:
+            raise ValueError("encapDecap has empty %s groups for %s" %
+                             (", ".join(empty_functions), args.parameter_set))
 
     body = []
     used = []
@@ -74,6 +107,8 @@ def main():
     # keyGen ----------------------------------------------------------------
     rows = []
     for g in kg["testGroups"]:
+        if args.parameter_set and g.get("parameterSet") != args.parameter_set:
+            continue
         ps = PARAMS[g["parameterSet"]]
         for t in pick(g["tests"], lim("keyGen"), "tcId"):
             d = pv.unhex(t["d"], 32, "d")
@@ -89,6 +124,8 @@ def main():
     # encapDecap -----------------------------------------------------------
     enc_rows, dec_rows, ekc_rows, dkc_rows = [], [], [], []
     for g in ed["testGroups"]:
+        if args.parameter_set and g.get("parameterSet") != args.parameter_set:
+            continue
         ps = PARAMS[g["parameterSet"]]
         fn = g["function"]
         if fn == "encapsulation":
@@ -115,7 +152,12 @@ def main():
                 used.append("decap tcId %s (%s)" % (t["tcId"], t.get("reason")))
         elif fn == "encapsulationKeyCheck":
             for t in pick(g["tests"], lim(fn), "testPassed"):
-                ek = pv.unhex(t["ek"], ps[2], "ek")
+                # The public NoxTLS key-check API accepts a parameter set and
+                # pointer, not an input length. Preserve malformed ACVP lengths
+                # so the strict C test can exercise the caller-side length guard.
+                ek = pv.unhex(t["ek"], None, "ek")
+                if len(ek) > max(PARAMS["ML-KEM-1024"][3], ps[2]):
+                    raise ValueError("ek exceeds the test input buffer")
                 ekc_rows.append("    { %s, %du, %du,\n        %s }," % (
                     ps[0], int(t["tcId"]), 1 if t["testPassed"] else 0, c_str(ek.hex())))
                 used.append("ekCheck tcId %s" % t["tcId"])
@@ -147,11 +189,16 @@ typedef struct { uint32_t param; uint32_t tc_id; uint32_t valid; const char *key
         "Source: NIST ACVP-Server, https://github.com/usnistgov/ACVP-Server",
         "  gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json",
         "  gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
-        "  (downloaded 2026-10-24).",
+        "  (NIST ACVP-Server v1.1.0.40, commit d98cad66639bf9d0822129c4bcae7a169fcf9ca6)."
+        if args.source_revision else "  (downloaded 2026-10-24).",
         "Generated by ut/pq/tools/gen_mlkem_vectors.py%s." % (" --all" if full else ""),
         "Values are hex strings; keyGen ek/dk and encaps c are SHA3-256 digests.",
         "Vectors: " + ("all" if full else ", ".join(used)),
     ]
+    if args.parameter_set:
+        prov.append("Parameter set: %s." % args.parameter_set)
+    if args.source_revision:
+        prov.append("Pinned source revision: %s." % args.source_revision)
     pv.write_header(out_path, "NOXTLS_MLKEM_KAT_VECTORS_H_", prov, types + "\n".join(body))
     print("wrote", out_path, len(used), "vectors")
 

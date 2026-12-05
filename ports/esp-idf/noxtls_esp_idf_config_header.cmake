@@ -444,6 +444,12 @@ else()
   string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_ML_DSA 0\n")
 endif()
 
+if(NOXTLS_CFG_FEATURE_HQC)
+  string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_HQC 1\n")
+else()
+  string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_HQC 0\n")
+endif()
+
 if(NOXTLS_CFG_FEATURE_ML_KEM)
   string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_ML_KEM 1\n")
 else()

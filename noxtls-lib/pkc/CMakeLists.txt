@@ -172,6 +172,10 @@ endif()
 if(NOXTLS_CFG_FEATURE_ML_KEM)
     list(APPEND PKC_SOURCES mlkem/noxtls_mlkem.c)
 endif()
+if(NOXTLS_CFG_FEATURE_HQC)
+    list(APPEND PKC_SOURCES hqc/noxtls_hqc.c hqc/noxtls_hqc128.c
+        hqc/noxtls_hqc192.c hqc/noxtls_hqc256.c)
+endif()
 if(NOXTLS_CFG_FEATURE_ML_DSA)
     list(APPEND PKC_SOURCES
         mldsa/noxtls_mldsa.c
@@ -206,6 +210,12 @@ if(NOXTLS_CFG_FEATURE_XMSS)
         xmss/noxtls_xmss_wots.c
         xmss/noxtls_xmss_bds.c
     )
+endif()
+# Firmware package verification uses the CNSA SHA-384 digest profile. Keep the
+# boot policy present whenever SHA-384 is enabled; individual signature
+# backends remain gated by their normal NOXTLS_CFG_FEATURE_* switches.
+if(NOXTLS_CFG_FEATURE_SHA384)
+    list(APPEND PKC_SOURCES firmware/noxtls_firmware.c)
 endif()
 if(NOT PKC_SOURCES)
     message(FATAL_ERROR "NOXTLS_FEATURE_PKC is enabled but no PKC primitive sources are selected.")
@@ -243,11 +253,13 @@ target_include_directories(noxtls_pkc PUBLIC
     ${NOXTLS_LIB_ROOT}/pkc/ed448
     ${NOXTLS_LIB_ROOT}/pkc/dsa
     ${NOXTLS_LIB_ROOT}/pkc/mlkem
+    ${NOXTLS_LIB_ROOT}/pkc/hqc
     ${NOXTLS_LIB_ROOT}/pkc/mldsa
     ${NOXTLS_LIB_ROOT}/pkc/slhdsa
     ${NOXTLS_LIB_ROOT}/pkc/falcon
     ${NOXTLS_LIB_ROOT}/pkc/lms
     ${NOXTLS_LIB_ROOT}/pkc/xmss
+    ${NOXTLS_LIB_ROOT}/pkc/firmware
     ${NOXTLS_LIB_ROOT}/mdigest
 )
 

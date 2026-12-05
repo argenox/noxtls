@@ -9,16 +9,86 @@
 
 set(NOXTLS_PQ_UT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
+set(NOXTLS_PQ_OFFICIAL_VECTOR_DIR "" CACHE PATH
+    "Local root containing pinned NIST ACVP internalProjection.json files")
+set(NOXTLS_PQ_OFFICIAL_VECTOR_MANIFEST
+    "${NOXTLS_PQ_UT_DIR}/vectors/acvp-nist-v1.1.0.40.sha256" CACHE FILEPATH
+    "SHA-256 lock for strict NIST ACVP vectors")
+
+set(_noxtls_pq_official_vector_dir "")
+set(_noxtls_pq_official_vector_manifest "")
+set(_noxtls_pq_official_vector_output "")
+if(NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS)
+    if(NOT NOXTLS_CFG_FEATURE_ML_KEM AND NOT NOXTLS_CFG_FEATURE_ML_DSA)
+        message(FATAL_ERROR
+            "NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS requires NOXTLS_CFG_FEATURE_ML_KEM and/or NOXTLS_CFG_FEATURE_ML_DSA")
+    endif()
+    if(NOT NOXTLS_PQ_OFFICIAL_VECTOR_DIR)
+        message(FATAL_ERROR
+            "Strict official PQ vectors require -DNOXTLS_PQ_OFFICIAL_VECTOR_DIR=<local ACVP vector root>. "
+            "Fetch the pinned corpus with: python -I ut/pq/tools/fetch_official_vectors.py --dest <dir>")
+    endif()
+    if(NOT IS_DIRECTORY "${NOXTLS_PQ_OFFICIAL_VECTOR_DIR}")
+        message(FATAL_ERROR
+            "NOXTLS_PQ_OFFICIAL_VECTOR_DIR does not exist: ${NOXTLS_PQ_OFFICIAL_VECTOR_DIR}")
+    endif()
+    if(NOT EXISTS "${NOXTLS_PQ_OFFICIAL_VECTOR_MANIFEST}")
+        message(FATAL_ERROR
+            "Strict official PQ vector digest lock is missing: ${NOXTLS_PQ_OFFICIAL_VECTOR_MANIFEST}")
+    endif()
+
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    get_filename_component(_noxtls_pq_official_vector_dir
+        "${NOXTLS_PQ_OFFICIAL_VECTOR_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(_noxtls_pq_official_vector_manifest
+        "${NOXTLS_PQ_OFFICIAL_VECTOR_MANIFEST}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    set(_noxtls_pq_official_vector_output "${CMAKE_CURRENT_BINARY_DIR}/official-vectors")
+
+    set(_noxtls_pq_official_verify_args
+        --root "${_noxtls_pq_official_vector_dir}"
+        --manifest "${_noxtls_pq_official_vector_manifest}")
+    if(NOXTLS_CFG_FEATURE_ML_KEM)
+        list(APPEND _noxtls_pq_official_verify_args --require mlkem)
+    endif()
+    if(NOXTLS_CFG_FEATURE_ML_DSA)
+        list(APPEND _noxtls_pq_official_verify_args --require mldsa)
+    endif()
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -I
+            "${NOXTLS_PQ_UT_DIR}/tools/verify_official_vectors.py"
+            ${_noxtls_pq_official_verify_args}
+        RESULT_VARIABLE _noxtls_pq_official_verify_status
+        OUTPUT_VARIABLE _noxtls_pq_official_verify_output
+        ERROR_VARIABLE _noxtls_pq_official_verify_error)
+    if(NOT _noxtls_pq_official_verify_status EQUAL 0)
+        message(FATAL_ERROR
+            "Strict official PQ vector verification failed. ${_noxtls_pq_official_verify_error}\n"
+            "Download the pinned local inputs with: python -I ut/pq/tools/fetch_official_vectors.py --dest <dir>")
+    endif()
+    message(STATUS "${_noxtls_pq_official_verify_output}")
+endif()
+
 function(noxtls_add_pq_test name source)
+    cmake_parse_arguments(PQ "" "" "GENERATED_INCLUDE_DIRS;VECTOR_TARGETS" ${ARGN})
     if(NOT EXISTS "${NOXTLS_PQ_UT_DIR}/${source}")
         return()
     endif()
     add_executable(${name}
         "${NOXTLS_PQ_UT_DIR}/${source}"
         "${NOXTLS_PQ_UT_DIR}/pq_test_common.c")
+    if(PQ_GENERATED_INCLUDE_DIRS)
+        target_include_directories(${name} BEFORE PRIVATE ${PQ_GENERATED_INCLUDE_DIRS})
+    endif()
     target_include_directories(${name} PRIVATE
         "${NOXTLS_PQ_UT_DIR}"
         "${NOXTLS_PQ_UT_DIR}/vectors")
+    if(PQ_VECTOR_TARGETS)
+        add_dependencies(${name} ${PQ_VECTOR_TARGETS})
+    endif()
+    if(NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS AND
+       (name STREQUAL "pq_mlkem_kat" OR name STREQUAL "pq_mldsa_kat"))
+        target_compile_definitions(${name} PRIVATE NOXTLS_PQ_STRICT_OFFICIAL_VECTORS=1)
+    endif()
     target_link_libraries(${name} PRIVATE
         noxtls_pkc
         noxtls_drbg
@@ -26,14 +96,82 @@ function(noxtls_add_pq_test name source)
         noxtls_sha3
         noxtls_common)
     add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES TIMEOUT 300 LABELS "pq")
+    if(NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS AND
+       (name STREQUAL "pq_mlkem_kat" OR name STREQUAL "pq_mldsa_kat"))
+        set_tests_properties(${name} PROPERTIES TIMEOUT 7200 LABELS "pq;official;pq_official")
+    else()
+        set_tests_properties(${name} PROPERTIES TIMEOUT 300 LABELS "pq")
+    endif()
 endfunction()
 
+if(NOXTLS_CFG_FEATURE_HQC)
+    set(NOXTLS_HQC_VECTOR_DIR "" CACHE PATH "Directory containing a generated full hqc_kat_vectors.h")
+    noxtls_add_pq_test(pq_hqc_kat hqc_kat_test.c)
+    if(NOXTLS_HQC_VECTOR_DIR)
+        target_include_directories(pq_hqc_kat BEFORE PRIVATE "${NOXTLS_HQC_VECTOR_DIR}")
+    endif()
+endif()
+
 if(NOXTLS_CFG_FEATURE_ML_KEM)
-    noxtls_add_pq_test(pq_mlkem_kat mlkem_kat_test.c)
+    if(NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS)
+        set(_noxtls_pq_mlkem_vectors "${_noxtls_pq_official_vector_output}/mlkem_kat_vectors.h")
+        add_custom_command(OUTPUT "${_noxtls_pq_mlkem_vectors}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_noxtls_pq_official_vector_output}"
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${NOXTLS_PQ_UT_DIR}/tools/verify_official_vectors.py"
+                --root "${_noxtls_pq_official_vector_dir}"
+                --manifest "${_noxtls_pq_official_vector_manifest}" --require mlkem
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${NOXTLS_PQ_UT_DIR}/tools/gen_mlkem_vectors.py"
+                "${_noxtls_pq_official_vector_dir}" "${_noxtls_pq_mlkem_vectors}"
+                --all --parameter-set ML-KEM-1024
+                --source-revision d98cad66639bf9d0822129c4bcae7a169fcf9ca6
+            DEPENDS
+                "${NOXTLS_PQ_UT_DIR}/tools/verify_official_vectors.py"
+                "${NOXTLS_PQ_UT_DIR}/tools/gen_mlkem_vectors.py"
+                "${NOXTLS_PQ_UT_DIR}/tools/pqvec_common.py"
+                "${_noxtls_pq_official_vector_manifest}"
+                "${_noxtls_pq_official_vector_dir}/ML-KEM-keyGen-FIPS203/internalProjection.json"
+                "${_noxtls_pq_official_vector_dir}/ML-KEM-encapDecap-FIPS203/internalProjection.json"
+            VERBATIM)
+        add_custom_target(pq_mlkem_official_vectors DEPENDS "${_noxtls_pq_mlkem_vectors}")
+        noxtls_add_pq_test(pq_mlkem_kat mlkem_kat_test.c
+            GENERATED_INCLUDE_DIRS "${_noxtls_pq_official_vector_output}"
+            VECTOR_TARGETS pq_mlkem_official_vectors)
+    else()
+        noxtls_add_pq_test(pq_mlkem_kat mlkem_kat_test.c)
+    endif()
 endif()
 if(NOXTLS_CFG_FEATURE_ML_DSA)
-    noxtls_add_pq_test(pq_mldsa_kat mldsa_kat_test.c)
+    if(NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS)
+        set(_noxtls_pq_mldsa_vectors "${_noxtls_pq_official_vector_output}/mldsa_kat_vectors.h")
+        add_custom_command(OUTPUT "${_noxtls_pq_mldsa_vectors}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_noxtls_pq_official_vector_output}"
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${NOXTLS_PQ_UT_DIR}/tools/verify_official_vectors.py"
+                --root "${_noxtls_pq_official_vector_dir}"
+                --manifest "${_noxtls_pq_official_vector_manifest}" --require mldsa
+            COMMAND "${Python3_EXECUTABLE}" -I
+                "${NOXTLS_PQ_UT_DIR}/tools/gen_mldsa_vectors.py"
+                "${_noxtls_pq_official_vector_dir}" "${_noxtls_pq_mldsa_vectors}"
+                --all --parameter-set ML-DSA-87
+                --source-revision d98cad66639bf9d0822129c4bcae7a169fcf9ca6
+            DEPENDS
+                "${NOXTLS_PQ_UT_DIR}/tools/verify_official_vectors.py"
+                "${NOXTLS_PQ_UT_DIR}/tools/gen_mldsa_vectors.py"
+                "${NOXTLS_PQ_UT_DIR}/tools/pqvec_common.py"
+                "${_noxtls_pq_official_vector_manifest}"
+                "${_noxtls_pq_official_vector_dir}/ML-DSA-keyGen-FIPS204/internalProjection.json"
+                "${_noxtls_pq_official_vector_dir}/ML-DSA-sigGen-FIPS204/internalProjection.json"
+                "${_noxtls_pq_official_vector_dir}/ML-DSA-sigVer-FIPS204/internalProjection.json"
+            VERBATIM)
+        add_custom_target(pq_mldsa_official_vectors DEPENDS "${_noxtls_pq_mldsa_vectors}")
+        noxtls_add_pq_test(pq_mldsa_kat mldsa_kat_test.c
+            GENERATED_INCLUDE_DIRS "${_noxtls_pq_official_vector_output}"
+            VECTOR_TARGETS pq_mldsa_official_vectors)
+    else()
+        noxtls_add_pq_test(pq_mldsa_kat mldsa_kat_test.c)
+    endif()
 endif()
 if(NOXTLS_CFG_FEATURE_FALCON)
     noxtls_add_pq_test(pq_falcon_kat falcon_kat_test.c)

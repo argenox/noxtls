@@ -1861,6 +1861,11 @@ int noxtls_tls_signature_scheme_is_available(uint16_t sig_scheme)
         case TLS_SIGSCHEME_ED448:
             available = ((NOXTLS_FEATURE_ED448 != 0) && (NOXTLS_FEATURE_SHA3 != 0)) ? 1 : 0;
             break;
+        case TLS_SIGSCHEME_MLDSA44:
+        case TLS_SIGSCHEME_MLDSA65:
+        case TLS_SIGSCHEME_MLDSA87:
+            available = (NOXTLS_FEATURE_ML_DSA != 0) ? 1 : 0;
+            break;
         case TLS_SIGSCHEME_ECDSA_BRAINPOOLP256R1_TLS13_SHA256:
             available = ((NOXTLS_FEATURE_ECDSA != 0) && (NOXTLS_FEATURE_SHA256 != 0)) ? 1 : 0;
             break;

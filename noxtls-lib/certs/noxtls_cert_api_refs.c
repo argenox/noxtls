@@ -52,6 +52,9 @@ static void noxtls_cert_misra_api_refs(void)
     NOXTLS_MISRA_REF_FN(&noxtls_x509_trust_store_set);
     NOXTLS_MISRA_REF_FN(&noxtls_x509_verify_client_cert_trust);
     NOXTLS_MISRA_REF_FN(&noxtls_x509_verify_server_cert_trust);
+    NOXTLS_MISRA_REF_FN(&noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy);
+    NOXTLS_MISRA_REF_FN(&noxtls_x509_cnsa2_tls_auth_certificate_is_compliant);
+    NOXTLS_MISRA_REF_FN(&noxtls_x509_cnsa2_tls_auth_chain_is_compliant);
     NOXTLS_MISRA_REF_FN(&noxtls_x509_certificate_debug_print);
     NOXTLS_MISRA_REF_FN(&noxtls_x509_certificate_load_file);
     NOXTLS_MISRA_REF_FN(&noxtls_x509_certificate_parse_pem);

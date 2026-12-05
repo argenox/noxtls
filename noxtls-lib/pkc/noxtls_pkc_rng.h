@@ -54,7 +54,12 @@ typedef uint32_t noxtls_pkc_rng_slot_t;
 #define NOXTLS_PKC_RNG_SLOT_X448    ((noxtls_pkc_rng_slot_t)4U)
 #define NOXTLS_PKC_RNG_SLOT_ED25519 ((noxtls_pkc_rng_slot_t)5U)
 #define NOXTLS_PKC_RNG_SLOT_ED448   ((noxtls_pkc_rng_slot_t)6U)
+#if NOXTLS_FEATURE_HQC
+#define NOXTLS_PKC_RNG_SLOT_HQC     ((noxtls_pkc_rng_slot_t)7U)
+#define NOXTLS_PKC_RNG_SLOT_COUNT   8U
+#else
 #define NOXTLS_PKC_RNG_SLOT_COUNT   7U
+#endif
 
 /**
  * @brief Fill @p out with @p requested_bits bits from the PKC CTR-DRBG.

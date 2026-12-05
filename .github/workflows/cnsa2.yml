@@ -1,0 +1,70 @@
+name: CNSA 2.0 conformance
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: CNSA 2.0 (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cnsa2_tls13, default]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: openssl/openssl
+          ref: openssl-3.6.2
+          path: build-openssl-src
+          persist-credentials: false
+      - name: Build the independent TLS peer
+        working-directory: build-openssl-src
+        run: |
+          ./Configure --prefix="$RUNNER_TEMP/openssl" no-shared no-tests
+          make -j 4
+          make install_sw install_ssldirs
+          echo "$RUNNER_TEMP/openssl/bin" >> "$GITHUB_PATH"
+      - name: Fetch the pinned official vector corpus
+        if: matrix.profile == 'cnsa2_tls13'
+        run: python3 -I ut/pq/tools/fetch_official_vectors.py --dest "$RUNNER_TEMP/acvp"
+      - name: Configure
+        env:
+          NOXTLS_CI_PROFILE: ${{ matrix.profile }}
+        run: |
+          vector_args=()
+          if [[ "$NOXTLS_CI_PROFILE" == cnsa2_tls13 ]]; then
+            vector_args+=(
+              -DNOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON
+              "-DNOXTLS_PQ_OFFICIAL_VECTOR_DIR=$RUNNER_TEMP/acvp"
+            )
+          fi
+          cmake -S . -B build-cnsa2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNOXTLS_PROFILE="$NOXTLS_CI_PROFILE" -DBUILD_TESTS=ON -DBUILD_APPLICATIONS=OFF \
+            -DNOXTLS_CFG_FEATURE_ML_KEM=ON -DNOXTLS_CFG_FEATURE_ML_DSA=ON \
+            -DNOXTLS_CFG_FEATURE_LMS_HSS=ON -DNOXTLS_CFG_FEATURE_XMSS=ON \
+            -DNOXTLS_REQUIRE_CNSA2_INTEROP=ON "${vector_args[@]}"
+      - name: Build
+        run: cmake --build build-cnsa2 --parallel 4
+      - name: Run protocol, certificate and firmware tests
+        run: ctest --test-dir build-cnsa2 --no-tests=error -L '^cnsa2$' --output-on-failure
+      - name: Run official ML-KEM and ML-DSA vectors
+        if: matrix.profile == 'cnsa2_tls13'
+        run: ctest --test-dir build-cnsa2 --no-tests=error -L '^official$' --output-on-failure
+      - name: Upload CTest log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cnsa2-${{ matrix.profile }}
+          path: build-cnsa2/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

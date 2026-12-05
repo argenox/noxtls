@@ -504,6 +504,14 @@ menu "NoxTLS library options (from noxtls_config.h)"
 			help
 			  Enables Ed448 signatures (RFC 8032). Requires NOXTLS_FEATURE_SHA3=1 for SHAKE256. Prereq: NOXTLS_FEATURE_PKC=1. Default OFF; set NOXTLS_CFG_FEATURE_ED448=ON in CMake to enable.
 
+		config NOXTLS_FEATURE_HQC
+			bool "HQC"
+			default n
+			depends on NOXTLS_FEATURE_SHA3
+			depends on NOXTLS_FEATURE_AES_256
+			help
+			  Enables HQC v5.1.0 key encapsulation APIs (pre-standard).
+
 		config NOXTLS_FEATURE_ML_DSA
 			bool "Ml Dsa"
 			default n
