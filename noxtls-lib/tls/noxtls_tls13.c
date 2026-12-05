@@ -165,6 +165,7 @@ static NOXTLS_UNUSED_ATTR int tls13_cert_allows_handshake_signature(const x509_c
     return allowed;
 }
 
+#if NOXTLS_FEATURE_ML_DSA
 static noxtls_return_t tls13_cnsa2_check_local_chain(const uint8_t *der, uint32_t der_len,
                                                      const uint8_t **chain_der, const uint32_t *chain_lens,
                                                      uint32_t chain_count, uint32_t required_eku)
@@ -198,6 +199,7 @@ static noxtls_return_t tls13_cnsa2_check_local_chain(const uint8_t *der, uint32_
     (void)noxtls_x509_certificate_free(&cert);
     return rc;
 }
+#endif
 
 /**
  * @brief Free the parsed peer certificate view (server_cert_parsed or client_cert_parsed).
@@ -11339,6 +11341,7 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
         return NOXTLS_RETURN_FAILED;
     }
     ctx->cnsa2_local_cert_valid = 0U;
+#if NOXTLS_FEATURE_ML_DSA
     if(tls13_cnsa2_enabled(ctx) != 0) {
         if((ctx->client_auth_requested == 0U) || (ctx->client_cert_use_mldsa == 0U) ||
            (ctx->hs->client_private_mldsa_param != NOXTLS_MLDSA_87)) {
@@ -11353,6 +11356,11 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
             return NOXTLS_RETURN_CERT_VERIFY_FAILED;
         }
     }
+#else
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
     uint8_t *certificate = ctx->handshake_workspace;
     uint32_t certificate_capacity = (certificate != NULL) ? (uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE : 0U;
     if(certificate == NULL) {
@@ -14444,6 +14452,7 @@ noxtls_return_t noxtls_tls13_send_certificate(tls13_context_t *ctx)
         return NOXTLS_RETURN_FAILED;
     }
     ctx->cnsa2_local_cert_valid = 0U;
+#if NOXTLS_FEATURE_ML_DSA
     if(tls13_cnsa2_enabled(ctx) != 0) {
         if((ctx->server_cert_use_mldsa != 0U) &&
            (ctx->hs->server_private_mldsa_param == NOXTLS_MLDSA_87) &&
@@ -14455,6 +14464,11 @@ noxtls_return_t noxtls_tls13_send_certificate(tls13_context_t *ctx)
             return NOXTLS_RETURN_CERT_VERIFY_FAILED;
         }
     }
+#else
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
     uint8_t *certificate = ctx->handshake_workspace;
     uint32_t certificate_capacity = (certificate != NULL) ? (uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE : 0U;
     if(certificate == NULL) {
