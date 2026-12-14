@@ -77,6 +77,18 @@ static const uint8_t s_p256_a_be[32] = {
 uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset);
 void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset, uint32_t value);
 
+/* Availability gate of the block.  A platform whose bitstream may be built without the P-256 block (ENABLE_ECC_P256 = 0) overrides this hook (strong definition) and returns 0 until
+ * it has proven the block (SYSINFO capability bit and a known-answer test).  While it returns 0 the port answers NOXTLS_RETURN_NOT_SUPPORTED without touching the block, which is the
+ * one answer that makes NoxTLS compute the point multiplication in software (noxtls_ecc.c: an accelerator failure or timeout is never recomputed in software).  The default is 1:
+ * existing platforms behave exactly as before. */
+int noxtls_noxv_ecc_p256_available(void);
+#if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
+NOXTLS_NOXV_WEAK int noxtls_noxv_ecc_p256_available(void)
+{
+    return 1;
+}
+#endif
+
 /* Explicit injection also supports toolchains without weak interposition. */
 #if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
 NOXTLS_NOXV_WEAK uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset)
@@ -131,6 +143,12 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(
 
     s_noxv_ecc_last_stage = 1u;
     s_noxv_ecc_last_status = 0u;
+
+    if(noxtls_noxv_ecc_p256_available() == 0) {
+        s_noxv_ecc_last_stage = 0u;
+        s_noxv_ecc_last_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     if(result == NULL || scalar == NULL || point == NULL || curve == NULL) {
         s_noxv_ecc_last_rc = NOXTLS_RETURN_NULL;
