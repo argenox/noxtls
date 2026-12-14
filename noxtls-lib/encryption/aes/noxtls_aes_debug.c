@@ -49,6 +49,7 @@ extern "C"
 /* Intentional host-debug stdio printer for AES state dumps. */
 void noxtls_print_state(uint32_t cur_round, const uint8_t state[4][4], const uint8_t * prefix)
 {
+#if NOXTLS_DEBUG_PRINTF_ENABLED
     uint32_t row;
     uint32_t val[4];
 
@@ -62,6 +63,12 @@ void noxtls_print_state(uint32_t cur_round, const uint8_t state[4][4], const uin
 
     (void)noxtls_debug_printf((const uint8_t *)"round[%u].%s %08lx%08lx%08lx%08lx\n", (uint32_t)cur_round, prefix,
            (unsigned long)val[0], (unsigned long)val[1], (unsigned long)val[2], (unsigned long)val[3]);
+#else
+    /* Debug output is compiled out: noxtls_debug_printf() does not evaluate its arguments. */
+    (void)cur_round;
+    (void)state;
+    (void)prefix;
+#endif
 }
 
 /**
@@ -73,6 +80,7 @@ void noxtls_print_state(uint32_t cur_round, const uint8_t state[4][4], const uin
  */    
 void noxtls_print_state_matrix(const uint8_t state[4][4])
 {
+#if NOXTLS_DEBUG_PRINTF_ENABLED
     uint32_t row;
     uint32_t col;
 
@@ -83,6 +91,9 @@ void noxtls_print_state_matrix(const uint8_t state[4][4])
         }
         (void)noxtls_debug_printf((const uint8_t *)"\n");
     }
+#else
+    (void)state;
+#endif
 }
 
 #ifdef __cplusplus
