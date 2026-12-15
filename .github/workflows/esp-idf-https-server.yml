@@ -5,7 +5,7 @@ name: ESP-IDF https_server
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, 'rc_*']
     paths:
       - "ports/esp-idf/**"
       - "noxtls-lib/**"
@@ -16,7 +16,7 @@ on:
       - ".github/workflows/esp-idf-https-server.yml"
       - ".github/scripts/build_esp_idf_examples.sh"
   pull_request:
-    branches: [master, main]
+    branches: [master, main, 'rc_*']
     paths:
       - "ports/esp-idf/**"
       - "noxtls-lib/**"

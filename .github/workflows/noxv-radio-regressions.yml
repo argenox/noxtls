@@ -1,7 +1,7 @@
 name: NoxV radio crypto regressions
 on:
   pull_request:
-    branches: [master, main]
+    branches: [master, main, 'rc_*']
   workflow_dispatch:
 permissions:
   contents: read
