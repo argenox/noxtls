@@ -36,6 +36,11 @@ function(noxtls_abi_layout_hash out_var)
 
   get_directory_property(_definitions COMPILE_DEFINITIONS)
   get_directory_property(_includes INCLUDE_DIRECTORIES)
+  # try_compile evaluates its include list while it generates the probe project, so a generator
+  # expression that names a target of the caller (ESP-IDF adds such include directories to every
+  # directory) is an error there. The probe only needs the plain directories and definitions.
+  list(FILTER _includes EXCLUDE REGEX "\\$<")
+  list(FILTER _definitions EXCLUDE REGEX "\\$<")
   set(_defines "")
   foreach(_definition IN LISTS _definitions)
     list(APPEND _defines "-D${_definition}")

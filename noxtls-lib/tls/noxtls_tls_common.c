@@ -640,7 +640,7 @@ static void tls_nonblocking_reset_rx(tls_context_t *ctx)
 /** @copydoc noxtls_tls_return_name */
 const char *noxtls_tls_return_name(noxtls_return_t rc)
 {
-    const char *name = "UNKNOWN";
+    const char *name;
 
     switch (rc) {
         case NOXTLS_RETURN_SUCCESS:
