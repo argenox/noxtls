@@ -8,9 +8,9 @@ name: ARM + post-quantum tests
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, 'rc_*']
   pull_request:
-    branches: [master, main]
+    branches: [master, main, 'rc_*']
   workflow_dispatch:
 
 permissions:
