@@ -181,6 +181,10 @@ static x509_cert_fail_min_t s_cert_fail_info;
  */
 static const x509_certificate_chain_t *s_x509_trust_anchors;
 static x509_certificate_chain_t s_x509_trust_store_owned;
+#if NOXTLS_CONFIG_STATIC_MEMORY
+/* Static memory pools reserve NOXTLS_STATIC_X509_CERT_STRUCT_BYTES per parsed certificate. */
+NOXTLS_STATIC_ASSERT(sizeof(x509_certificate_t) <= NOXTLS_STATIC_X509_CERT_STRUCT_BYTES, x509_cert_struct_bytes);
+#endif
 static int s_x509_trust_anchors_initialized;
 
 /**
@@ -2777,6 +2781,12 @@ static noxtls_return_t x509_certificate_parse_der_common(x509_certificate_t *cer
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
 
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    if((copy != 0) && (len > (uint32_t)NOXTLS_STATIC_CERT_DER_MAX)) {
+        /* Static memory: certificate copies are sized by NOXTLS_STATIC_CERT_DER_MAX. */
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+#endif
     if(copy != 0) {
         uint8_t *owned = (uint8_t*)NOXTLS_MALLOC(len);
         if(owned == NULL) {
@@ -5037,6 +5047,13 @@ noxtls_return_t noxtls_x509_certificate_chain_reserve(x509_certificate_chain_t *
     if(capacity > (UINT32_MAX / (uint32_t)sizeof(x509_certificate_t))) {
         return NOXTLS_RETURN_FAILED;
     }
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    /* Static memory: one allocation of NOXTLS_STATIC_CHAIN_CAPACITY certificates, never grown. */
+    if(capacity > (uint32_t)NOXTLS_STATIC_CHAIN_CAPACITY) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    capacity = (uint32_t)NOXTLS_STATIC_CHAIN_CAPACITY;
+#endif
     if(chain->certs == NULL) {
         new_certs = (x509_certificate_t*)NOXTLS_CALLOC((size_t)capacity, sizeof(x509_certificate_t));
     } else {
@@ -7425,13 +7442,18 @@ int noxtls_x509_trust_store_has_anchors(void)
  *
  * @return The return code of the function.
  */
-noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trust_anchors)
+static noxtls_return_t x509_trust_store_set_body(const x509_certificate_chain_t *trust_anchors)
 {
     noxtls_x509_trust_store_clear();
 
     if((trust_anchors == NULL) || (trust_anchors->count == 0U)) {
         return NOXTLS_RETURN_SUCCESS;
     }
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    if(trust_anchors->count > (uint32_t)NOXTLS_STATIC_TRUST_ANCHORS_MAX) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;  /* fail closed: the store stays empty */
+    }
+#endif
     if(trust_anchors == &s_x509_trust_store_owned) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
@@ -7443,6 +7465,21 @@ noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trus
     s_x509_trust_anchors = &s_x509_trust_store_owned;
     s_x509_trust_anchors_initialized = 1;
     return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trust_anchors)
+{
+    noxtls_return_t rc;
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    /* The store outlives any connection: its storage always comes from the global
+     * arena, also when this runs inside a connection's call (a callback). */
+    noxtls_mem_scope_t *previous = noxtls_mem_scope_enter(NULL);
+#endif
+    rc = x509_trust_store_set_body(trust_anchors);
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    noxtls_mem_scope_exit(previous);
+#endif
+    return rc;
 }
 
 /**
@@ -7486,6 +7523,12 @@ noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust
         }
         return NOXTLS_RETURN_SUCCESS;
     }
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    if(trust_anchors->count > (uint32_t)NOXTLS_STATIC_TRUST_ANCHORS_MAX) {
+        (void)noxtls_x509_certificate_chain_free(trust_anchors);
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;  /* fail closed: the store stays empty */
+    }
+#endif
     s_x509_trust_store_owned = *trust_anchors;
     noxtls_secure_zero(trust_anchors, sizeof(x509_certificate_chain_t));
     s_x509_trust_anchors = &s_x509_trust_store_owned;
@@ -7504,7 +7547,7 @@ noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust
  * @param[in] count Number of anchors (0 clears the store).
  * @return NOXTLS_RETURN_SUCCESS or a parse / memory error (store left empty).
  */
-noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *ders, const uint32_t *lens, uint32_t count)
+static noxtls_return_t x509_trust_store_set_der_nocopy_body(const uint8_t *const *ders, const uint32_t *lens, uint32_t count)
 {
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -7516,6 +7559,11 @@ noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *der
     if((ders == NULL) || (lens == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    if(count > (uint32_t)NOXTLS_STATIC_TRUST_ANCHORS_MAX) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;  /* fail closed: the store stays empty */
+    }
+#endif
     rc = noxtls_x509_certificate_chain_reserve(&s_x509_trust_store_owned, count);
     for(i = 0U; (i < count) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
         rc = noxtls_x509_certificate_chain_add_der_nocopy(&s_x509_trust_store_owned, ders[i], lens[i]);
@@ -7527,6 +7575,21 @@ noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *der
     s_x509_trust_anchors = &s_x509_trust_store_owned;
     s_x509_trust_anchors_initialized = 1;
     return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *ders, const uint32_t *lens, uint32_t count)
+{
+    noxtls_return_t rc;
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    /* The store outlives any connection: its storage always comes from the global
+     * arena, also when this runs inside a connection's call (a callback). */
+    noxtls_mem_scope_t *previous = noxtls_mem_scope_enter(NULL);
+#endif
+    rc = x509_trust_store_set_der_nocopy_body(ders, lens, count);
+#if NOXTLS_CONFIG_STATIC_MEMORY
+    noxtls_mem_scope_exit(previous);
+#endif
+    return rc;
 }
 
 /**

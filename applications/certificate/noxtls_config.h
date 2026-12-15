@@ -55,6 +55,30 @@
 #define NOXTLS_APP_STATIC_BUFFER_SIZE (128U * 1024U)
 #endif
 
+/* NOXTLS_BUILD_CONFIG
+ *
+ * Defined to 1 by the NoxTLS CMake library targets for every consumer outside the
+ * NoxTLS source tree (cmake/noxtls_build_config.cmake). noxtls_build_config.h, generated
+ * in the build tree, repeats the NOXTLS_* settings the library is built with and
+ * replaces the consumer's own, so the consumer compiles these headers with the
+ * library's configuration.
+ */
+#if defined(NOXTLS_BUILD_CONFIG) && (NOXTLS_BUILD_CONFIG != 0)
+#include "noxtls_build_config.h"
+#endif
+
+/* NOXTLS_STATIC_MEMORY_PROFILE
+ *
+ * Optional header (quoted path, for example
+ * -DNOXTLS_STATIC_MEMORY_PROFILE="profiles/static_memory/noxtls_static_profile_node.h")
+ * included before every other setting. The static-memory profiles under
+ * profiles/static_memory/ set feature switches and size limits for one device
+ * role; every value they define can still be overridden with -D.
+ */
+#ifdef NOXTLS_STATIC_MEMORY_PROFILE
+#include NOXTLS_STATIC_MEMORY_PROFILE
+#endif
+
 /* ============================================================================
  * Profile selection
  * ============================================================================
@@ -1404,6 +1428,17 @@
 #define NOXTLS_FEATURE_NRF54_HW_ACCEL 0
 #endif
 
+/* Enables the Silicon Labs EFR32xG2x (Series 2; EFR32MG26 and relatives) backend: AES block, ECB/CBC/CTR
+ * and CCM on the RADIOAES engine, SHA-224/256/384/512 block compression, TRNG entropy for the DRBG,
+ * P-256 / P-384 point multiply, ECDH and ECDSA on the Secure Engine, with software fallback
+ * (noxtls-lib/vendor/silabs/efr32xg2x). AES-GCM, X25519 and Ed25519 stay in software.
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ * Build knob: NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL.
+ */
+#ifndef NOXTLS_FEATURE_EFR32XG2X_HW_ACCEL
+#define NOXTLS_FEATURE_EFR32XG2X_HW_ACCEL 0
+#endif
+
 /* Enables ARIA cipher family.
  * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
  */
@@ -1843,6 +1878,24 @@
  */
 #ifndef NOXTLS_PKC_RNG_RESEED_INTERVAL
 #define NOXTLS_PKC_RNG_RESEED_INTERVAL 1024
+#endif
+
+/* NOXTLS_CONFIG_STATIC_MEMORY
+ *
+ * 1: every byte NoxTLS uses is sized at build time and nothing reaches malloc()
+ * or a general-purpose heap. NOXTLS_MALLOC/CALLOC/REALLOC resolve to a region
+ * allocator over storage that is either supplied by the caller per connection
+ * (noxtls_tls13_context_init_static / noxtls_dtls13_context_init_static) or
+ * reserved statically by the library (global pool, connection pool). A full
+ * region returns a deterministic NOXTLS_RETURN_NOT_ENOUGH_MEMORY; there is no
+ * fallback. Handshake-only storage is wiped and released when the handshake
+ * completes. Sizing macros and profiles: noxtls-lib/common/noxtls_static_memory.h
+ * and docs/static-memory.md. Mutually exclusive with NOXTLS_USE_STATIC_BUFFERS.
+ *
+ * Default: 0 (allocation through noxtls_malloc() and the system allocator).
+ */
+#ifndef NOXTLS_CONFIG_STATIC_MEMORY
+#define NOXTLS_CONFIG_STATIC_MEMORY 0
 #endif
 
 /* NOXTLS_USE_STATIC_BUFFERS

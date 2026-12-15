@@ -28,6 +28,7 @@
 #include "noxtls_tls_common.h"
 #if NOXTLS_FEATURE_TLS13
 #include "noxtls_tls13.h"
+#include "noxtls_connection_memory.h"
 #endif
 #include "common/noxtls_ct.h"
 #include "drbg/noxtls_drbg.h"
@@ -107,6 +108,78 @@ static const uint64_t dtls_s_u64_bit[64] = {
 };
 
 
+/* RFC 9147 5.8.2: the backed-off timer is capped; NoxTLS uses 60 seconds. */
+#define DTLS_RETRANSMIT_TIMEOUT_MAX_MS  60000U
+
+/* RFC 9147 5.8.2: initial timer value used when no base timeout is configured. */
+#define DTLS_RETRANSMIT_TIMEOUT_DEFAULT_MS  1000U
+
+/* Per-mille scale of retransmit_backoff_ms (2000 doubles the timer). */
+#define DTLS_RETRANSMIT_BACKOFF_SCALE  1000U
+
+/**
+ * @brief Base retransmission timeout of the current flight.
+ * @internal
+ *
+ * @param[in] ctx The context value.
+ *
+ * @return The configured base timeout, or the RFC 9147 5.8.2 default of 1000 ms.
+ */
+static uint32_t dtls_retransmit_base_ms(const dtls_context_t *ctx)
+{
+    return (ctx->retransmit_base_timeout_ms == 0U) ? DTLS_RETRANSMIT_TIMEOUT_DEFAULT_MS :
+        ctx->retransmit_base_timeout_ms;
+}
+
+/**
+ * @brief Back off the retransmission timer after a retransmission.
+ * @internal
+ *
+ * RFC 9147 5.8.2: the timer value is doubled (here multiplied by the configured
+ * backoff) at each retransmission, up to the 60 second ceiling.
+ *
+ * @param[in,out] ctx The context value.
+ */
+static void dtls_flight_timer_backoff(dtls_context_t *ctx)
+{
+    ctx->retransmit_timeout_ms =
+        (uint32_t)(((uint64_t)ctx->retransmit_timeout_ms * ctx->retransmit_backoff_ms) /
+                   DTLS_RETRANSMIT_BACKOFF_SCALE);
+    if(ctx->retransmit_timeout_ms == 0U) {
+        ctx->retransmit_timeout_ms = 1U;
+    }
+
+    if(ctx->retransmit_timeout_ms > DTLS_RETRANSMIT_TIMEOUT_MAX_MS) {
+        ctx->retransmit_timeout_ms = DTLS_RETRANSMIT_TIMEOUT_MAX_MS;
+    }
+}
+
+/**
+ * @brief Restore the retransmission timer and attempt budget for a new flight.
+ *
+ * RFC 9147 5.8: the timer backs off after every retransmission of a flight and
+ * the implementation gives up after a bounded number of them. Only the start of
+ * a new flight restores the base value, never a received datagram: duplicates of
+ * the peer's previous flight would otherwise hold the timer at its base value.
+ * The rate limit of retransmissions answering a repeated peer flight (RFC 9147
+ * 5.8.1) starts at the flight's first transmission: a repeat that arrives sooner
+ * most likely crossed that transmission.
+ *
+ * @param[in,out] ctx The context value.
+ */
+static void dtls_flight_timer_restart(dtls_context_t *ctx)
+{
+    ctx->retransmit_attempts = 0U;
+    ctx->retransmit_exhausted = 0U;
+    ctx->peer_retransmits = 0U;
+    ctx->peer_retransmit_ms = 0U;
+    if(ctx->base.time_callback != NULL) {
+        ctx->peer_retransmit_ms = ctx->base.time_callback(ctx->base.user_data);
+    }
+
+    ctx->retransmit_timeout_ms = dtls_retransmit_base_ms(ctx);
+}
+
 /**
  * @brief Clear the flight buffer.
  *
@@ -119,6 +192,7 @@ static void dtls_flight_clear(dtls_context_t *ctx)
     }
 
     ctx->flight_buffer_len = 0U;
+    dtls_flight_timer_restart(ctx);
 }
 
 /** Flight buffer growth granularity (power of two). */
@@ -647,9 +721,11 @@ static noxtls_return_t dtls_flight_append(dtls_context_t *ctx, uint8_t flags,
         return reserve_rc;
     }
     if(ctx->flight_buffer_len == 0U) {
-        /* First record of a new flight: fresh retransmission budget. */
+        /* First record of a new flight (the previous one was cleared or ACKed): fresh
+         * retransmission budget and timer. */
         ctx->retransmit_count = 0U;
         ctx->retransmit_progress_seq = ctx->expected_message_seq;
+        dtls_flight_timer_restart(ctx);
     }
     /* The peer answers this flight starting with the message we expect next. */
     ctx->peer_flight_start_seq = ctx->expected_message_seq;
@@ -740,7 +816,7 @@ static noxtls_return_t dtls12_flight_resend_record(dtls_context_t *ctx, uint8_t 
 
     if((flags & DTLS_FLIGHT_ENTRY_PROTECT) != 0U) {
         uint8_t *out = noxtls_tls_record_tx_buffer(&ctx->base, NULL);
-        uint32_t out_len = (uint32_t)TLS_RECORD_TX_BUFFER_SIZE - DTLS_RECORD_HEADER_SIZE;
+        uint32_t out_len = noxtls_tls_record_tx_buffer_size(&ctx->base) - DTLS_RECORD_HEADER_SIZE;
         noxtls_return_t rc = NOXTLS_RETURN_FAILED;
         if((rec_epoch != ctx->epoch) || (ctx->protect_record == NULL) || (out == NULL)) {
             return NOXTLS_RETURN_NOT_SUPPORTED;
@@ -773,6 +849,26 @@ static noxtls_return_t dtls12_flight_resend_record(dtls_context_t *ctx, uint8_t 
 }
 
 /**
+ * @brief Check whether the peer's last ACK covers the whole protected flight.
+ * @internal
+ *
+ * RFC 9147 7.1: an ACK for a complete flight cancels its retransmission.
+ *
+ * @param[in] ctx The context value.
+ *
+ * @return 1U when a DTLS 1.3 ACK acknowledged every record of the flight, 0U otherwise.
+ */
+static uint8_t dtls_flight_acked(const dtls_context_t *ctx)
+{
+    return ((dtls_is_v12_record_layer(ctx->base.version) == 0) &&
+            (ctx->flight_has_range != 0U) &&
+            (ctx->last_ack_valid != 0U) &&
+            (ctx->last_ack_epoch == ctx->flight_epoch) &&
+            (ctx->last_ack_range_min <= ctx->flight_min_seq) &&
+            (ctx->last_ack_range_max >= ctx->flight_max_seq)) ? 1U : 0U;
+}
+
+/**
  * @brief Retransmit the flight buffer.
  *
  * @param[in] ctx The context value.
@@ -794,12 +890,7 @@ static noxtls_return_t dtls_flight_retransmit(dtls_context_t *ctx)
     }
     v12 = dtls_is_v12_record_layer(ctx->base.version);
 
-    if((v12 == 0) &&
-       (ctx->flight_has_range != 0U) &&
-       (ctx->last_ack_valid != 0U) &&
-       (ctx->last_ack_epoch == ctx->flight_epoch) &&
-       (ctx->last_ack_range_min <= ctx->flight_min_seq) &&
-       (ctx->last_ack_range_max >= ctx->flight_max_seq)) {
+    if(dtls_flight_acked(ctx) != 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
 
@@ -1104,6 +1195,8 @@ noxtls_return_t noxtls_dtls_context_init(dtls_context_t *ctx, tls_role_t role, u
     ctx->retransmit_count = 0U;
     ctx->retransmit_progress_seq = 0U;
     ctx->peer_flight_start_seq = 0U;
+    ctx->retransmit_attempts = 0U;
+    ctx->retransmit_exhausted = 0U;
     ctx->bytes_received = 0U;
     ctx->bytes_sent = 0U;
     ctx->validated = 0U;
@@ -1282,6 +1375,8 @@ noxtls_return_t dtls_set_retransmit(dtls_context_t *ctx, uint32_t timeout_ms,
     ctx->rtt_estimator_valid = 0U;
     ctx->retransmit_backoff_ms = backoff_ms;
     ctx->retransmit_max_attempts = max_attempts;
+    ctx->retransmit_attempts = 0U;
+    ctx->retransmit_exhausted = 0U;
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -1322,6 +1417,16 @@ static void dtls_shrink_ack_ranges(dtls_context_t *ctx, uint8_t max_ranges)
     if(ctx->ack_range_capacity <= max_ranges) {
         return;
     }
+#if NOXTLS_CONN_MEMORY
+    if(noxtls_conn_mem_of(&ctx->base) != NULL) {
+        /* Static memory: the ranges are fixed slots; use fewer of them. */
+        ctx->ack_range_capacity = max_ranges;
+        if(ctx->ack_range_count > max_ranges) {
+            ctx->ack_range_count = max_ranges;
+        }
+        return;
+    }
+#endif
 
     new_bytes = sizeof(uint64_t) * max_ranges;
     keep_count = (ctx->ack_range_count > max_ranges) ? max_ranges : ctx->ack_range_count;
@@ -1354,6 +1459,20 @@ noxtls_return_t noxtls_dtls_set_ack_range_limit(dtls_context_t *ctx, uint8_t max
     if(limit > DTLS_MAX_ACK_RANGES) {
         limit = DTLS_MAX_ACK_RANGES;
     }
+#if NOXTLS_CONN_MEMORY
+    if(noxtls_conn_mem_of(&ctx->base) != NULL) {
+        /* Static memory: the ranges are fixed slots of NOXTLS_STATIC_DTLS_ACK_RANGES. */
+        if(limit > (uint8_t)NOXTLS_STATIC_DTLS_ACK_RANGES) {
+            limit = (uint8_t)NOXTLS_STATIC_DTLS_ACK_RANGES;
+        }
+        ctx->ack_range_limit = limit;
+        ctx->ack_range_capacity = limit;
+        if(ctx->ack_range_count > limit) {
+            ctx->ack_range_count = limit;
+        }
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
     ctx->ack_range_limit = limit;
     dtls_shrink_ack_ranges(ctx, limit);
     return NOXTLS_RETURN_SUCCESS;
@@ -1430,7 +1549,7 @@ noxtls_return_t noxtls_dtls_send_record(dtls_context_t *ctx, uint8_t type, const
         return NOXTLS_RETURN_FAILED;
     }
 
-    if(len > TLS_MAX_RECORD_SIZE) {
+    if(len > noxtls_tls_record_max(&ctx->base)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     /* RFC 6347 4.1: the 48-bit sequence number must not wrap within an epoch. */
@@ -1443,7 +1562,7 @@ noxtls_return_t noxtls_dtls_send_record(dtls_context_t *ctx, uint8_t type, const
         return NOXTLS_RETURN_TIMEOUT;
     }
     record = noxtls_tls_record_tx_buffer(&ctx->base, NULL);
-    if((record == NULL) || (record_len > (uint32_t)TLS_RECORD_TX_BUFFER_SIZE)) {
+    if((record == NULL) || (record_len > noxtls_tls_record_tx_buffer_size(&ctx->base))) {
         record = (uint8_t*)NOXTLS_MALLOC(record_len);
         if(record == NULL) {
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
@@ -1636,7 +1755,7 @@ static void dtls_flight_begin_if_answered(dtls_context_t *ctx)
  * @param[in,out] ctx The context value.
  * @return The return value.
  */
-noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx)
+static noxtls_return_t dtls_retransmit_flight_body(dtls_context_t *ctx)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
@@ -1658,6 +1777,91 @@ noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx)
     return rc;
 }
 
+noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx)
+{
+    noxtls_return_t rc;
+    NOXTLS_CONN_SCOPE_BEGIN(((ctx != NULL) ? &ctx->base : NULL));
+    rc = dtls_retransmit_flight_body(ctx);
+    NOXTLS_CONN_SCOPE_END(((ctx != NULL) ? &ctx->base : NULL));
+    return rc;
+}
+
+/**
+ * @brief DTLS 1.3: answer a retransmission of the peer's previous flight.
+ *
+ * RFC 9147 (April 2022) 5.8.1, WAITING state exit 3: reading a retransmitted flight from
+ * the peer while none of the messages sent in response to it were acknowledged means part
+ * of our flight was probably lost. The flight is retransmitted at once and the timer is
+ * adjusted (backed off as in 5.8.2) and re-armed.
+ *
+ * - At most one such retransmission happens per base timeout, counted from the flight's
+ *   first transmission or the previous one, so a burst of repeats (or repeats that crossed
+ *   our transmission) sends the flight once. Without a clock every repeat is answered, as
+ *   the timer cannot run either.
+ * - It is solicited by a live peer and clocked by the peer's own backed-off timer, so it
+ *   does not use the retransmit_max_attempts budget, which bounds unsolicited timer
+ *   retransmissions toward a silent peer. An exhausted flight is still resent but its timer
+ *   stays parked. The owner's handshake deadline bounds the exchange.
+ * - Nothing is sent when no flight is pending or a DTLS 1.3 ACK covered all of it.
+ *
+ * @param[in,out] ctx The context value.
+ *
+ * @return NOXTLS_RETURN_SUCCESS when the flight was resent or nothing had to be sent,
+ *         NOXTLS_RETURN_NULL for a NULL context, or the retransmission failure.
+ */
+static noxtls_return_t dtls_answer_repeated_flight_body(dtls_context_t *ctx)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint64_t now = 0U;
+    uint8_t clocked = 0U;
+
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    if((ctx->flight_buffer_len == 0U) || (dtls_flight_acked(ctx) != 0U)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+
+    if(ctx->base.time_callback != NULL) {
+        now = ctx->base.time_callback(ctx->base.user_data);
+        clocked = 1U;
+        if((now >= ctx->peer_retransmit_ms) &&
+           ((now - ctx->peer_retransmit_ms) < (uint64_t)dtls_retransmit_base_ms(ctx))) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    }
+
+    rc = dtls_flight_retransmit(ctx);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+
+    if(ctx->peer_retransmits != UINT32_MAX) {
+        ctx->peer_retransmits += 1U;
+    }
+
+    if(clocked != 0U) {
+        ctx->peer_retransmit_ms = now;
+        ctx->last_flight_sent_ms = now;
+    }
+
+    if(ctx->retransmit_exhausted == 0U) {
+        dtls_flight_timer_backoff(ctx);
+    }
+
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_dtls_answer_repeated_flight(dtls_context_t *ctx)
+{
+    noxtls_return_t rc;
+    NOXTLS_CONN_SCOPE_BEGIN(((ctx != NULL) ? &ctx->base : NULL));
+    rc = dtls_answer_repeated_flight_body(ctx);
+    NOXTLS_CONN_SCOPE_END(((ctx != NULL) ? &ctx->base : NULL));
+    return rc;
+}
+
 /**
  * @brief DTLS 1.2: protect a record under the current write epoch and send it.
  *
@@ -1675,7 +1879,7 @@ noxtls_return_t noxtls_dtls_send_protected_record(dtls_context_t *ctx, uint8_t t
                                                   const uint8_t *plaintext, uint32_t len)
 {
     uint8_t *record = NULL;
-    uint32_t out_len = (uint32_t)TLS_RECORD_TX_BUFFER_SIZE - DTLS_RECORD_HEADER_SIZE;
+    uint32_t out_len = 0U;
     uint32_t record_len = 0U;
     int32_t sent = 0;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -1683,13 +1887,14 @@ noxtls_return_t noxtls_dtls_send_protected_record(dtls_context_t *ctx, uint8_t t
     if((ctx == NULL) || ((plaintext == NULL) && (len > 0U))) {
         return NOXTLS_RETURN_NULL;
     }
+    out_len = noxtls_tls_record_tx_buffer_size(&ctx->base) - DTLS_RECORD_HEADER_SIZE;
     if((ctx->protect_record == NULL) || (ctx->base.send_callback == NULL)) {
         return NOXTLS_RETURN_FAILED;
     }
     if(noxtls_tls_record_tx_buffer(&ctx->base, NULL) == NULL) {
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
     }
-    if(len > TLS_MAX_RECORD_SIZE) {
+    if(len > noxtls_tls_record_max(&ctx->base)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if(ctx->write_seq_num >= DTLS_SEQ_NUM_MASK) {
@@ -1761,12 +1966,61 @@ static void dtls_rx_stash_remainder(dtls_context_t *ctx, const uint8_t *rest, ui
     if(rest_len < DTLS_RECORD_HEADER_SIZE) {
         return;
     }
+#if NOXTLS_CONN_MEMORY
+    {
+        /* Static memory: the stash is a fixed slot of one datagram. */
+        uint32_t capacity = 0U;
+        uint8_t *slot = noxtls_conn_mem_rx_stash(&ctx->base, &capacity);
+        if(slot != NULL) {
+            if(rest_len <= capacity) {
+                noxtls_copy_u8(slot, (size_t)capacity, rest, (size_t)rest_len);
+                ctx->rx_datagram = slot;
+                ctx->rx_datagram_len = rest_len;
+            }
+            return;
+        }
+    }
+#endif
     ctx->rx_datagram = (uint8_t*)NOXTLS_MALLOC(rest_len);
     if(ctx->rx_datagram == NULL) {
         return; /* Out of memory: the remaining records are lost (the peer retransmits). */
     }
     noxtls_copy_u8(ctx->rx_datagram, (size_t)rest_len, rest, (size_t)rest_len);
     ctx->rx_datagram_len = rest_len;
+}
+
+uint32_t noxtls_dtls_datagram_max(const dtls_context_t *ctx)
+{
+    return noxtls_tls_record_max((ctx != NULL) ? &ctx->base : NULL) + (uint32_t)DTLS_MAX_RECORD_EXPANSION;
+}
+
+/**
+ * @brief Queue a datagram that the application already received, to be read before the transport.
+ *
+ * Used to hand the record layer a datagram the application inspected first (a second
+ * ClientHello after a stateless HelloRetryRequest). It is read by the next receive exactly
+ * as if the transport had returned it.
+ *
+ * @param[in,out] ctx The context value.
+ * @param[in] dgram The datagram.
+ * @param[in] len Its length (at most noxtls_dtls_datagram_max()).
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NULL; NOXTLS_RETURN_INVALID_PARAM for a length out
+ *         of range; NOXTLS_RETURN_BAD_STATE when unread datagram bytes are pending;
+ *         NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the datagram cannot be kept.
+ */
+noxtls_return_t noxtls_dtls_inject_datagram(dtls_context_t *ctx, const uint8_t *dgram, uint32_t len)
+{
+    if((ctx == NULL) || (dgram == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((len < DTLS_RECORD_HEADER_SIZE) || (len > noxtls_dtls_datagram_max(ctx))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(ctx->rx_datagram != NULL) {
+        return NOXTLS_RETURN_BAD_STATE;
+    }
+    dtls_rx_stash_remainder(ctx, dgram, len);
+    return (ctx->rx_datagram != NULL) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
 }
 
 /**
@@ -1812,10 +2066,10 @@ static noxtls_return_t dtls_read_datagram(dtls_context_t *ctx, uint8_t *packet, 
              * calls and restarts only when the peer makes progress.
              */
             dtls_retransmit_note_progress(ctx);
-            if((ctx->flight_buffer_len > 0U) && (ctx->flight_final == 0U) &&
-               (ctx->retransmit_count < ctx->retransmit_max_attempts)) {
+            if((ctx->flight_buffer_len > 0U) && (ctx->flight_final == 0U)) {
+                uint64_t now = 0U;
                 if(ctx->base.time_callback != NULL) {
-                    uint64_t now = (uint64_t)(ctx->base.time_callback(ctx->base.user_data));
+                    now = (uint64_t)(ctx->base.time_callback(ctx->base.user_data));
                     if(ctx->last_flight_sent_ms == 0U) {
                         ctx->last_flight_sent_ms = now;
                     }
@@ -1823,17 +2077,26 @@ static noxtls_return_t dtls_read_datagram(dtls_context_t *ctx, uint8_t *packet, 
                         return NOXTLS_RETURN_TIMEOUT;
                     }
                 }
-                ctx->retransmit_count += 1U;
+                if((ctx->retransmit_attempts >= ctx->retransmit_max_attempts) ||
+                   (ctx->retransmit_count >= ctx->retransmit_max_attempts)) {
+                    /*
+                     * RFC 9147 5.8: the flight was retransmitted the allowed number of times and
+                     * the last timeout expired unanswered. Stop retransmitting. The timer is
+                     * parked at the ceiling so a deadline-driven owner is not woken continuously;
+                     * the owner's own handshake deadline ends the association.
+                     */
+                    ctx->retransmit_exhausted = 1U;
+                    ctx->retransmit_timeout_ms = DTLS_RETRANSMIT_TIMEOUT_MAX_MS;
+                    if(ctx->base.time_callback != NULL) {
+                        ctx->last_flight_sent_ms = now;
+                    }
+                    return NOXTLS_RETURN_TIMEOUT;
+                }
                 (void)dtls_flight_retransmit(ctx);
-                /* RFC 9147 5.8: timer value SHOULD be backed off after each retransmission. */
-                ctx->retransmit_timeout_ms =
-                    (uint32_t)(((uint64_t)ctx->retransmit_timeout_ms * ctx->retransmit_backoff_ms) / 1000U);
-                if(ctx->retransmit_timeout_ms == 0U) {
-                    ctx->retransmit_timeout_ms = 1U;
-                }
-                if(ctx->retransmit_timeout_ms > 60000U) {
-                    ctx->retransmit_timeout_ms = 60000;  /* cap at 60 seconds */
-                }
+                ctx->retransmit_attempts += 1U;
+                ctx->retransmit_count += 1U;
+                /* RFC 9147 5.8.2: timer value SHOULD be backed off after each retransmission. */
+                dtls_flight_timer_backoff(ctx);
                 continue;
             }
             return NOXTLS_RETURN_TIMEOUT;
@@ -1853,7 +2116,7 @@ static noxtls_return_t dtls_read_datagram(dtls_context_t *ctx, uint8_t *packet, 
         }
         break;
     }
-    ctx->retransmit_timeout_ms = (ctx->retransmit_base_timeout_ms == 0U) ? 1000U : ctx->retransmit_base_timeout_ms;
+    /* RFC 9147 5.8: a received datagram does not restore the timer; only a new flight does. */
     ctx->bytes_received += (uint64_t)*received;
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -1872,7 +2135,7 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
 {
     uint8_t *packet = NULL;
     int32_t received = 0;
-    uint32_t packet_capacity = (uint32_t)(DTLS_RECORD_HEADER_SIZE + TLS_MAX_RECORD_SIZE);
+    uint32_t packet_capacity = 0U;
     uint16_t length = 0U;
     uint32_t payload_offset = DTLS_RECORD_DATA_OFFSET;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -1890,6 +2153,9 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
 
     noxtls_secure_zero((record), sizeof(dtls_record_t));
 
+    /* The datagram buffer follows the context's record budget (a larger datagram than a
+     * peer within its record_size_limit sends is discarded by the transport read). */
+    packet_capacity = noxtls_dtls_datagram_max(ctx);
     packet = (uint8_t*)NOXTLS_MALLOC(packet_capacity);
     if(packet == NULL) {
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
@@ -2043,6 +2309,13 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
          * stream. (While handshaking, a plaintext alert or CCS from a peer that has no keys
          * yet is still processed.)
          */
+        if((record->type == TLS_RECORD_HANDSHAKE) && ((uint64_t)record->epoch < ctx->read_connection_epoch)) {
+            /* RFC 9147 sections 4.5.1/5.8.1: an old plaintext flight retransmitted after
+             * the receiver installed encrypted keys is discarded, and answered with our
+             * pending flight (WAITING exit 3), rate limited. A failed send is a lost
+             * retransmission, as for the timer. */
+            (void)noxtls_dtls_answer_repeated_flight(ctx);
+        }
         (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: discard plaintext type=0x%02X after read keys\n",
                             record->type);
         if((uint32_t)received > need) {
@@ -2058,7 +2331,11 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
            (record->type == TLS_RECORD_HANDSHAKE) &&
            ((uint64_t)record->epoch < ctx->read_connection_epoch)) {
             /* RFC 9147 sections 4.5.1/5.8: an old plaintext flight can be
-             * retransmitted after the receiver installed encrypted keys. */
+             * retransmitted after the receiver installed encrypted keys. It is
+             * discarded, and RFC 9147 5.8.1 (WAITING exit 3) answers it with our
+             * pending flight, rate limited. A failed send is a lost
+             * retransmission, as for the timer. */
+            (void)noxtls_dtls_answer_repeated_flight(ctx);
             continue;
         } else if((ctx->base.version == DTLS_VERSION_1_3) &&
            (record->type == TLS_RECORD_CHANGE_CIPHER_SPEC) &&
@@ -2070,16 +2347,19 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
             (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: accepting DTLS1.3 ACK at epoch %u\n",
                                 (uint32_t)record->epoch);
         } else {
-        /* MISRA 15.7: final else path: an unexpected epoch is discarded, not fatal. */
-        (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: epoch mismatch record=%u ctx=%u type=0x%02X version=0x%04X\n",
-                            record->epoch, ctx->epoch, record->type, record->version);
-        continue;
+            /*
+             * RFC 9147 4.5.2: a DTLSPlaintext record of an unexpected epoch is an invalid
+             * record (a corrupted or forged datagram): discard it and keep the association.
+             */
+            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: discard epoch mismatch record=%u ctx=%u type=0x%02X version=0x%04X\n",
+                                record->epoch, ctx->epoch, record->type, record->version);
+            continue;
         }
     }
 
     if(length > TLS_MAX_RECORD_SIZE) {
-        (void)noxtls_free(packet);
-        return NOXTLS_RETURN_INVALID_PARAM;
+        /* RFC 9147 4.5.2: an invalid length is discarded, not fatal. */
+        continue;
     }
 
     {
@@ -2089,6 +2369,9 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
             continue;
         }
     }
+
+    /* Only a record that passed the epoch and length checks updates the read state. */
+    ctx->read_seq_num = record->sequence_number;
 
     if((ctx->base.version == DTLS_VERSION_1_3) && (record->type == TLS_RECORD_ACK)) {
         /* ACK records are idempotent and use per-epoch sequence numbers: no replay window. */
@@ -2101,8 +2384,15 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
          * DTLS handshakes legitimately retransmit whole flights, so duplicates are expected on
          * a healthy link. Treat replay-window rejects here as ignorable noise and keep waiting
          * for the next fresh record instead of turning normal retransmission into a fatal error.
+         * A plaintext handshake record is resent verbatim, record number included, so in DTLS
+         * 1.3 a repeated one is the peer's retransmitted flight (e.g. a first ClientHello whose
+         * HelloRetryRequest was lost): RFC 9147 5.8.1 (WAITING exit 3) answers it, rate limited.
          */
         (void)noxtls_free(packet);
+        if((ctx->base.version == DTLS_VERSION_1_3) && (record->type == TLS_RECORD_HANDSHAKE)) {
+            (void)noxtls_dtls_answer_repeated_flight(ctx);
+        }
+
         if(rc == NOXTLS_RETURN_FAILED) {
             return NOXTLS_RETURN_TIMEOUT;
         }
@@ -2172,9 +2462,13 @@ noxtls_return_t dtls_send_handshake_fragment(dtls_context_t *ctx,
     if(max_fragment < DTLS_MIN_FRAGMENT_SIZE) {
         max_fragment = DTLS_MIN_FRAGMENT_SIZE;
     }
+    /* A record budget bounds the record that carries the fragment. */
+    if((DTLS_HANDSHAKE_HEADER_SIZE + max_fragment) > noxtls_tls_record_max(&ctx->base)) {
+        max_fragment = noxtls_tls_record_max(&ctx->base) - DTLS_HANDSHAKE_HEADER_SIZE;
+    }
     buffer_len = DTLS_HANDSHAKE_HEADER_SIZE + max_fragment;
     if((noxtls_tls_record_tx_buffer(&ctx->base, NULL) != NULL) &&
-       ((DTLS_RECORD_DATA_OFFSET + buffer_len) <= (uint32_t)TLS_RECORD_TX_BUFFER_SIZE)) {
+       (((uint32_t)DTLS_RECORD_DATA_OFFSET + buffer_len) <= noxtls_tls_record_tx_buffer_size(&ctx->base))) {
         buffer = &ctx->base.record_send_buf[DTLS_RECORD_DATA_OFFSET];
     } else {
         /* MISRA 15.7: final else path */
@@ -2411,6 +2705,10 @@ noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx,
     }
 
     if(fragment->message_seq < ctx->expected_message_seq) {
+        /* RFC 9147 5.2: an already processed message is a retransmission and is discarded.
+         * RFC 9147 5.8.1 (WAITING exit 3): it is answered with our pending flight, rate
+         * limited. A failed send is a lost retransmission, as for the timer. */
+        (void)noxtls_dtls_answer_repeated_flight(ctx);
         return NOXTLS_RETURN_TIMEOUT;
     }
 

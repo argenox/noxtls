@@ -60,6 +60,7 @@ const sidebars = {
     'porting-guide',
     'configuration-guide',
     'memory-usage',
+    'static-memory',
     'release-notes',
     'security-fixes-0.3.0',
     'documentation-parity-matrix',
@@ -69,6 +70,7 @@ const sidebars = {
     'spake2p',
     'ecjpake',
     'cc13xx-accelerator',
+    'efr32xg2x-accelerator',
     'tls',
     'dtls13',
     {

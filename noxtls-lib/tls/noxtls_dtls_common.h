@@ -45,6 +45,8 @@ extern "C" {
 #define DTLS13_UNIFIED_S_BIT        0x08U    /* S: 16-bit sequence number */
 #define DTLS13_UNIFIED_L_BIT        0x04U    /* L: length present */
 #define DTLS13_UNIFIED_EPOCH_MASK   0x03U    /* E: low 2 bits of epoch */
+#define DTLS13_UNIFIED_FIRST_BYTE_MIN 0x20U  /* first byte range 001xxxxx of a DTLSCiphertext */
+#define DTLS13_UNIFIED_FIRST_BYTE_MAX 0x3FU
 #define DTLS13_UNIFIED_MIN_HEADER   2U       /* minimal: 1 byte + 8-bit seq (no L) */
 #define DTLS13_UNIFIED_HEADER_WITH_LEN  4U   /* 1 byte + 8-bit seq + 16-bit length */
 #define DTLS13_RECORD_NUMBER_ENC_LEN    16U  /* mask length for record number encryption */
@@ -69,6 +71,14 @@ extern "C" {
 #define DTLS_RECORD_LENGTH_OFFSET      11
 #define DTLS_RECORD_DATA_OFFSET        13
 #define DTLS_RECORD_HEADER_SIZE        13U
+/** Most bytes a protected DTLS record adds to its content: a DTLS 1.3 unified header
+ *  with a 32-byte connection ID (37), the inner content type (1) and the AEAD tag (16)
+ *  (RFC 9147 Section 4). It also covers DTLS 1.2 (header 13, explicit nonce 8, tag 16). */
+#define DTLS_MAX_RECORD_EXPANSION      54U
+/** Datagram buffer for one record of the largest size this endpoint accepts: content of
+ *  TLS_MAX_RECORD_SIZE bytes (record_size_limit TLS_MAX_RECORD_SIZE + 1, RFC 8449) plus
+ *  its protection. */
+#define DTLS_MAX_RECORD_DATAGRAM       (TLS_MAX_RECORD_SIZE + DTLS_MAX_RECORD_EXPANSION)
 
 /* DTLS Handshake Message Structure */
 /*
@@ -243,6 +253,10 @@ typedef struct dtls_context_s
     uint8_t highest_recv_seq_valid[4];  /* DTLS 1.3 reconstruction state */
     uint64_t connection_epoch;          /* Full DTLS 1.3 write epoch */
     uint64_t read_connection_epoch;     /* Full DTLS 1.3 read epoch */
+    /** DTLS 1.3: records that failed AEAD authentication under the current read key (RFC 9147 4.5.3). */
+    uint64_t integrity_failures;
+    /** DTLS 1.3: read_connection_epoch whose key integrity_failures counts for. */
+    uint64_t integrity_failure_epoch;
     
     /* Handshake fragmentation */
     uint8_t *handshake_buffer;  /* Buffer for reassembling fragmented handshake */
@@ -261,12 +275,16 @@ typedef struct dtls_context_s
     uint32_t flight_buffer_capacity; /* Capacity of flight buffer */
     uint8_t *flight_buffer_storage; /* Optional caller-managed flight buffer storage */
     uint32_t flight_buffer_storage_capacity; /* Capacity of caller-managed flight buffer storage */
-    uint32_t retransmit_max_attempts; /* Max retransmissions of one flight without peer progress */
-    uint32_t retransmit_count;  /* Retransmissions of the current flight since the last peer progress */
+    uint32_t retransmit_max_attempts; /* Max retransmissions of one flight (RFC 9147 5.8) */
+    uint32_t retransmit_attempts; /* Timer retransmissions of the current flight so far */
+    uint8_t retransmit_exhausted; /* 1 once the last allowed retransmission timed out unanswered */
+    uint32_t retransmit_count;  /* Retransmissions (timer and peer triggered) since the last peer progress */
     uint16_t retransmit_progress_seq; /* expected_message_seq when retransmit_count was last reset */
     uint16_t peer_flight_start_seq; /* expected_message_seq when our current flight was sent: first
                                      * message_seq of the peer's answer (DTLS 1.2 retransmit trigger) */
-    uint64_t bytes_received;   /* Bytes received (for anti-amplification) */
+    uint32_t peer_retransmits; /* Resends of the current flight answering a repeated peer flight (RFC 9147 5.8.1) */
+    uint64_t peer_retransmit_ms; /* Start of the current flight or its last such resend (rate limit) */
+    uint64_t bytes_received;    /* Bytes received (for anti-amplification) */
     uint64_t bytes_sent;        /* Bytes sent (for anti-amplification) */
     uint8_t validated;          /* Peer address validated */
     uint64_t ack_epoch;         /* Latest epoch to acknowledge */
@@ -355,6 +373,22 @@ void noxtls_dtls_next_write_epoch(dtls_context_t *ctx);
 void noxtls_dtls_next_read_epoch(dtls_context_t *ctx);
 /* Retransmit the buffered flight now (peer retransmitted its previous flight). */
 noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx);
+/**
+ * @brief DTLS 1.3: answer a retransmission of the peer's previous flight (RFC 9147 5.8.1).
+ *
+ * Resends the pending flight at most once per base timeout, backs off and re-arms its timer,
+ * and does not use the timer's attempt budget.
+ *
+ * @param[in,out] ctx The context value.
+ *
+ * @return NOXTLS_RETURN_SUCCESS when resent or nothing had to be sent, or a failure.
+ */
+noxtls_return_t noxtls_dtls_answer_repeated_flight(dtls_context_t *ctx);
+/** Largest datagram @p ctx reads: its record budget plus DTLS_MAX_RECORD_EXPANSION
+ *  (DTLS_MAX_RECORD_DATAGRAM without a budget). */
+uint32_t noxtls_dtls_datagram_max(const dtls_context_t *ctx);
+/** Queue a datagram the application already received; the next receive reads it first. */
+noxtls_return_t noxtls_dtls_inject_datagram(dtls_context_t *ctx, const uint8_t *dgram, uint32_t len);
 /* Forget the buffered flight (the peer's next flight has arrived). */
 void noxtls_dtls_flight_reset(dtls_context_t *ctx);
 /**

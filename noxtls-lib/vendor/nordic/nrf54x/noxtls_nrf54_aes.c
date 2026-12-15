@@ -365,7 +365,7 @@ static noxtls_return_t noxtls_nrf54_aes_run(noxtls_nrf54_aes_req_t *req, uint8_t
         noxtls_nrf54_wipe(st->iv, (uint32_t)sizeof(st->iv));
         noxtls_nrf54_wipe(st->bin, (uint32_t)sizeof(st->bin));
         noxtls_nrf54_wipe(st->bout, (uint32_t)sizeof(st->bout));
-        noxtls_nrf54_cracen_release();
+        noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
     }
     noxtls_nrf54_wipe(req->chain, (uint32_t)sizeof(req->chain));
     return rc;

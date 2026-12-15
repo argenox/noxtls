@@ -103,7 +103,8 @@ static noxtls_return_t psk_hash_messages(noxtls_hash_algos_t hash_algo,
  *
  * When @p transcript_prefix_len is 0, hashes @p client_hello_prefix only (first ClientHello).
  * After HelloRetryRequest, @p transcript_prefix is the prior transcript (message_hash + HRR)
- * concatenated with the partial second ClientHello (RFC 8446 §4.2.11.2).
+ * followed by the partial second ClientHello (RFC 8446 §4.2.11.2). Both parts are fed to
+ * one running hash, so nothing is allocated.
  *
  * @param[in] hash_algo               Hash algorithm from the negotiated cipher suite.
  * @param[in] transcript_prefix       Optional prior transcript prefix (may be NULL if length is 0).
@@ -112,8 +113,8 @@ static noxtls_return_t psk_hash_messages(noxtls_hash_algos_t hash_algo,
  * @param[in] client_hello_prefix_len Length of @p client_hello_prefix.
  * @param[out] hash                   Output digest buffer.
  * @param[out] hash_len               On success, digest length in bytes.
- * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_INVALID_PARAM` on overflow;
- *         `NOXTLS_RETURN_NOT_ENOUGH_MEMORY` if the combined buffer cannot be allocated.
+ * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` for a missing input;
+ *         `NOXTLS_RETURN_INVALID_ALGORITHM` for an unsupported @p hash_algo.
  */
 static noxtls_return_t psk_hash_binder_input(noxtls_hash_algos_t hash_algo,
                                             const uint8_t *transcript_prefix,
@@ -123,23 +124,83 @@ static noxtls_return_t psk_hash_binder_input(noxtls_hash_algos_t hash_algo,
                                             uint8_t *hash,
                                             uint32_t *hash_len)
 {
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
     if (transcript_prefix_len == 0U) { return psk_hash_messages(hash_algo, client_hello_prefix, client_hello_prefix_len, hash, hash_len); }
-    if (client_hello_prefix_len > (UINT32_MAX - transcript_prefix_len)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
+    if ((transcript_prefix == NULL) || (client_hello_prefix == NULL) || (hash == NULL) || (hash_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
     }
-    {
-        uint32_t combined_len = (uint32_t)(transcript_prefix_len + client_hello_prefix_len);
-        uint8_t *combined = (uint8_t *)NOXTLS_MALLOC(combined_len);
-        noxtls_return_t rc = NOXTLS_RETURN_FAILED;
-        if (combined == NULL) {
-            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    if (hash_algo == NOXTLS_HASH_SHA_256) {
+        noxtls_sha_ctx_t sha_ctx;
+        rc = noxtls_sha256_init(&sha_ctx, hash_algo);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_sha256_update(&sha_ctx, transcript_prefix, transcript_prefix_len);
         }
-        noxtls_copy_u8(combined, (size_t)combined_len, transcript_prefix, (size_t)transcript_prefix_len);
-        noxtls_copy_u8(&combined[transcript_prefix_len], (size_t)combined_len, client_hello_prefix, (size_t)client_hello_prefix_len);
-        rc = psk_hash_messages(hash_algo, combined, combined_len, hash, hash_len);
-        (void)noxtls_free(combined);
+        if ((rc == NOXTLS_RETURN_SUCCESS) && (client_hello_prefix_len > 0U)) {
+            rc = noxtls_sha256_update(&sha_ctx, client_hello_prefix, client_hello_prefix_len);
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            *hash_len = 32U;
+            rc = noxtls_sha256_finish(&sha_ctx, hash);
+        }
+        noxtls_secure_zero(&sha_ctx, sizeof(sha_ctx));
         return rc;
     }
+#if NOXTLS_FEATURE_SHA384
+    if (hash_algo == NOXTLS_HASH_SHA_384) {
+        noxtls_sha512_ctx_t sha_ctx;
+        rc = noxtls_sha512_init(&sha_ctx, hash_algo);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_sha512_update(&sha_ctx, transcript_prefix, transcript_prefix_len);
+        }
+        if ((rc == NOXTLS_RETURN_SUCCESS) && (client_hello_prefix_len > 0U)) {
+            rc = noxtls_sha512_update(&sha_ctx, client_hello_prefix, client_hello_prefix_len);
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            *hash_len = 48U;
+            rc = noxtls_sha512_finish(&sha_ctx, hash);
+        }
+        noxtls_secure_zero(&sha_ctx, sizeof(sha_ctx));
+        return rc;
+    }
+#endif
+    return NOXTLS_RETURN_INVALID_ALGORITHM;
+}
+
+/**
+ * @brief HKDF-Expand-Label with the label prefix of the protocol: "tls13 " for TLS 1.3,
+ *        "dtls13" for DTLS 1.3 (RFC 9147 Section 5.9).
+ */
+static noxtls_return_t psk_expand_label(noxtls_hash_algos_t hash_algo, uint8_t dtls,
+                                        const uint8_t *secret, uint32_t secret_len,
+                                        const uint8_t *label, uint32_t label_len,
+                                        const uint8_t *context, uint32_t context_len,
+                                        uint8_t *output, uint32_t output_len)
+{
+    if (dtls != 0U) {
+        return dtls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len,
+                                        context, context_len, output, output_len);
+    }
+    return tls13_hkdf_expand_label(hash_algo, secret, secret_len, label, label_len,
+                                   context, context_len, output, output_len);
+}
+
+/**
+ * @brief Derive-Secret with the label prefix of the protocol (RFC 8446 Section 7.1,
+ *        RFC 9147 Section 5.9).
+ */
+static noxtls_return_t psk_derive_secret(noxtls_hash_algos_t hash_algo, uint8_t dtls,
+                                         const uint8_t *secret, uint32_t secret_len,
+                                         const uint8_t *label, uint32_t label_len,
+                                         const uint8_t *messages, uint32_t messages_len,
+                                         uint8_t *output, uint32_t output_len)
+{
+    if (dtls != 0U) {
+        return dtls13_derive_secret(hash_algo, secret, secret_len, label, label_len,
+                                    messages, messages_len, output, output_len);
+    }
+    return tls13_derive_secret(hash_algo, secret, secret_len, label, label_len,
+                               messages, messages_len, output, output_len);
 }
 
 /**
@@ -492,6 +553,7 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
  * @return `NOXTLS_RETURN_SUCCESS` on success; KDF/HMAC error otherwise.
  */
 static noxtls_return_t psk_binder_from_psk(noxtls_hash_algos_t hash_algo,
+                                           uint8_t dtls,
                                            uint32_t hash_len,
                                            const uint8_t *psk,
                                            uint32_t psk_len,
@@ -522,15 +584,15 @@ static noxtls_return_t psk_binder_from_psk(noxtls_hash_algos_t hash_algo,
     if (rc != NOXTLS_RETURN_SUCCESS) {
         step = step_extract;
     } else {
-        rc = tls13_derive_secret(hash_algo, early_secret, hash_len, label, label_len,
-                                 NULL, 0, binder_key, hash_len);
+        rc = psk_derive_secret(hash_algo, dtls, early_secret, hash_len, label, label_len,
+                               NULL, 0, binder_key, hash_len);
         if (rc != NOXTLS_RETURN_SUCCESS) {
             step = step_derive;
         }
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        rc = tls13_hkdf_expand_label(hash_algo, binder_key, hash_len, finished_label, 8U,
-                                     NULL, 0U, finished_key, hash_len);
+        rc = psk_expand_label(hash_algo, dtls, binder_key, hash_len, finished_label, 8U,
+                              NULL, 0U, finished_key, hash_len);
         if (rc != NOXTLS_RETURN_SUCCESS) {
             step = step_expand;
         }
@@ -578,6 +640,7 @@ static noxtls_return_t psk_binder_from_psk(noxtls_hash_algos_t hash_algo,
  * @return `NOXTLS_RETURN_SUCCESS` on success; error codes for null pointers, bad layout, or KDF/HMAC failure.
  */
 noxtls_return_t tls13_psk_compute_resumption_binder(noxtls_hash_algos_t hash_algo,
+                                                    uint8_t dtls,
                                                     const uint8_t *resumption_psk,
                                                     uint8_t psk_len,
                                                     const uint8_t *ticket_nonce,
@@ -632,7 +695,7 @@ noxtls_return_t tls13_psk_compute_resumption_binder(noxtls_hash_algos_t hash_alg
     }
 
     (void)ticket_nonce_len;  /* the binder key does not depend on the nonce (RFC 8446 4.2.11.2) */
-    rc = psk_binder_from_psk(hash_algo, hash_len, resumption_psk, (uint32_t)psk_len, label, label_len,
+    rc = psk_binder_from_psk(hash_algo, dtls, hash_len, resumption_psk, (uint32_t)psk_len, label, label_len,
                              transcript_hash, transcript_len, out_binder, NULL);
     if ((rc != NOXTLS_RETURN_SUCCESS) && (rc != NOXTLS_RETURN_FAILED)) {
         rc = NOXTLS_RETURN_FAILED;
@@ -656,9 +719,12 @@ noxtls_return_t tls13_psk_compute_resumption_binder(noxtls_hash_algos_t hash_alg
  * @param[out] out_binder            Buffer for computed binder.
  * @param[in] transcript_prefix      Optional HRR transcript prefix.
  * @param[in] transcript_prefix_len  Length of @p transcript_prefix.
+ * @param[out] fail_step_out        Optional; on failure, the failing step as a static
+ *                                   NUL-terminated string that stays valid after return.
  * @return `NOXTLS_RETURN_SUCCESS` on success; error codes for invalid input or crypto failure.
  */
 noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
+                                                  uint8_t dtls,
                                                   const uint8_t *psk,
                                                   uint16_t psk_len,
                                                   const uint8_t *client_hello,
@@ -684,13 +750,15 @@ noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
 
     if ((psk == NULL) || (psk_len == 0U) || (client_hello == NULL) || (out_binder == NULL)) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'n', (uint8_t)'u', (uint8_t)'l', (uint8_t)'l', 0 };
+            static const uint8_t s_step_null[] = { (uint8_t)'n', (uint8_t)'u', (uint8_t)'l', (uint8_t)'l', 0 };
+            *fail_step_out = s_step_null;
         }
         return NOXTLS_RETURN_NULL;
     }
     if ((binder_len == 0U) || (binder_offset > client_hello_len) || ((uint32_t)binder_len > (client_hello_len - binder_offset))) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'b', (uint8_t)'o', (uint8_t)'u', (uint8_t)'n', (uint8_t)'d', (uint8_t)'s', 0 };
+            static const uint8_t s_step_binder_bounds[] = { (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'b', (uint8_t)'o', (uint8_t)'u', (uint8_t)'n', (uint8_t)'d', (uint8_t)'s', 0 };
+            *fail_step_out = s_step_binder_bounds;
         }
         return NOXTLS_RETURN_INVALID_PARAM;
     }
@@ -703,13 +771,15 @@ noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
     } else {
         /* MISRA 15.7: final else path */
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'h', (uint8_t)'a', (uint8_t)'s', (uint8_t)'h', (uint8_t)'_', (uint8_t)'a', (uint8_t)'l', (uint8_t)'g', (uint8_t)'o', 0 };
+            static const uint8_t s_step_hash_algo[] = { (uint8_t)'h', (uint8_t)'a', (uint8_t)'s', (uint8_t)'h', (uint8_t)'_', (uint8_t)'a', (uint8_t)'l', (uint8_t)'g', (uint8_t)'o', 0 };
+            *fail_step_out = s_step_hash_algo;
         }
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     if (binder_len != hash_len) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'l', (uint8_t)'e', (uint8_t)'n', 0 };
+            static const uint8_t s_step_binder_len[] = { (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'l', (uint8_t)'e', (uint8_t)'n', 0 };
+            *fail_step_out = s_step_binder_len;
         }
         return NOXTLS_RETURN_INVALID_PARAM;
     }
@@ -717,13 +787,15 @@ noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
     rc = psk_clienthello_binder_prefix_len(client_hello, client_hello_len, &binder_prefix_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'p', (uint8_t)'r', (uint8_t)'e', (uint8_t)'f', (uint8_t)'i', (uint8_t)'x', 0 };
+            static const uint8_t s_step_binder_prefix[] = { (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'p', (uint8_t)'r', (uint8_t)'e', (uint8_t)'f', (uint8_t)'i', (uint8_t)'x', 0 };
+            *fail_step_out = s_step_binder_prefix;
         }
         return rc;
     }
     if ((binder_offset < binder_prefix_len) || ((binder_offset + binder_len) > client_hello_len)) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'g', (uint8_t)'e', 0 };
+            static const uint8_t s_step_binder_range[] = { (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'g', (uint8_t)'e', 0 };
+            *fail_step_out = s_step_binder_range;
         }
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -731,12 +803,13 @@ noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
                                client_hello, binder_prefix_len, transcript_hash, &transcript_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         if (fail_step_out != NULL) {
-            *fail_step_out = (const uint8_t[]){ (uint8_t)'t', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'s', (uint8_t)'c', (uint8_t)'r', (uint8_t)'i', (uint8_t)'p', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'a', (uint8_t)'s', (uint8_t)'h', 0 };
+            static const uint8_t s_step_transcript_hash[] = { (uint8_t)'t', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'s', (uint8_t)'c', (uint8_t)'r', (uint8_t)'i', (uint8_t)'p', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'a', (uint8_t)'s', (uint8_t)'h', 0 };
+            *fail_step_out = s_step_transcript_hash;
         }
         return rc;
     }
 
-    return psk_binder_from_psk(hash_algo, hash_len, psk, (uint32_t)psk_len, label, label_len,
+    return psk_binder_from_psk(hash_algo, dtls, hash_len, psk, (uint32_t)psk_len, label, label_len,
                                transcript_hash, transcript_len, out_binder, fail_step_out);
 }
 
@@ -1038,6 +1111,7 @@ void tls13_psk_ticket_store_remove(const uint8_t *ticket_id, uint32_t id_len)
  * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` or `NOXTLS_RETURN_INVALID_PARAM` on bad input.
  */
 noxtls_return_t tls13_psk_derive_resumption_psk(noxtls_hash_algos_t hash_algo,
+                                                uint8_t dtls,
                                                 uint32_t hash_len,
                                                 const uint8_t *master_secret,
                                                 const uint8_t *handshake_transcript,
@@ -1064,21 +1138,22 @@ noxtls_return_t tls13_psk_derive_resumption_psk(noxtls_hash_algos_t hash_algo,
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
-    rc = tls13_derive_secret(hash_algo, master_secret, hash_len, rms_label, rms_label_len,
-                             handshake_transcript, handshake_transcript_len,
-                             resumption_master_secret, hash_len);
+    rc = psk_derive_secret(hash_algo, dtls, master_secret, hash_len, rms_label, rms_label_len,
+                           handshake_transcript, handshake_transcript_len,
+                           resumption_master_secret, hash_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero((resumption_master_secret), sizeof(resumption_master_secret));
         return rc;
     }
-    rc = tls13_hkdf_expand_label(hash_algo, resumption_master_secret, hash_len,
-                                 psk_label, psk_label_len, ticket_nonce, ticket_nonce_len,
-                                 resumption_psk, hash_len);
+    rc = psk_expand_label(hash_algo, dtls, resumption_master_secret, hash_len,
+                          psk_label, psk_label_len, ticket_nonce, ticket_nonce_len,
+                          resumption_psk, hash_len);
     noxtls_secure_zero((resumption_master_secret), sizeof(resumption_master_secret));
     return rc;
 }
 
 noxtls_return_t tls13_psk_derive_resumption_psk_from_rms(noxtls_hash_algos_t hash_algo,
+                                                         uint8_t dtls,
                                                          uint32_t hash_len,
                                                          const uint8_t *resumption_master_secret,
                                                          const uint8_t *ticket_nonce,
@@ -1095,7 +1170,7 @@ noxtls_return_t tls13_psk_derive_resumption_psk_from_rms(noxtls_hash_algos_t has
     if ((hash_len == 0U) || (hash_len > 64U) || (ticket_nonce_len > 255U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    return tls13_hkdf_expand_label(hash_algo, resumption_master_secret, hash_len,
-                                   psk_label, (uint32_t)sizeof(psk_label), ticket_nonce, ticket_nonce_len,
-                                   resumption_psk, hash_len);
+    return psk_expand_label(hash_algo, dtls, resumption_master_secret, hash_len,
+                            psk_label, (uint32_t)sizeof(psk_label), ticket_nonce, ticket_nonce_len,
+                            resumption_psk, hash_len);
 }

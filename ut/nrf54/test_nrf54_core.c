@@ -150,18 +150,32 @@ REGISTER_TEST(test_core_acquire_release)
     noxtls_nrf54_cracen_set_enabled(1U);
     UTNOX_EQUALS(noxtls_nrf54_cracen_caps()->valid, 0U);
     UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_PKE), NOXTLS_RETURN_SUCCESS);
-    UTNOX_EQUALS(g_ut.wrap[UT_IDX(NOXTLS_NRF54_ENABLE)], NOXTLS_NRF54_MOD_PKE | NOXTLS_NRF54_MOD_CM);
+    UTNOX_EQUALS(g_ut.wrap[UT_IDX(NOXTLS_NRF54_ENABLE)], NOXTLS_NRF54_MOD_ALL);
     caps = noxtls_nrf54_cracen_caps();
     UTNOX_EQUALS(caps->valid, 1U);
     UTNOX_EQUALS(caps->aes_keys, 7U);
     UTNOX_EQUALS(caps->ctr_bits, 128U);
     UTNOX_EQUALS(caps->hash_algos, 0x3FU);
-    /* Second user while owned: software fallback. */
-    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM), NOXTLS_RETURN_NOT_SUPPORTED);
+    /* Second user of the same engine while owned: software fallback. */
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_PKE), NOXTLS_RETURN_NOT_SUPPORTED);
     UTNOX_EQUALS(noxtls_nrf54_cracen_stats()->busy, 1U);
+    /* Another engine runs at the same time: an AES job does not wait for a P-256 operation. */
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM), NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM), NOXTLS_RETURN_NOT_SUPPORTED);
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM | NOXTLS_NRF54_MOD_RNG), NOXTLS_RETURN_NOT_SUPPORTED);
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_RNG), NOXTLS_RETURN_SUCCESS);
+    noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_PKE);
+    UTNOX_EQUALS(g_ut.wrap[UT_IDX(NOXTLS_NRF54_ENABLE)], NOXTLS_NRF54_MOD_ALL);
+    noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_RNG);
+    UTNOX_EQUALS(g_ut.wrap[UT_IDX(NOXTLS_NRF54_ENABLE)], NOXTLS_NRF54_MOD_ALL);
+    /* The last owner powers CRACEN down. */
     noxtls_nrf54_cracen_release();
     UTNOX_EQUALS(g_ut.wrap[UT_IDX(NOXTLS_NRF54_ENABLE)], 0U);
-    UTNOX_EQUALS(noxtls_nrf54_cracen_stats()->acquires, 1U);
+    UTNOX_EQUALS(noxtls_nrf54_cracen_stats()->acquires, 3U);
+    /* The PKE can be taken again after its release. */
+    UTNOX_EQUALS(noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_PKE), NOXTLS_RETURN_SUCCESS);
+    noxtls_nrf54_cracen_release();
+    noxtls_nrf54_cracen_reset_stats();
     /* With an OS lock: taken and given around ownership, also when busy. */
     ut_port_irq();
     UTNOX_EQUALS(noxtls_nordic_crypto_try_acquire(), 1);
