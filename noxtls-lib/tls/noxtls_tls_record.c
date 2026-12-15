@@ -29,6 +29,7 @@
 #include "noxtls_tls_common.h"
 #include "noxtls_tls12.h"
 #include "noxtls_tls13.h"
+#include "noxtls_tls13_config.h"
 #include "noxtls_tls_kdf.h"
 #include "mac/noxtls_hmac.h"
 #include "encryption/aes/noxtls_aes.h"
@@ -53,6 +54,7 @@ static int32_t tls13_is_dtls_context(const tls13_context_t *ctx);
 #include "mdigest/noxtls_sha.h"
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_ct.h"
+#include "noxtls_connection_memory.h"
 #if NOXTLS_FEATURE_DTLS_ECJPAKE
 #include "noxtls_tls12_ecjpake.h"
 #endif
@@ -1967,6 +1969,77 @@ static noxtls_return_t tls13_get_record_cipher_params(uint16_t cipher_suite,
     }
 }
 
+#if NOXTLS_FEATURE_DTLS
+/** AEAD tag length of AEAD_AES_128_CCM_8 (RFC 8446 Appendix B.4). */
+#define DTLS13_CCM_8_TAG_LEN 8U
+
+/**
+ * @brief RFC 9147 (DTLS 1.3, April 2022) Section 4.5.3 integrity limit of a cipher suite.
+ *
+ * AEAD_AES_128_GCM, AEAD_AES_256_GCM and AEAD_CHACHA20_POLY1305 allow 2^36 records that
+ * fail authentication per key, AEAD_AES_128_CCM 2^23.5 (Appendix B.2) and
+ * AEAD_AES_128_CCM_8 2^7 (Appendix B.3). The values come from noxtls_tls13_config.h.
+ *
+ * @param[in] cipher_suite TLS 1.3 cipher suite.
+ *
+ * @return The limit, or 0 when this build does not support @p cipher_suite.
+ */
+uint64_t noxtls_dtls13_integrity_limit(uint16_t cipher_suite)
+{
+    uint8_t use_aes_gcm = 0U;
+    uint8_t use_aes_ccm = 0U;
+    uint8_t use_chacha = 0U;
+    noxtls_aes_type_t aes_type = NOXTLS_AES_128_BIT;
+    uint32_t tag_len = 0U;
+    uint64_t limit = 0U;
+
+    if(tls13_get_record_cipher_params(cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha,
+                                      &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
+        return 0U;
+    }
+
+    if(use_aes_ccm != 0U) {
+        limit = (tag_len == DTLS13_CCM_8_TAG_LEN) ? NOXTLS_DTLS13_INTEGRITY_LIMIT_CCM_8 :
+                                                    NOXTLS_DTLS13_INTEGRITY_LIMIT_CCM;
+    } else {
+        limit = NOXTLS_DTLS13_INTEGRITY_LIMIT_GCM_CHACHA;
+    }
+
+    return limit;
+}
+
+/**
+ * @brief Count one DTLS 1.3 record that failed AEAD authentication.
+ * @internal
+ *
+ * RFC 9147 Section 4.5.3: implementations MUST count the received records that fail
+ * authentication with each key and SHOULD close the connection once the count exceeds the
+ * AEAD's limit. The count belongs to the current read key: it restarts when the read epoch
+ * changes. Failures of late records from an older epoch are counted against the current
+ * key too, which can only close earlier than the RFC requires, never later.
+ *
+ * @param[in,out] ctx DTLS 1.3 context.
+ *
+ * @return 1 when the count now exceeds the limit (the connection must close), else 0.
+ */
+static int32_t dtls13_count_integrity_failure(tls13_context_t *ctx)
+{
+    dtls_context_t *dctx = &ctx->base;
+    uint64_t limit = noxtls_dtls13_integrity_limit(ctx->cipher_suite);
+
+    if(dctx->integrity_failure_epoch != dctx->read_connection_epoch) {
+        dctx->integrity_failures = 0U;
+        dctx->integrity_failure_epoch = dctx->read_connection_epoch;
+    }
+
+    if(dctx->integrity_failures < UINT64_MAX) {
+        dctx->integrity_failures += 1U;
+    }
+
+    return (dctx->integrity_failures > limit) ? 1 : 0;
+}
+#endif /* NOXTLS_FEATURE_DTLS */
+
 /**
  * @brief Encrypt TLS 1.3 application data record (AEAD)
  *
@@ -2132,7 +2205,7 @@ noxtls_return_t noxtls_tls13_encrypt_record(tls13_context_t *ctx,
  * @param[in] omit_length Whether to omit the length
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED on failure
  */
-noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
+static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *ctx,
                                        int32_t use_handshake_keys,
                                        uint8_t content_type,
                                        const uint8_t *inner_plaintext,
@@ -2221,7 +2294,13 @@ noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
      */
     write_key = (ctx->base.base.role == TLS_ROLE_CLIENT) ? ctx->client_write_key : ctx->server_write_key;
     write_iv  = (ctx->base.base.role == TLS_ROLE_CLIENT) ? ctx->client_write_iv  : ctx->server_write_iv;
-    if(epoch == (uint16_t)DTLS13_EPOCH_HANDSHAKE) {
+    if((epoch == (uint16_t)DTLS13_EPOCH_HANDSHAKE) && (ctx->hs == NULL)) {
+        /* Handshake keys were released (static memory): nothing is sent in epoch 2 any more. */
+        if(padded_inner != NULL) {
+            (void)noxtls_free(padded_inner);
+        }
+        return NOXTLS_RETURN_FAILED;
+    } else if(epoch == (uint16_t)DTLS13_EPOCH_HANDSHAKE) {
         sn_key = (ctx->base.base.role == TLS_ROLE_CLIENT) ? ctx->hs->client_handshake_sn_key : ctx->hs->server_handshake_sn_key;
     } else {
         sn_key = (ctx->base.base.role == TLS_ROLE_CLIENT) ? ctx->client_sn_key : ctx->server_sn_key;
@@ -2393,6 +2472,26 @@ noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
     }
     return NOXTLS_RETURN_SUCCESS;
 }
+
+/* Public entry point: runs in the connection's allocation scope (static memory). */
+noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
+                                       int32_t use_handshake_keys,
+                                       uint8_t content_type,
+                                       const uint8_t *inner_plaintext,
+                                       uint32_t inner_len,
+                                       int32_t omit_length) /* NOLINT(bugprone-easily-swappable-parameters) */
+{
+    noxtls_return_t rc;
+#if NOXTLS_CONN_MEMORY
+    noxtls_mem_scope_t *previous = noxtls_conn_mem_enter((ctx != NULL) ? &ctx->base.base : NULL);
+#endif
+    rc = tls13_send_dtls13_encrypted_record_body(ctx, use_handshake_keys, content_type, inner_plaintext, inner_len,
+                                                 omit_length);
+#if NOXTLS_CONN_MEMORY
+    noxtls_conn_mem_leave(ctx, previous);
+#endif
+    return rc;
+}
 #endif /* NOXTLS_FEATURE_DTLS */
 
 /**
@@ -2488,6 +2587,8 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     uint8_t mask[DTLS13_RECORD_NUMBER_ENC_LEN];
     uint8_t tag[16];
     uint8_t use_handshake = 0U;
+    const uint8_t *epoch2_secret = NULL;
+    const uint8_t *epoch2_sn_key = NULL;
     uint8_t use_aes_gcm = 0U;
     uint8_t use_aes_ccm = 0U;
     uint8_t use_chacha = 0U;
@@ -2521,6 +2622,19 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
      */
     use_handshake = ((epoch == DTLS13_EPOCH_HANDSHAKE) &&
                      (ctx->base.read_connection_epoch < (uint64_t)(DTLS13_EPOCH_HANDSHAKE + 4U))) ? 1U : 0U;
+    if((use_handshake != 0U) && (ctx->hs == NULL)) {
+        /*
+         * Static memory released the handshake state. A DTLS 1.3 server keeps the client
+         * epoch-2 read secret to acknowledge a retransmitted Finished again; any other
+         * late epoch-2 record (RFC 9147 Section 5.8) is discarded like a duplicate.
+         */
+#if NOXTLS_CONN_MEMORY
+        epoch2_secret = noxtls_conn_mem_epoch2_secret(ctx, &epoch2_sn_key);
+#endif
+        if(epoch2_secret == NULL) {
+            return NOXTLS_RETURN_DTLS_RECORD_REPLAYED;
+        }
+    }
     seq_len = ((raw[0] & DTLS13_UNIFIED_S_BIT) != 0U) ? 2U : 1U;
     {
         /*
@@ -2561,6 +2675,11 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
         if(ciphertext_len < DTLS13_RECORD_NUMBER_ENC_LEN) {
             return NOXTLS_RETURN_BAD_DATA;
         }
+
+        /* RFC 8446 5.2 / RFC 9147 4.5.2: an over-long encrypted record is invalid. */
+        if(ciphertext_len > (uint32_t)TLS13_MAX_ENCRYPTED_RECORD_SIZE) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
         ciphertext = &raw[aad_len];
         if(cid_len > 0U) {
             uint8_t cid_ok = 1U;
@@ -2580,11 +2699,13 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     if(ctx->base.base.role == TLS_ROLE_CLIENT) {
         read_key = ctx->server_write_key;
         read_iv  = ctx->server_write_iv;
-        sn_key   = (use_handshake != 0U) ? ctx->hs->server_handshake_sn_key : ctx->server_sn_key;
+        sn_key   = (use_handshake != 0U) ?
+            ((epoch2_sn_key != NULL) ? epoch2_sn_key : ctx->hs->server_handshake_sn_key) : ctx->server_sn_key;
     } else {
         read_key = ctx->client_write_key;
         read_iv  = ctx->client_write_iv;
-        sn_key   = (use_handshake != 0U) ? ctx->hs->client_handshake_sn_key : ctx->client_sn_key;
+        sn_key   = (use_handshake != 0U) ?
+            ((epoch2_sn_key != NULL) ? epoch2_sn_key : ctx->hs->client_handshake_sn_key) : ctx->client_sn_key;
     }
 
     if(tls13_get_record_cipher_params(ctx->cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha, &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
@@ -2631,12 +2752,12 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
                         seq_len,
                         (uint32_t)seq_truncated,
                         (unsigned long long)full_seq);
+    /*
+     * RFC 9147 4.5.1: the replay window is consulted here but acted on only after the record
+     * authenticates, so a forged copy of a duplicate is handled exactly like any other
+     * invalid record (4.5.2) instead of triggering the duplicate handling.
+     */
     rc = dtls13_replay_check_window(&ctx->base.replay_windows[epoch & DTLS13_UNIFIED_EPOCH_MASK], full_seq);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: replay reject epoch=%u seq=%llu\n",
-                            epoch, (unsigned long long)full_seq);
-        return rc;
-    }
 
     if(*out_plaintext_len < (ciphertext_len - tag_len)) {
         *out_plaintext_len = ciphertext_len - tag_len;
@@ -2652,8 +2773,9 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
         const noxtls_hash_algos_t hash = sha384 ? NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
         const uint32_t secret_len = sha384 ? 48U : 32U;
         const uint32_t key_len = (sha384 || use_chacha != 0U) ? 32U : 16U;
-        const uint8_t *secret = ctx->base.base.role == TLS_ROLE_CLIENT ?
-            ctx->hs->server_handshake_traffic_secret : ctx->hs->client_handshake_traffic_secret;
+        const uint8_t *secret = (epoch2_secret != NULL) ? epoch2_secret :
+            ((ctx->base.base.role == TLS_ROLE_CLIENT) ?
+             ctx->hs->server_handshake_traffic_secret : ctx->hs->client_handshake_traffic_secret);
         noxtls_return_t derive_rc = dtls13_hkdf_expand_label(hash, secret, secret_len,
             (const uint8_t *)"key", 3U, NULL, 0U, handshake_read_key, key_len);
         if(derive_rc == NOXTLS_RETURN_SUCCESS) {
@@ -2707,9 +2829,27 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     noxtls_secure_zero(handshake_read_key, sizeof(handshake_read_key));
     noxtls_secure_zero(handshake_read_iv, sizeof(handshake_read_iv));
     if(rc_aead != NOXTLS_RETURN_SUCCESS) {
+        /*
+         * RFC 9147 4.5.2: a record that fails deprotection is discarded and the association
+         * kept. No plaintext, replay or record-number state survives, so every invalid record
+         * leaves the context in the same state; only the 4.5.3 failure count changes.
+         */
         (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: AEAD decrypt failed rc=%d epoch=%u seq=%llu\n",
                             rc_aead, epoch, (unsigned long long)full_seq);
+        noxtls_secure_zero(out_plaintext, (size_t)inner_len);
+        if(dtls13_count_integrity_failure(ctx) != 0) {
+            return NOXTLS_RETURN_TLS_RECORD_AUTH_FAILED;
+        }
+
         return NOXTLS_RETURN_BAD_DATA;
+    }
+
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        /* RFC 9147 4.5.1: an authentic duplicate or stale record is discarded. */
+        (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: replay reject epoch=%u seq=%llu\n",
+                            epoch, (unsigned long long)full_seq);
+        noxtls_secure_zero(out_plaintext, (size_t)inner_len);
+        return rc;
     }
 
     /* Inner plaintext: content || content_type || zero padding. */
@@ -2717,8 +2857,9 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
         /* skip padding */
     }
     if(i == UINT32_MAX) {
+        /* RFC 8446 5.4: an authentic record without a content type is unexpected_message. */
         (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: all-padding inner plaintext\n");
-        return NOXTLS_RETURN_BAD_DATA;
+        return NOXTLS_RETURN_TLS_ERROR;
     }
     *out_content_type = out_plaintext[i];
     *out_plaintext_len = i;
@@ -2729,6 +2870,25 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
        (full_seq > ctx->base.highest_recv_seq[(epoch & DTLS13_UNIFIED_EPOCH_MASK)])) {
         ctx->base.highest_recv_seq[(epoch & DTLS13_UNIFIED_EPOCH_MASK)] = full_seq;
         ctx->base.highest_recv_seq_valid[(epoch & DTLS13_UNIFIED_EPOCH_MASK)] = 1U;
+    }
+    {
+        /*
+         * RFC 9146 6: a peer address may follow only a record that is newer, in epoch and
+         * record number, than every record received before (noxtls_dtls13_last_record_is_newest()).
+         * A late handshake-epoch record after the application keys is never the newest.
+         */
+        const uint64_t full_epoch = (use_handshake != 0U) ? (uint64_t)DTLS13_EPOCH_HANDSHAKE :
+                                                            ctx->base.read_connection_epoch;
+        const uint8_t newest = ((ctx->newest_record_valid == 0U) || (full_epoch > ctx->newest_record_epoch) ||
+                                ((full_epoch == ctx->newest_record_epoch) && (full_seq > ctx->newest_record_seq))) ?
+                               1U : 0U;
+        if(newest != 0U) {
+            ctx->newest_record_epoch = full_epoch;
+            ctx->newest_record_seq = full_seq;
+            ctx->newest_record_valid = 1U;
+        }
+        ctx->last_record_consumed = 1U;
+        ctx->last_record_newest = newest;
     }
     ctx->base.read_seq_num = full_seq + 1U;
     return NOXTLS_RETURN_SUCCESS;
@@ -2952,7 +3112,7 @@ noxtls_return_t noxtls_tls13_decrypt_record(tls13_context_t *ctx,
         return NOXTLS_RETURN_NULL;
     }
     
-    if(encrypted_record_len > TLS13_MAX_ENCRYPTED_RECORD_SIZE) {
+    if(encrypted_record_len > TLS13_MAX_RECV_ENCRYPTED_RECORD_SIZE) {
         return NOXTLS_RETURN_RECORD_OVERFLOW;
     }
     if(encrypted_record_len < 8U) {
@@ -2995,7 +3155,7 @@ noxtls_return_t noxtls_tls13_decrypt_record(tls13_context_t *ctx,
 
     /* Extract tag */
     ciphertext_len = encrypted_record_len - tag_len;
-    if(ciphertext_len > (uint32_t)(TLS_MAX_RECORD_SIZE + 1U)) {
+    if(ciphertext_len > (uint32_t)(TLS_MAX_RECV_RECORD_SIZE + 1U)) {
         return NOXTLS_RETURN_RECORD_OVERFLOW;
     }
     noxtls_copy_u8(tag, sizeof(tag), &encrypted_record[ciphertext_len], (size_t)(tag_len));

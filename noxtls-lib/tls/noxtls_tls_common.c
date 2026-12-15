@@ -25,6 +25,7 @@
 #include "common/noxtls_memory.h"
 #include "common/noxtls_debug_printf.h"
 #include "noxtls_tls_common.h"
+#include "noxtls_connection_memory.h"
 
 #if NOXTLS_DEBUG_PRINTF_ENABLED
 /* Alert level names; only referenced by the tls_recv_record debug trace. */
@@ -191,7 +192,7 @@ noxtls_return_t noxtls_tls_context_free(tls_context_t *ctx)
     }
     if (ctx->record_send_buf != NULL) {
         /* Records are protected in place: wipe any plaintext left by a failed send. */
-        noxtls_secure_zero(ctx->record_send_buf, (size_t)TLS_RECORD_TX_BUFFER_SIZE);
+        noxtls_secure_zero(ctx->record_send_buf, (size_t)noxtls_tls_record_tx_buffer_size(ctx));
         (void)noxtls_free(ctx->record_send_buf);
         ctx->record_send_buf = NULL;
     }
@@ -272,7 +273,7 @@ int noxtls_tls_has_pending_output(const tls_context_t *ctx)
     return ((ctx != NULL) && (ctx->io_tx_pending_len > ctx->io_tx_pending_offset)) ? 1 : 0;
 }
 
-noxtls_return_t noxtls_tls_flush(tls_context_t *ctx)
+static noxtls_return_t tls_flush_body(tls_context_t *ctx)
 {
     int32_t sent = 0;
     uint32_t remaining = 0U;
@@ -308,6 +309,15 @@ noxtls_return_t noxtls_tls_flush(tls_context_t *ctx)
     return NOXTLS_RETURN_WANT_WRITE;
 }
 
+noxtls_return_t noxtls_tls_flush(tls_context_t *ctx)
+{
+    noxtls_return_t rc;
+    NOXTLS_CONN_SCOPE_BEGIN(ctx);
+    rc = tls_flush_body(ctx);
+    NOXTLS_CONN_SCOPE_END(ctx);
+    return rc;
+}
+
 static noxtls_return_t tls_queue_pending_output(tls_context_t *ctx,
                                                  const uint8_t *data,
                                                  uint32_t len)
@@ -322,6 +332,35 @@ static noxtls_return_t tls_queue_pending_output(tls_context_t *ctx,
     if ((len > ctx->io_tx_queue_limit) || (pending > (ctx->io_tx_queue_limit - len))) {
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
     }
+#if NOXTLS_CONN_MEMORY
+    {
+        /* Static memory: the queue is a fixed slot; compact it and append in place. */
+        uint32_t capacity = 0U;
+        uint8_t *slot = noxtls_conn_mem_tx_queue(ctx, &capacity);
+        if (slot != NULL) {
+            uint32_t i;
+            if ((pending + len) > capacity) {
+                return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+            }
+            if ((ctx->io_tx_pending == slot) && (ctx->io_tx_pending_offset > 0U)) {
+                /* Forward copy: the destination precedes the source. */
+                for (i = 0U; i < pending; i++) {
+                    slot[i] = slot[ctx->io_tx_pending_offset + i];
+                }
+            } else if ((ctx->io_tx_pending != NULL) && (ctx->io_tx_pending != slot)) {
+                noxtls_copy_u8(slot, (size_t)capacity, &ctx->io_tx_pending[ctx->io_tx_pending_offset], (size_t)pending);
+                (void)noxtls_free(ctx->io_tx_pending);
+            } else {
+                /* Empty queue or already compact. */
+            }
+            noxtls_copy_u8(&slot[pending], (size_t)(capacity - pending), data, (size_t)len);
+            ctx->io_tx_pending = slot;
+            ctx->io_tx_pending_len = pending + len;
+            ctx->io_tx_pending_offset = 0U;
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    }
+#endif
     next = (uint8_t *)NOXTLS_MALLOC(pending + len);
     if (next == NULL) {
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
@@ -374,7 +413,7 @@ static noxtls_return_t tls_nonblocking_send_record(tls_context_t *ctx,
  * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` if @p ctx or @p data is NULL;
  *         `NOXTLS_RETURN_FAILED` if no callback or partial send; `NOXTLS_RETURN_INVALID_PARAM` if @p len is too large.
  */
-noxtls_return_t noxtls_tls_send_record(tls_context_t *ctx, uint8_t type, const uint8_t *data, uint32_t len)
+static noxtls_return_t tls_send_record_body(tls_context_t *ctx, uint8_t type, const uint8_t *data, uint32_t len)
 {
     uint8_t *record = NULL;
     uint8_t small_record[TLS_RECORD_HEADER_LEN + TLS_SEND_RECORD_STACK_MAX];
@@ -518,6 +557,15 @@ noxtls_return_t noxtls_tls_send_record(tls_context_t *ctx, uint8_t type, const u
     return NOXTLS_RETURN_SUCCESS;
 }
 
+noxtls_return_t noxtls_tls_send_record(tls_context_t *ctx, uint8_t type, const uint8_t *data, uint32_t len)
+{
+    noxtls_return_t rc;
+    NOXTLS_CONN_SCOPE_BEGIN(ctx);
+    rc = tls_send_record_body(ctx, type, data, len);
+    NOXTLS_CONN_SCOPE_END(ctx);
+    return rc;
+}
+
 /**
  * @brief Return the record TX buffer, allocating it on first use.
  *
@@ -538,15 +586,28 @@ uint8_t *noxtls_tls_record_tx_buffer(tls_context_t *ctx, uint32_t *payload_capac
         return NULL;
     }
     if (ctx->record_send_buf == NULL) {
-        ctx->record_send_buf = (uint8_t *)NOXTLS_MALLOC((size_t)TLS_RECORD_TX_BUFFER_SIZE);
+        ctx->record_send_buf = (uint8_t *)NOXTLS_MALLOC((size_t)noxtls_tls_record_tx_buffer_size(ctx));
         if (ctx->record_send_buf == NULL) {
             return NULL;
         }
     }
     if (payload_capacity != NULL) {
-        *payload_capacity = (uint32_t)(TLS_RECORD_TX_BUFFER_SIZE - TLS_RECORD_HEADER_LEN);
+        *payload_capacity = noxtls_tls_record_tx_buffer_size(ctx) - (uint32_t)TLS_RECORD_HEADER_LEN;
     }
     return ctx->record_send_buf;
+}
+
+uint32_t noxtls_tls_record_max(const tls_context_t *ctx)
+{
+    if ((ctx != NULL) && (ctx->record_budget != 0U) && ((uint32_t)ctx->record_budget < (uint32_t)TLS_MAX_RECORD_SIZE)) {
+        return (uint32_t)ctx->record_budget;
+    }
+    return (uint32_t)TLS_MAX_RECORD_SIZE;
+}
+
+uint32_t noxtls_tls_record_tx_buffer_size(const tls_context_t *ctx)
+{
+    return (uint32_t)TLS_RECORD_TX_HEADROOM + noxtls_tls_record_max(ctx) + (uint32_t)TLS_TX_RECORD_EXPANSION;
 }
 
 static noxtls_return_t tls_nonblocking_read(tls_context_t *ctx,
@@ -576,6 +637,173 @@ static void tls_nonblocking_reset_rx(tls_context_t *ctx)
     ctx->io_rx_payload_offset = 0U;
 }
 
+/** @copydoc noxtls_tls_return_name */
+const char *noxtls_tls_return_name(noxtls_return_t rc)
+{
+    const char *name = "UNKNOWN";
+
+    switch (rc) {
+        case NOXTLS_RETURN_SUCCESS:
+            name = "SUCCESS";
+            break;
+        case NOXTLS_RETURN_FAILED:
+            name = "FAILED";
+            break;
+        case NOXTLS_RETURN_NULL:
+            name = "NULL";
+            break;
+        case NOXTLS_RETURN_INVALID_PARAM:
+            name = "INVALID_PARAM";
+            break;
+        case NOXTLS_RETURN_INVALID_BLOCK_SIZE:
+            name = "INVALID_BLOCK_SIZE";
+            break;
+        case NOXTLS_RETURN_INVALID_KEY_SIZE:
+            name = "INVALID_KEY_SIZE";
+            break;
+        case NOXTLS_RETURN_INVALID_MODE:
+            name = "INVALID_MODE";
+            break;
+        case NOXTLS_RETURN_INVALID_ALGORITHM:
+            name = "INVALID_ALGORITHM";
+            break;
+        case NOXTLS_RETURN_BAD_DATA:
+            name = "BAD_DATA";
+            break;
+        case NOXTLS_RETURN_TIMEOUT:
+            name = "TIMEOUT";
+            break;
+        case NOXTLS_RETURN_NOT_SUPPORTED:
+            name = "NOT_SUPPORTED";
+            break;
+        case NOXTLS_RETURN_NOT_INITIALIZED:
+            name = "NOT_INITIALIZED";
+            break;
+        case NOXTLS_RETURN_NOT_ENOUGH_MEMORY:
+            name = "NOT_ENOUGH_MEMORY";
+            break;
+        case NOXTLS_RETURN_NOT_ENOUGH_ENTROPY:
+            name = "NOT_ENOUGH_ENTROPY";
+            break;
+        case NOXTLS_RETURN_CERT_PARSE_FAILED:
+            name = "CERT_PARSE_FAILED";
+            break;
+        case NOXTLS_RETURN_CERT_VERIFY_FAILED:
+            name = "CERT_VERIFY_FAILED";
+            break;
+        case NOXTLS_RETURN_TLS_ERROR:
+            name = "TLS_ERROR";
+            break;
+        case NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED:
+            name = "CERT_VERIFY_SIGNATURE_FAILED";
+            break;
+        case NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH:
+            name = "CERT_VERIFY_HOSTNAME_MISMATCH";
+            break;
+        case NOXTLS_RETURN_CERT_EXPIRED:
+            name = "CERT_EXPIRED";
+            break;
+        case NOXTLS_RETURN_CERT_NOT_YET_VALID:
+            name = "CERT_NOT_YET_VALID";
+            break;
+        case NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED:
+            name = "CERT_VERIFY_CHAIN_FAILED";
+            break;
+        case NOXTLS_RETURN_CERT_REVOKED:
+            name = "CERT_REVOKED";
+            break;
+        case NOXTLS_RETURN_CRL_PARSE_FAILED:
+            name = "CRL_PARSE_FAILED";
+            break;
+        case NOXTLS_RETURN_CRL_VERIFY_FAILED:
+            name = "CRL_VERIFY_FAILED";
+            break;
+        case NOXTLS_RETURN_CRL_EXPIRED:
+            name = "CRL_EXPIRED";
+            break;
+        case NOXTLS_RETURN_TLS_WEAK_DHE_PARAMS:
+            name = "TLS_WEAK_DHE_PARAMS";
+            break;
+        case NOXTLS_RETURN_RECORD_OVERFLOW:
+            name = "RECORD_OVERFLOW";
+            break;
+        case NOXTLS_RETURN_CERT_REQUIRED:
+            name = "CERT_REQUIRED";
+            break;
+        case NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR:
+            name = "TLS_ALERT_DECODE_ERROR";
+            break;
+        case NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER:
+            name = "TLS_ALERT_ILLEGAL_PARAMETER";
+            break;
+        case NOXTLS_RETURN_TLS_RECORD_AUTH_FAILED:
+            name = "TLS_RECORD_AUTH_FAILED";
+            break;
+        case NOXTLS_RETURN_TLS_FINISHED_VERIFY_FAILED:
+            name = "TLS_FINISHED_VERIFY_FAILED";
+            break;
+        case NOXTLS_RETURN_NEGOTIATED_TLS12:
+            name = "NEGOTIATED_TLS12";
+            break;
+        case NOXTLS_RETURN_WANT_READ:
+            name = "WANT_READ";
+            break;
+        case NOXTLS_RETURN_WANT_WRITE:
+            name = "WANT_WRITE";
+            break;
+        case NOXTLS_RETURN_ECDH_PRIVATE_KEY_INVALID:
+            name = "ECDH_PRIVATE_KEY_INVALID";
+            break;
+        case NOXTLS_RETURN_ECDH_OUTPUT_TOO_SMALL:
+            name = "ECDH_OUTPUT_TOO_SMALL";
+            break;
+        case NOXTLS_RETURN_ECDH_PEER_PUBLIC_KEY_INVALID:
+            name = "ECDH_PEER_PUBLIC_KEY_INVALID";
+            break;
+        case NOXTLS_RETURN_ECDH_SCALAR_MULTIPLY_FAILED:
+            name = "ECDH_SCALAR_MULTIPLY_FAILED";
+            break;
+        case NOXTLS_RETURN_ECDH_SHARED_POINT_INFINITY:
+            name = "ECDH_SHARED_POINT_INFINITY";
+            break;
+        case NOXTLS_RETURN_DTLS_RECORD_REPLAYED:
+            name = "DTLS_RECORD_REPLAYED";
+            break;
+        case NOXTLS_RETURN_KEY_EXHAUSTED:
+            name = "KEY_EXHAUSTED";
+            break;
+        case NOXTLS_RETURN_BUFFER_TOO_SMALL:
+            name = "BUFFER_TOO_SMALL";
+            break;
+        case NOXTLS_RETURN_AUTH_FAILED:
+            name = "AUTH_FAILED";
+            break;
+        case NOXTLS_RETURN_BAD_STATE:
+            name = "BAD_STATE";
+            break;
+        default:
+            name = "UNKNOWN";
+            break;
+    }
+    return name;
+}
+
+/**
+ * @brief Largest TLSCiphertext length the stream accepts now.
+ *
+ * @param[in] ctx Context.
+ * @return The acknowledged RFC 8449 limit plus expansion, else TLS_MAX_RECV_PROTECTED_RECORD_FRAGMENT.
+ */
+static uint32_t tls_rx_protected_limit(const tls_context_t *ctx)
+{
+    uint32_t limit = (uint32_t)TLS_MAX_RECV_PROTECTED_RECORD_FRAGMENT;
+
+    if ((ctx->rx_protected_limit != 0U) && (ctx->rx_protected_limit < limit)) {
+        limit = ctx->rx_protected_limit;
+    }
+    return limit;
+}
+
 static noxtls_return_t tls_nonblocking_recv_record(tls_context_t *ctx,
                                                     tls_record_t *record)
 {
@@ -601,7 +829,7 @@ static noxtls_return_t tls_nonblocking_recv_record(tls_context_t *ctx,
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 #endif
-    if (length > TLS_MAX_PROTECTED_RECORD_FRAGMENT) {
+    if ((uint32_t)length > tls_rx_protected_limit(ctx)) {
         ctx->io_rx_header_len = 0U;
         return NOXTLS_RETURN_RECORD_OVERFLOW;
     }
@@ -950,9 +1178,9 @@ noxtls_return_t noxtls_tls_recv_record(tls_context_t *ctx, tls_record_t *record)
     }
 #endif
     /* Absolute ciphertext ceiling (RFC 5246 TLSCiphertext / RFC 8446 encrypted). */
-    if (length > TLS_MAX_PROTECTED_RECORD_FRAGMENT) {
+    if ((uint32_t)length > tls_rx_protected_limit(ctx)) {
         (void)noxtls_debug_printf((const uint8_t *)"[TLS_DEBUG] tls_recv_record: Record length %u exceeds protected max %u\n",
-                            length, (uint32_t)TLS_MAX_PROTECTED_RECORD_FRAGMENT);
+                            length, tls_rx_protected_limit(ctx));
         /* Drain so the stream stays aligned; caller sends record_overflow. */
         uint8_t *drain = (uint8_t*)NOXTLS_MALLOC(length);
         if (drain != NULL) {
@@ -1034,35 +1262,37 @@ noxtls_return_t noxtls_tls_recv_record(tls_context_t *ctx, tls_record_t *record)
             } else {
                 level_str = s_u8txt_noxtls_tls_common_869;
             }
-            const uint8_t *desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', 0 };
+            /* Static storage: the name is printed after the switch that picks it. */
+            static const uint8_t s_desc_unknown[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', 0 };
+            const uint8_t *desc_str = s_desc_unknown;
             switch (alert_desc) {
-                case 0: desc_str = (const uint8_t[]){ (uint8_t)'c', (uint8_t)'l', (uint8_t)'o', (uint8_t)'s', (uint8_t)'e', (uint8_t)'_', (uint8_t)'n', (uint8_t)'o', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'y', 0 }; break;
-                case 10: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'e', (uint8_t)'x', (uint8_t)'p', (uint8_t)'e', (uint8_t)'c', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'m', (uint8_t)'e', (uint8_t)'s', (uint8_t)'s', (uint8_t)'a', (uint8_t)'g', (uint8_t)'e', 0 }; break;
-                case 20: desc_str = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'a', (uint8_t)'d', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'r', (uint8_t)'d', (uint8_t)'_', (uint8_t)'m', (uint8_t)'a', (uint8_t)'c', 0 }; break;
-                case 21: desc_str = (const uint8_t[]){ (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'r', (uint8_t)'y', (uint8_t)'p', (uint8_t)'t', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'i', (uint8_t)'l', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 22: desc_str = (const uint8_t[]){ (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'r', (uint8_t)'d', (uint8_t)'_', (uint8_t)'o', (uint8_t)'v', (uint8_t)'e', (uint8_t)'r', (uint8_t)'f', (uint8_t)'l', (uint8_t)'o', (uint8_t)'w', 0 }; break;
-                case 40: desc_str = (const uint8_t[]){ (uint8_t)'h', (uint8_t)'a', (uint8_t)'n', (uint8_t)'d', (uint8_t)'s', (uint8_t)'h', (uint8_t)'a', (uint8_t)'k', (uint8_t)'e', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'i', (uint8_t)'l', (uint8_t)'u', (uint8_t)'r', (uint8_t)'e', 0 }; break;
-                case 42: desc_str = (const uint8_t[]){ (uint8_t)'b', (uint8_t)'a', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', 0 }; break;
-                case 43: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'p', (uint8_t)'p', (uint8_t)'o', (uint8_t)'r', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', 0 }; break;
-                case 44: desc_str = (const uint8_t[]){ (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'v', (uint8_t)'o', (uint8_t)'k', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 45: desc_str = (const uint8_t[]){ (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'p', (uint8_t)'i', (uint8_t)'r', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 46: desc_str = (const uint8_t[]){ (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', 0 }; break;
-                case 47: desc_str = (const uint8_t[]){ (uint8_t)'i', (uint8_t)'l', (uint8_t)'l', (uint8_t)'e', (uint8_t)'g', (uint8_t)'a', (uint8_t)'l', (uint8_t)'_', (uint8_t)'p', (uint8_t)'a', (uint8_t)'r', (uint8_t)'a', (uint8_t)'m', (uint8_t)'e', (uint8_t)'t', (uint8_t)'e', (uint8_t)'r', 0 }; break;
-                case 48: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', (uint8_t)'_', (uint8_t)'c', (uint8_t)'a', 0 }; break;
-                case 49: desc_str = (const uint8_t[]){ (uint8_t)'a', (uint8_t)'c', (uint8_t)'c', (uint8_t)'e', (uint8_t)'s', (uint8_t)'s', (uint8_t)'_', (uint8_t)'d', (uint8_t)'e', (uint8_t)'n', (uint8_t)'i', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 50: desc_str = (const uint8_t[]){ (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'d', (uint8_t)'e', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; break;
-                case 51: desc_str = (const uint8_t[]){ (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'r', (uint8_t)'y', (uint8_t)'p', (uint8_t)'t', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; break;
-                case 52: desc_str = (const uint8_t[]){ (uint8_t)'t', (uint8_t)'o', (uint8_t)'o', (uint8_t)'_', (uint8_t)'m', (uint8_t)'a', (uint8_t)'n', (uint8_t)'y', (uint8_t)'_', (uint8_t)'c', (uint8_t)'i', (uint8_t)'d', (uint8_t)'s', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'q', (uint8_t)'u', (uint8_t)'e', (uint8_t)'s', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 70: desc_str = (const uint8_t[]){ (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'t', (uint8_t)'o', (uint8_t)'c', (uint8_t)'o', (uint8_t)'l', (uint8_t)'_', (uint8_t)'v', (uint8_t)'e', (uint8_t)'r', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; break;
-                case 71: desc_str = (const uint8_t[]){ (uint8_t)'i', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'f', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'s', (uint8_t)'e', (uint8_t)'c', (uint8_t)'u', (uint8_t)'r', (uint8_t)'i', (uint8_t)'t', (uint8_t)'y', 0 }; break;
-                case 80: desc_str = (const uint8_t[]){ (uint8_t)'i', (uint8_t)'n', (uint8_t)'t', (uint8_t)'e', (uint8_t)'r', (uint8_t)'n', (uint8_t)'a', (uint8_t)'l', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; break;
-                case 86: desc_str = (const uint8_t[]){ (uint8_t)'i', (uint8_t)'n', (uint8_t)'a', (uint8_t)'p', (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'p', (uint8_t)'r', (uint8_t)'i', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'l', (uint8_t)'l', (uint8_t)'b', (uint8_t)'a', (uint8_t)'c', (uint8_t)'k', 0 }; break;
-                case 90: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'s', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'c', (uint8_t)'a', (uint8_t)'n', (uint8_t)'c', (uint8_t)'e', (uint8_t)'l', (uint8_t)'e', (uint8_t)'d', 0 }; break;
-                case 109: desc_str = (const uint8_t[]){ (uint8_t)'m', (uint8_t)'i', (uint8_t)'s', (uint8_t)'s', (uint8_t)'i', (uint8_t)'n', (uint8_t)'g', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'t', (uint8_t)'e', (uint8_t)'n', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; break;
-                case 110: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'p', (uint8_t)'p', (uint8_t)'o', (uint8_t)'r', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'t', (uint8_t)'e', (uint8_t)'n', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; break;
-                case 112: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'g', (uint8_t)'n', (uint8_t)'i', (uint8_t)'z', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'n', (uint8_t)'a', (uint8_t)'m', (uint8_t)'e', 0 }; break;
-                case 120: desc_str = (const uint8_t[]){ (uint8_t)'n', (uint8_t)'o', (uint8_t)'_', (uint8_t)'a', (uint8_t)'p', (uint8_t)'p', (uint8_t)'l', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'t', (uint8_t)'o', (uint8_t)'c', (uint8_t)'o', (uint8_t)'l', 0 }; break;
-                default: desc_str = (const uint8_t[]){ (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', 0 }; break;
+                case 0: { static const uint8_t s_desc[] = { (uint8_t)'c', (uint8_t)'l', (uint8_t)'o', (uint8_t)'s', (uint8_t)'e', (uint8_t)'_', (uint8_t)'n', (uint8_t)'o', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'y', 0 }; desc_str = s_desc; } break;
+                case 10: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'e', (uint8_t)'x', (uint8_t)'p', (uint8_t)'e', (uint8_t)'c', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'m', (uint8_t)'e', (uint8_t)'s', (uint8_t)'s', (uint8_t)'a', (uint8_t)'g', (uint8_t)'e', 0 }; desc_str = s_desc; } break;
+                case 20: { static const uint8_t s_desc[] = { (uint8_t)'b', (uint8_t)'a', (uint8_t)'d', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'r', (uint8_t)'d', (uint8_t)'_', (uint8_t)'m', (uint8_t)'a', (uint8_t)'c', 0 }; desc_str = s_desc; } break;
+                case 21: { static const uint8_t s_desc[] = { (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'r', (uint8_t)'y', (uint8_t)'p', (uint8_t)'t', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'i', (uint8_t)'l', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 22: { static const uint8_t s_desc[] = { (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'r', (uint8_t)'d', (uint8_t)'_', (uint8_t)'o', (uint8_t)'v', (uint8_t)'e', (uint8_t)'r', (uint8_t)'f', (uint8_t)'l', (uint8_t)'o', (uint8_t)'w', 0 }; desc_str = s_desc; } break;
+                case 40: { static const uint8_t s_desc[] = { (uint8_t)'h', (uint8_t)'a', (uint8_t)'n', (uint8_t)'d', (uint8_t)'s', (uint8_t)'h', (uint8_t)'a', (uint8_t)'k', (uint8_t)'e', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'i', (uint8_t)'l', (uint8_t)'u', (uint8_t)'r', (uint8_t)'e', 0 }; desc_str = s_desc; } break;
+                case 42: { static const uint8_t s_desc[] = { (uint8_t)'b', (uint8_t)'a', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', 0 }; desc_str = s_desc; } break;
+                case 43: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'p', (uint8_t)'p', (uint8_t)'o', (uint8_t)'r', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', 0 }; desc_str = s_desc; } break;
+                case 44: { static const uint8_t s_desc[] = { (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'v', (uint8_t)'o', (uint8_t)'k', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 45: { static const uint8_t s_desc[] = { (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'p', (uint8_t)'i', (uint8_t)'r', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 46: { static const uint8_t s_desc[] = { (uint8_t)'c', (uint8_t)'e', (uint8_t)'r', (uint8_t)'t', (uint8_t)'i', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', 0 }; desc_str = s_desc; } break;
+                case 47: { static const uint8_t s_desc[] = { (uint8_t)'i', (uint8_t)'l', (uint8_t)'l', (uint8_t)'e', (uint8_t)'g', (uint8_t)'a', (uint8_t)'l', (uint8_t)'_', (uint8_t)'p', (uint8_t)'a', (uint8_t)'r', (uint8_t)'a', (uint8_t)'m', (uint8_t)'e', (uint8_t)'t', (uint8_t)'e', (uint8_t)'r', 0 }; desc_str = s_desc; } break;
+                case 48: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'k', (uint8_t)'n', (uint8_t)'o', (uint8_t)'w', (uint8_t)'n', (uint8_t)'_', (uint8_t)'c', (uint8_t)'a', 0 }; desc_str = s_desc; } break;
+                case 49: { static const uint8_t s_desc[] = { (uint8_t)'a', (uint8_t)'c', (uint8_t)'c', (uint8_t)'e', (uint8_t)'s', (uint8_t)'s', (uint8_t)'_', (uint8_t)'d', (uint8_t)'e', (uint8_t)'n', (uint8_t)'i', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 50: { static const uint8_t s_desc[] = { (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'d', (uint8_t)'e', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; desc_str = s_desc; } break;
+                case 51: { static const uint8_t s_desc[] = { (uint8_t)'d', (uint8_t)'e', (uint8_t)'c', (uint8_t)'r', (uint8_t)'y', (uint8_t)'p', (uint8_t)'t', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; desc_str = s_desc; } break;
+                case 52: { static const uint8_t s_desc[] = { (uint8_t)'t', (uint8_t)'o', (uint8_t)'o', (uint8_t)'_', (uint8_t)'m', (uint8_t)'a', (uint8_t)'n', (uint8_t)'y', (uint8_t)'_', (uint8_t)'c', (uint8_t)'i', (uint8_t)'d', (uint8_t)'s', (uint8_t)'_', (uint8_t)'r', (uint8_t)'e', (uint8_t)'q', (uint8_t)'u', (uint8_t)'e', (uint8_t)'s', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 70: { static const uint8_t s_desc[] = { (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'t', (uint8_t)'o', (uint8_t)'c', (uint8_t)'o', (uint8_t)'l', (uint8_t)'_', (uint8_t)'v', (uint8_t)'e', (uint8_t)'r', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; desc_str = s_desc; } break;
+                case 71: { static const uint8_t s_desc[] = { (uint8_t)'i', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'f', (uint8_t)'f', (uint8_t)'i', (uint8_t)'c', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'s', (uint8_t)'e', (uint8_t)'c', (uint8_t)'u', (uint8_t)'r', (uint8_t)'i', (uint8_t)'t', (uint8_t)'y', 0 }; desc_str = s_desc; } break;
+                case 80: { static const uint8_t s_desc[] = { (uint8_t)'i', (uint8_t)'n', (uint8_t)'t', (uint8_t)'e', (uint8_t)'r', (uint8_t)'n', (uint8_t)'a', (uint8_t)'l', (uint8_t)'_', (uint8_t)'e', (uint8_t)'r', (uint8_t)'r', (uint8_t)'o', (uint8_t)'r', 0 }; desc_str = s_desc; } break;
+                case 86: { static const uint8_t s_desc[] = { (uint8_t)'i', (uint8_t)'n', (uint8_t)'a', (uint8_t)'p', (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'p', (uint8_t)'r', (uint8_t)'i', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'f', (uint8_t)'a', (uint8_t)'l', (uint8_t)'l', (uint8_t)'b', (uint8_t)'a', (uint8_t)'c', (uint8_t)'k', 0 }; desc_str = s_desc; } break;
+                case 90: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'s', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'c', (uint8_t)'a', (uint8_t)'n', (uint8_t)'c', (uint8_t)'e', (uint8_t)'l', (uint8_t)'e', (uint8_t)'d', 0 }; desc_str = s_desc; } break;
+                case 109: { static const uint8_t s_desc[] = { (uint8_t)'m', (uint8_t)'i', (uint8_t)'s', (uint8_t)'s', (uint8_t)'i', (uint8_t)'n', (uint8_t)'g', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'t', (uint8_t)'e', (uint8_t)'n', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; desc_str = s_desc; } break;
+                case 110: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'s', (uint8_t)'u', (uint8_t)'p', (uint8_t)'p', (uint8_t)'o', (uint8_t)'r', (uint8_t)'t', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'e', (uint8_t)'x', (uint8_t)'t', (uint8_t)'e', (uint8_t)'n', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', 0 }; desc_str = s_desc; } break;
+                case 112: { static const uint8_t s_desc[] = { (uint8_t)'u', (uint8_t)'n', (uint8_t)'r', (uint8_t)'e', (uint8_t)'c', (uint8_t)'o', (uint8_t)'g', (uint8_t)'n', (uint8_t)'i', (uint8_t)'z', (uint8_t)'e', (uint8_t)'d', (uint8_t)'_', (uint8_t)'n', (uint8_t)'a', (uint8_t)'m', (uint8_t)'e', 0 }; desc_str = s_desc; } break;
+                case 120: { static const uint8_t s_desc[] = { (uint8_t)'n', (uint8_t)'o', (uint8_t)'_', (uint8_t)'a', (uint8_t)'p', (uint8_t)'p', (uint8_t)'l', (uint8_t)'i', (uint8_t)'c', (uint8_t)'a', (uint8_t)'t', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'p', (uint8_t)'r', (uint8_t)'o', (uint8_t)'t', (uint8_t)'o', (uint8_t)'c', (uint8_t)'o', (uint8_t)'l', 0 }; desc_str = s_desc; } break;
+                default: desc_str = s_desc_unknown; break;
             }
             (void)noxtls_debug_printf((const uint8_t *)"[TLS_DEBUG] tls_recv_record: Alert level=%u (%s) desc=%u (%s)\n",
                                   alert_level, level_str, alert_desc, desc_str);
@@ -1111,10 +1341,97 @@ noxtls_return_t noxtls_tls_send_alert(tls_context_t *ctx, uint8_t level, uint8_t
     
     alert[0] = level;
     alert[1] = description;
+    noxtls_tls_note_alert_sent(ctx, level, description);
     NOXTLS_NS_EVENT(ctx, NOXTLS_NS_MOD_ALERT, NOXSIGHT_SEVERITY_WARN,
                     NOXTLS_EVT_ALERT_SENT, level, description);
     
     return noxtls_tls_send_record(ctx, TLS_RECORD_ALERT, alert, 2);
+}
+
+/**
+ * @brief Record an alert received from the peer.
+ *
+ * RFC 8446 Section 6: an Alert carries an AlertLevel and an AlertDescription. The most
+ * recent one is kept so the application can report why the peer ended the connection.
+ *
+ * @param[in,out] ctx          TLS context; ignored when NULL.
+ * @param[in] level            AlertLevel as received.
+ * @param[in] description      AlertDescription as received.
+ */
+void noxtls_tls_note_alert_received(tls_context_t *ctx, uint8_t level, uint8_t description) /* NOLINT(bugprone-easily-swappable-parameters) */
+{
+    if (ctx == NULL) {
+        return;
+    }
+
+    ctx->last_alert_received.valid = 1U;
+    ctx->last_alert_received.level = level;
+    ctx->last_alert_received.description = description;
+}
+
+/**
+ * @brief Record an alert generated by this endpoint.
+ *
+ * The alert is recorded when it is generated, before the transport is asked to carry it,
+ * so a local failure is reported even if the alert itself could not be delivered.
+ *
+ * @param[in,out] ctx          TLS context; ignored when NULL.
+ * @param[in] level            AlertLevel sent.
+ * @param[in] description      AlertDescription sent.
+ */
+void noxtls_tls_note_alert_sent(tls_context_t *ctx, uint8_t level, uint8_t description) /* NOLINT(bugprone-easily-swappable-parameters) */
+{
+    if (ctx == NULL) {
+        return;
+    }
+
+    ctx->last_alert_sent.valid = 1U;
+    ctx->last_alert_sent.level = level;
+    ctx->last_alert_sent.description = description;
+}
+
+/**
+ * @brief Read the last alert received from the peer (RFC 8446 Section 6).
+ *
+ * A peer's close_notify reads back as level TLS_ALERT_LEVEL_WARNING, description
+ * TLS_ALERT_CLOSE_NOTIFY; a fatal alert as TLS_ALERT_LEVEL_FATAL with its description,
+ * for example TLS_ALERT_BAD_RECORD_MAC (20). For TLS 1.3 / DTLS 1.3 pass
+ * &ctx->base.base, for TLS 1.2 / DTLS 1.2 pass &ctx->base.base of the tls12 context.
+ *
+ * @param[in] ctx              TLS context.
+ * @param[out] alert           Receives the alert; alert->valid is 0 when none was received.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL if @p ctx or @p alert is NULL.
+ */
+noxtls_return_t noxtls_tls_get_last_alert_received(const tls_context_t *ctx, noxtls_tls_alert_info_t *alert)
+{
+    if ((ctx == NULL) || (alert == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    *alert = ctx->last_alert_received;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Read the last alert this endpoint generated (RFC 8446 Section 6).
+ *
+ * Covers fatal alerts raised by the library (for example unexpected_message (10) or
+ * bad_record_mac (20)) and the close_notify sent by the close functions.
+ *
+ * @param[in] ctx              TLS context.
+ * @param[out] alert           Receives the alert; alert->valid is 0 when none was generated.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL if @p ctx or @p alert is NULL.
+ */
+noxtls_return_t noxtls_tls_get_last_alert_sent(const tls_context_t *ctx, noxtls_tls_alert_info_t *alert)
+{
+    if ((ctx == NULL) || (alert == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    *alert = ctx->last_alert_sent;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**

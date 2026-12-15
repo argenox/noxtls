@@ -105,6 +105,7 @@ noxtls_set_default(NOXTLS_CFG_FEATURE_CC13XX_AES_ACCEL OFF)
 noxtls_set_default(NOXTLS_CFG_FEATURE_CC13XX_P256_ACCEL OFF)
 noxtls_set_default(NOXTLS_CFG_FEATURE_CC13XX_X25519_ACCEL OFF)
 noxtls_set_default(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL OFF)
+noxtls_set_default(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL OFF)
 noxtls_set_default(NOXTLS_CFG_FEATURE_ARIA ON)
 noxtls_set_default(NOXTLS_CFG_FEATURE_CAMELLIA ON)
 noxtls_set_default(NOXTLS_CFG_FEATURE_CHACHA20_POLY1305 ON)
@@ -253,6 +254,14 @@ if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL AND
     NOXTLS_NRF52840_CC310_ECC OR NOXTLS_NRF53_CC312_P256_ACCEL))
   message(FATAL_ERROR "NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL cannot be combined with another hardware backend.")
 endif()
+# EFR32xG2x (RADIOAES + Secure Engine) is a complete backend of its own.
+if(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL AND
+   (NOXTLS_CFG_FEATURE_STM32_HW_ACCEL OR NOXTLS_CFG_FEATURE_NRF52_HW_ACCEL OR NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL OR
+    NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL OR NOXTLS_CFG_FEATURE_CC13XX_AES_ACCEL OR NOXTLS_CFG_FEATURE_CC13XX_P256_ACCEL OR
+    NOXTLS_CFG_FEATURE_CC13XX_X25519_ACCEL OR
+    NOXTLS_NRF52840_CC310_ECC OR NOXTLS_NRF53_CC312_P256_ACCEL OR NOXTLS_NRF54_CRACEN_P256_ACCEL))
+  message(FATAL_ERROR "NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL cannot be combined with another hardware backend.")
+endif()
 if(NOXTLS_CFG_FEATURE_NOXV_CCM_ACCEL AND
    (NOT NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL OR NOT NOXTLS_CFG_FEATURE_AES_128 OR NOT NOXTLS_CFG_FEATURE_AES_CCM))
   message(FATAL_ERROR "NoxV bounded CCM requires NoxV hardware AES-128 and CCM")
@@ -382,6 +391,7 @@ noxtls_define_bool(NOXTLS_FEATURE_CC13XX_AES_ACCEL NOXTLS_CFG_FEATURE_CC13XX_AES
 noxtls_define_bool(NOXTLS_FEATURE_CC13XX_P256_ACCEL NOXTLS_CFG_FEATURE_CC13XX_P256_ACCEL)
 noxtls_define_bool(NOXTLS_FEATURE_CC13XX_X25519_ACCEL NOXTLS_CFG_FEATURE_CC13XX_X25519_ACCEL)
 noxtls_define_bool(NOXTLS_FEATURE_NRF54_HW_ACCEL NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL)
+noxtls_define_bool(NOXTLS_FEATURE_EFR32XG2X_HW_ACCEL NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL)
 noxtls_define_bool(NOXTLS_FEATURE_ARIA NOXTLS_CFG_FEATURE_ARIA)
 noxtls_define_bool(NOXTLS_FEATURE_CAMELLIA NOXTLS_CFG_FEATURE_CAMELLIA)
 noxtls_define_bool(NOXTLS_FEATURE_CHACHA20_POLY1305 NOXTLS_CFG_FEATURE_CHACHA20_POLY1305)
@@ -414,6 +424,20 @@ noxtls_define_bool(NOXTLS_FEATURE_DTLS_ECJPAKE NOXTLS_CFG_FEATURE_DTLS_ECJPAKE)
 noxtls_define_bool(NOXTLS_CT_COMPARE NOXTLS_CFG_CT_COMPARE)
 noxtls_define_bool(NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES NOXTLS_CFG_TLS12_ENABLE_LEGACY_CIPHER_SUITES)
 noxtls_define_bool(NOXTLS_TLS12_ENABLE_SHA1_SIGNATURES NOXTLS_CFG_TLS12_ENABLE_SHA1_SIGNATURES)
+
+# Static memory (docs/static-memory.md): every byte sized at build time, no heap.
+option(NOXTLS_CONFIG_STATIC_MEMORY "Build-time sized memory: no malloc, caller-provided connection memory" OFF)
+set(NOXTLS_STATIC_MEMORY_PROFILE "" CACHE STRING
+    "Optional static-memory profile header (path relative to the include paths, e.g. profiles/static_memory/noxtls_static_profile_node.h)")
+set(NOXTLS_STATIC_CONNECTION_POOL_COUNT "0" CACHE STRING
+    "Static memory: library-owned connection blocks for the plain context init functions")
+if(NOXTLS_CONFIG_STATIC_MEMORY)
+  add_compile_definitions(NOXTLS_CONFIG_STATIC_MEMORY=1
+                          NOXTLS_STATIC_CONNECTION_POOL_COUNT=${NOXTLS_STATIC_CONNECTION_POOL_COUNT}U)
+endif()
+if(NOXTLS_STATIC_MEMORY_PROFILE)
+  add_compile_definitions(NOXTLS_STATIC_MEMORY_PROFILE="${NOXTLS_STATIC_MEMORY_PROFILE}")
+endif()
 
 # Compiler flags
 if(MSVC)
@@ -474,12 +498,28 @@ include_directories(
     ${NOXTLS_LIB_ROOT}/tls
 )
 
+# Link-time ABI fingerprint (noxtls-lib/tls/noxtls_abi.h): every NoxTLS target and
+# every consumer of noxtls_tls compiles with the same layout hash, so an object
+# built against other headers or another layout fails to link.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/noxtls_abi.cmake")
+noxtls_abi_layout_hash(NOXTLS_ABI_LAYOUT_HASH_VALUE)
+add_compile_definitions(NOXTLS_ABI_LAYOUT_ID=${NOXTLS_ABI_LAYOUT_HASH_VALUE})
+
+# The definitions above for consumers outside this tree (cmake/noxtls_build_config.cmake).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/noxtls_build_config.cmake")
+noxtls_build_config_generate()
+
 # Library components
 add_subdirectory(noxtls-lib/common)
 # nRF54L CRACEN drivers: the full backend (NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL) or
 # the P-256 point-multiply port only (NOXTLS_NRF54_CRACEN_P256_ACCEL, legacy).
 if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL OR NOXTLS_NRF54_CRACEN_P256_ACCEL)
   add_subdirectory(noxtls-lib/vendor/nordic/nrf54x)
+endif()
+# EFR32xG2x (Silicon Labs Series 2) RADIOAES / Secure Engine drivers
+# (NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL).
+if(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL)
+  add_subdirectory(noxtls-lib/vendor/silabs/efr32xg2x)
 endif()
 add_subdirectory(utility)
 add_subdirectory(noxtls-lib/mdigest)
@@ -608,6 +648,10 @@ if(_noxtls_build_applications_in_tree)
   add_subdirectory(applications/prime)
   add_subdirectory(applications/sha)
 endif()
+
+# Consumers outside this tree compile with the library's configuration.
+noxtls_build_config_export(noxtls_common noxtls_utility noxtls_hash noxtls_sha3 noxtls_mac noxtls_kdf
+  noxtls_encryption noxtls_drbg noxtls_pkc noxtls_pake noxtls_certificates noxtls_cert noxtls_tls)
 
 # Install SDK (libraries, headers, CLIs, CMake package, pkg-config)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/NoxTLSInstall.cmake")

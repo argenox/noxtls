@@ -21,6 +21,7 @@ set(TLS_SOURCES
     noxtls_tls_record.c
     noxtls_tls_api_refs.c
     noxtls_tls_macro_refs.c
+    noxtls_connection_memory.c
 )
 if(NOXTLS_CFG_FEATURE_TLS12)
   list(APPEND TLS_SOURCES noxtls_tls12.c)
@@ -51,11 +52,16 @@ if(NOT NOXTLS_CFG_FEATURE_HKDF)
 endif()
 if(BUILD_DTLS)
     list(APPEND TLS_SOURCES noxtls_dtls_common.c)
+    if(NOXTLS_CFG_FEATURE_TLS13)
+        list(APPEND TLS_SOURCES noxtls_dtls13_stateless.c)
+    endif()
 else()
     list(APPEND TLS_SOURCES noxtls_dtls_stub.c)
 endif()
 
 add_library(noxtls_tls STATIC ${TLS_SOURCES})
+# Consumers reference the fingerprint of this layout (noxtls_abi.h).
+target_compile_definitions(noxtls_tls INTERFACE NOXTLS_ABI_LAYOUT_ID=${NOXTLS_ABI_LAYOUT_HASH_VALUE})
 nox_noxtls_enable_sections("noxtls_tls")
 
 if(MSVC)
