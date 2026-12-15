@@ -100,6 +100,11 @@ static int32_t send_packet(void *context, const uint8_t *data, uint32_t length)
     } else if(length != 0U && data[0] == TLS_RECORD_ACK &&
               source == &s_server && s_client.finished_forwarded) {
         drop = RECOVERY_DROP_ACK;
+    } else if(encrypted && source == &s_server && s_client.finished_forwarded &&
+              source->tls.base.epoch >= DTLS13_EPOCH_APPLICATION) {
+        /* RFC 9147 7: the server's final ACK is protected under the application epoch; the
+         * first such record after the client Finished is that ACK (the loss is applied once). */
+        drop = RECOVERY_DROP_ACK;
     }
 
     if(source == &s_client && length <= RECOVERY_PACKET_BYTES &&

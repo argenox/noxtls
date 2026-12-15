@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<noxtls-config-catalog version="0.3.50">
+<noxtls-config-catalog version="0.3.51">
   <metadata>
-    <noxtls-version>0.3.50</noxtls-version>
+    <noxtls-version>0.3.51</noxtls-version>
     <source-header>noxtls/noxtls_config.h</source-header>
     <version-header>noxtls/noxtls_version.h</version-header>
     <generated-at>2026-11-05T23:10:10Z</generated-at>

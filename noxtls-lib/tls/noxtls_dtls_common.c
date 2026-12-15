@@ -2309,6 +2309,13 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
          * stream. (While handshaking, a plaintext alert or CCS from a peer that has no keys
          * yet is still processed.)
          */
+        if((record->type == TLS_RECORD_HANDSHAKE) && ((uint64_t)record->epoch < ctx->read_connection_epoch)) {
+            /* RFC 9147 sections 4.5.1/5.8.1: an old plaintext flight retransmitted after
+             * the receiver installed encrypted keys is discarded, and answered with our
+             * pending flight (WAITING exit 3), rate limited. A failed send is a lost
+             * retransmission, as for the timer. */
+            (void)noxtls_dtls_answer_repeated_flight(ctx);
+        }
         (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: discard plaintext type=0x%02X after read keys\n",
                             record->type);
         if((uint32_t)received > need) {
