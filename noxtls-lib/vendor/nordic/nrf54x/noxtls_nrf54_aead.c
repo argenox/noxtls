@@ -333,7 +333,7 @@ static void noxtls_nrf54_aead_cleanup(void)
     noxtls_nrf54_wipe(st->bin, (uint32_t)sizeof(st->bin));
     noxtls_nrf54_wipe(st->bout, (uint32_t)sizeof(st->bout));
     noxtls_nrf54_wipe(st->baad, (uint32_t)sizeof(st->baad));
-    noxtls_nrf54_cracen_release();
+    noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
 }
 
 /**

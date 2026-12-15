@@ -82,7 +82,7 @@ noxtls_return_t noxtls_nrf54_hash_blocks(noxtls_nrf54_sha_t alg, uint8_t *state,
     } else {
         rc = noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM);
         if ((rc == NOXTLS_RETURN_SUCCESS) && ((noxtls_nrf54_cracen_caps()->hash_algos & algo) == 0U)) {
-            noxtls_nrf54_cracen_release();
+            noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
             rc = NOXTLS_RETURN_NOT_SUPPORTED;
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
@@ -112,7 +112,7 @@ noxtls_return_t noxtls_nrf54_hash_blocks(noxtls_nrf54_sha_t alg, uint8_t *state,
             }
             noxtls_nrf54_wipe(st->state, (uint32_t)sizeof(st->state));
             noxtls_nrf54_wipe(st->bounce, (uint32_t)sizeof(st->bounce));
-            noxtls_nrf54_cracen_release();
+            noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
         }
     }
     return rc;

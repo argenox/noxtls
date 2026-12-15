@@ -32,11 +32,13 @@
  * @ingroup noxtls_nrf54
  *
  * Ownership: every operation runs between noxtls_nrf54_cracen_acquire() and
- * noxtls_nrf54_cracen_release(). Acquire takes the optional OS lock of the
- * port, then the NoxTLS try-acquire flag noxtls_nordic_crypto_try_acquire()
- * (shared with any other user of the CRACEN wrapper). When the flag is held
- * elsewhere (for example by an interrupt-context user) acquire fails with
- * NOXTLS_RETURN_NOT_SUPPORTED and the caller falls back to software.
+ * noxtls_nrf54_cracen_release_modules(). Each engine has its own flag: the CryptoMaster (AES and
+ * hash), the TRNG and the PKE are separate hardware blocks and can be used at the same time, for
+ * example an AES-CCM payload in an interrupt while a task runs a P-256 operation. Acquire takes
+ * the optional OS lock of the port, then the flags of the requested engines. When one of them is
+ * held elsewhere acquire fails with NOXTLS_RETURN_NOT_SUPPORTED and the caller falls back to
+ * software. noxtls_nordic_crypto_try_acquire() takes every engine (shared with any other user of
+ * the CRACEN wrapper). The power switch and the interrupt line are shared, and are counted.
  *
  * Waiting: NoxTLS is OS agnostic. An OS installs a noxtls_nrf54_port_t whose
  * wait hook blocks the calling task (for example on a semaphore) and whose
@@ -223,9 +225,23 @@ uint8_t noxtls_nrf54_cracen_is_enabled(void);
 noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules);
 
 /**
- * @brief Power CRACEN down, mask its interrupts and give ownership back.
+ * @brief Give back every engine that is owned, power CRACEN down and mask its interrupts.
+ *
+ * Only for a single owner (tests, shutdown). Code that can run alongside another user releases
+ * its own engines with noxtls_nrf54_cracen_release_modules().
  */
 void noxtls_nrf54_cracen_release(void);
+
+/**
+ * @brief Give back the engines taken by one noxtls_nrf54_cracen_acquire() call.
+ *
+ * Several engines can be owned at once (an AES job in an interrupt while a task runs a P-256
+ * operation); each owner releases its own modules. CRACEN is powered down when the last owner
+ * releases.
+ *
+ * @param[in] modules The NOXTLS_NRF54_MOD_* bits passed to acquire.
+ */
+void noxtls_nrf54_cracen_release_modules(uint32_t modules);
 
 /**
  * @brief Engine capabilities (valid after the first successful acquire).

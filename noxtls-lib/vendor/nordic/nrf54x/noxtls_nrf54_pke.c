@@ -238,7 +238,7 @@ static noxtls_return_t noxtls_nrf54_pke_begin(uint8_t need_p256)
             noxtls_nrf54_core_wr(NOXTLS_NRF54_PK_CONTROL, NOXTLS_NRF54_PK_CTRL_CLEARIRQ);
             noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_PKEIKG);
         } else {
-            noxtls_nrf54_cracen_release();
+            noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_PKE);
         }
     }
     return rc;
@@ -325,7 +325,7 @@ static void noxtls_nrf54_pke_end(uint32_t slots)
         }
     }
     noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_PKEIKG);
-    noxtls_nrf54_cracen_release();
+    noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_PKE);
 }
 
 /**

@@ -43,8 +43,8 @@
 #define NOXTLS_NRF54_BYTES_PER_KIB      1024U
 /** @brief Value of the ownership flag when free. */
 #define NOXTLS_NRF54_LOCK_FREE          0U
-/** @brief Value of the ownership flag when taken. */
-#define NOXTLS_NRF54_LOCK_TAKEN         1U
+/** @brief Ownership flag value that holds every engine (noxtls_nordic_crypto_try_acquire()). */
+#define NOXTLS_NRF54_LOCK_TAKEN         NOXTLS_NRF54_MOD_ALL
 
 /**
  * @brief Default 32-bit volatile register read.
@@ -140,11 +140,19 @@ static noxtls_nrf54_caps_t s_noxtls_nrf54_caps;
 /** Counters. */
 static noxtls_nrf54_stats_t s_noxtls_nrf54_stats;
 
-/** Ownership flag (noxtls_nordic_crypto_try_acquire()). */
+/**
+ * Engine ownership flags, one NOXTLS_NRF54_MOD_* bit per engine. The CryptoMaster (AES, hash), the
+ * TRNG and the PKE are separate blocks that run at the same time, so each has its own flag: a
+ * P-256 job does not make an AES call fall back to software. noxtls_nordic_crypto_try_acquire()
+ * takes all of them.
+ */
 static volatile uint32_t s_noxtls_nrf54_lock;
 
-/** Non-zero while the port OS lock is held by the current owner. */
-static uint8_t s_noxtls_nrf54_os_locked;
+/** Engines whose owner holds the port OS lock. */
+static volatile uint32_t s_noxtls_nrf54_os_locked;
+
+/** Engines in use; CRACEN is powered while this is not zero (NCS keeps the same count). */
+static volatile uint32_t s_noxtls_nrf54_users;
 
 /** Run-time enable of the hardware paths. */
 static uint8_t s_noxtls_nrf54_enabled = 1U;
@@ -159,29 +167,97 @@ typedef struct {
     uint8_t error; /**< Non-zero: bus error or engine stuck. */
 } noxtls_nrf54_cm_state_t;
 
-int noxtls_nordic_crypto_try_acquire(void)
+/**
+ * @brief Take the engine flags of @p modules, all or none.
+ * @internal
+ *
+ * @param[in] modules NOXTLS_NRF54_MOD_* bits.
+ *
+ * @return 1 when taken, 0 when one of them is in use.
+ */
+static int noxtls_nrf54_engine_take(uint32_t modules)
 {
 #if defined(__GNUC__) || defined(__clang__)
-    return (__atomic_exchange_n(&s_noxtls_nrf54_lock, NOXTLS_NRF54_LOCK_TAKEN, __ATOMIC_ACQUIRE) ==
-            NOXTLS_NRF54_LOCK_FREE) ? 1 : 0;
+    uint32_t cur = __atomic_load_n(&s_noxtls_nrf54_lock, __ATOMIC_RELAXED);
+    int taken = 0;
+    int busy = 0;
+
+    while ((taken == 0) && (busy == 0)) {
+        if ((cur & modules) != 0U) {
+            busy = 1;
+        } else if (__atomic_compare_exchange_n(&s_noxtls_nrf54_lock, &cur, cur | modules, 0,
+                                               __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) != 0) {
+            taken = 1;
+        } else {
+            /* cur was reloaded by the failed exchange: test it again. */
+        }
+    }
+    return taken;
 #else
     int taken = 0;
 
-    if (s_noxtls_nrf54_lock == NOXTLS_NRF54_LOCK_FREE) {
-        s_noxtls_nrf54_lock = NOXTLS_NRF54_LOCK_TAKEN;
+    if ((s_noxtls_nrf54_lock & modules) == 0U) {
+        s_noxtls_nrf54_lock |= modules;
         taken = 1;
     }
     return taken;
 #endif
 }
 
-void noxtls_nordic_crypto_release(void)
+/**
+ * @brief Give the engine flags of @p modules back.
+ * @internal
+ *
+ * @param[in] modules NOXTLS_NRF54_MOD_* bits.
+ */
+static void noxtls_nrf54_engine_give(uint32_t modules)
 {
 #if defined(__GNUC__) || defined(__clang__)
-    __atomic_store_n(&s_noxtls_nrf54_lock, NOXTLS_NRF54_LOCK_FREE, __ATOMIC_RELEASE);
+    (void)__atomic_fetch_and(&s_noxtls_nrf54_lock, ~modules, __ATOMIC_RELEASE);
 #else
-    s_noxtls_nrf54_lock = NOXTLS_NRF54_LOCK_FREE;
+    s_noxtls_nrf54_lock &= ~modules;
 #endif
+}
+
+/**
+ * @brief Mask interrupts for a short register sequence.
+ * @internal
+ *
+ * @return The previous mask, for noxtls_nrf54_irq_restore().
+ */
+static uint32_t noxtls_nrf54_irq_save(void)
+{
+    uint32_t primask = 0U;
+
+#if defined(__arm__) && (defined(__GNUC__) || defined(__clang__))
+    __asm volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask) : : "memory");
+#endif
+    return primask;
+}
+
+/**
+ * @brief Restore the interrupt mask.
+ * @internal
+ *
+ * @param[in] primask Value from noxtls_nrf54_irq_save().
+ */
+static void noxtls_nrf54_irq_restore(uint32_t primask)
+{
+#if defined(__arm__) && (defined(__GNUC__) || defined(__clang__))
+    __asm volatile("msr primask, %0" : : "r"(primask) : "memory");
+#else
+    (void)primask;
+#endif
+}
+
+int noxtls_nordic_crypto_try_acquire(void)
+{
+    return noxtls_nrf54_engine_take(NOXTLS_NRF54_LOCK_TAKEN);
+}
+
+void noxtls_nordic_crypto_release(void)
+{
+    noxtls_nrf54_engine_give(NOXTLS_NRF54_LOCK_TAKEN);
 }
 
 void noxtls_nrf54_wipe(void *buf, uint32_t len)
@@ -350,17 +426,31 @@ noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
         if (os_lock != 0U) {
             s_noxtls_nrf54_port.lock(s_noxtls_nrf54_port.ctx);
         }
-        if (noxtls_nordic_crypto_try_acquire() == 0) {
+        if (noxtls_nrf54_engine_take(modules) == 0) {
             if (os_lock != 0U) {
                 s_noxtls_nrf54_port.unlock(s_noxtls_nrf54_port.ctx);
             }
             s_noxtls_nrf54_stats.busy++;
             rc = NOXTLS_RETURN_NOT_SUPPORTED;
         } else {
-            s_noxtls_nrf54_os_locked = os_lock;
+            uint32_t primask;
+
+            if (os_lock != 0U) {
+                s_noxtls_nrf54_os_locked |= modules;
+            }
             s_noxtls_nrf54_stats.acquires++;
-            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, NOXTLS_NRF54_MOD_ALL);
-            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, modules | NOXTLS_NRF54_MOD_CM);
+            /*
+             * One power switch for all engines, as in the Nordic drivers: the first user powers every
+             * module, the last one powers them down. The count and the switch change together, so an
+             * interrupt that takes another engine in between sees a powered block.
+             */
+            primask = noxtls_nrf54_irq_save();
+            if (s_noxtls_nrf54_users == 0U) {
+                noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, NOXTLS_NRF54_MOD_ALL);
+            }
+            s_noxtls_nrf54_users++;
+            noxtls_nrf54_irq_restore(primask);
+            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, modules);
             if (s_noxtls_nrf54_caps.valid == 0U) {
                 noxtls_nrf54_read_caps();
             }
@@ -369,20 +459,39 @@ noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
     return rc;
 }
 
-void noxtls_nrf54_cracen_release(void)
+void noxtls_nrf54_cracen_release_modules(uint32_t modules)
 {
-    uint8_t os_lock = s_noxtls_nrf54_os_locked;
+    uint32_t primask;
+    uint8_t os_lock = ((s_noxtls_nrf54_os_locked & modules) != 0U) ? 1U : 0U;
 
-    noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, NOXTLS_NRF54_MOD_ALL);
-    noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, 0U);
-    noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
-    noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_RNG);
-    noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_PKEIKG);
-    s_noxtls_nrf54_os_locked = 0U;
-    noxtls_nordic_crypto_release();
+    noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, modules);
+    primask = noxtls_nrf54_irq_save();
+    if (s_noxtls_nrf54_users != 0U) {
+        s_noxtls_nrf54_users--;
+        if (s_noxtls_nrf54_users == 0U) {
+            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, 0U);
+        }
+    }
+    noxtls_nrf54_irq_restore(primask);
+    if ((modules & NOXTLS_NRF54_MOD_CM) != 0U) {
+        noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
+    }
+    if ((modules & NOXTLS_NRF54_MOD_RNG) != 0U) {
+        noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_RNG);
+    }
+    if ((modules & NOXTLS_NRF54_MOD_PKE) != 0U) {
+        noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_PKEIKG);
+    }
+    s_noxtls_nrf54_os_locked &= ~modules;
+    noxtls_nrf54_engine_give(modules);
     if (os_lock != 0U) {
         s_noxtls_nrf54_port.unlock(s_noxtls_nrf54_port.ctx);
     }
+}
+
+void noxtls_nrf54_cracen_release(void)
+{
+    noxtls_nrf54_cracen_release_modules(s_noxtls_nrf54_lock);
 }
 
 const noxtls_nrf54_caps_t *noxtls_nrf54_cracen_caps(void)

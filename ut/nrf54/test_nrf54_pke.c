@@ -128,9 +128,16 @@ REGISTER_TEST(test_pke_ecdsa_layout_and_results)
     UTNOX_EQUALS(noxtls_ecdsa_verify_accel_port(&s_key, h, 32U, NULL), NOXTLS_RETURN_NOT_SUPPORTED);
     UTNOX_EQUALS(noxtls_ecdsa_verify_accel_port(&s_key, h, 48U, &s_sig), NOXTLS_RETURN_NOT_SUPPORTED);
     UTNOX_EQUALS(noxtls_ecdsa_sign_accel_port(&s_key, h, 32U, &s_sig), NOXTLS_RETURN_NOT_SUPPORTED);
-    s_key.curve->size = 48U;
-    UTNOX_EQUALS(noxtls_ecdsa_verify_accel_port(&s_key, h, 32U, &s_sig), NOXTLS_RETURN_NOT_SUPPORTED);
-    s_key.curve->size = 32U;
+    {
+        /* The curve table is read-only: test a key that names a wider curve through a copy. */
+        const ecc_curve_params_t *saved = s_key.curve;
+        ecc_curve_params_t wide = *saved;
+
+        wide.size = 48U;
+        s_key.curve = &wide;
+        UTNOX_EQUALS(noxtls_ecdsa_verify_accel_port(&s_key, h, 32U, &s_sig), NOXTLS_RETURN_NOT_SUPPORTED);
+        s_key.curve = saved;
+    }
     UTNOX_EQUALS(noxtls_nrf54_pke_ecdsa_p256_verify(NULL, h, h, h, h), NOXTLS_RETURN_NULL);
     UTNOX_EQUALS(noxtls_nrf54_pke_ecdsa_p256_verify(h, NULL, h, h, h), NOXTLS_RETURN_NULL);
     UTNOX_EQUALS(noxtls_nrf54_pke_ecdsa_p256_verify(h, h, NULL, h, h), NOXTLS_RETURN_NULL);
