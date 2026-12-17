@@ -7,6 +7,9 @@
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *,
     const uint8_t *, const ecc_point_t *, const ecc_curve_params_t *);
 
+static int block_available = 1;
+int noxtls_noxv_ecc_p256_available(void) { return block_available; }
+
 static uint32_t regs[0x130 / 4];
 static uint32_t status_value;
 static uint32_t status_reads;
@@ -121,6 +124,25 @@ int main(void)
                 "actual wrapper does not count a fallback after hardware failure");
     ok &= check(noxtls_ecc_accel_operation_count() == 1u,
                 "failed hardware never increments successful operations");
+    /* Platform hook: a block that was never proven is not used, and NoxTLS computes the point in software (the only answer that permits it is NOT_SUPPORTED). */
+    block_available = 0;
+    before = writes;
+    status_reads = 0u;
+    memset(&result, 0, sizeof(result));
+    rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
+    ok &= check(rc == NOXTLS_RETURN_NOT_SUPPORTED && writes == before && status_reads == 0u,
+                "unavailable block: not supported, no MMIO read or write");
+    {
+        uint32_t fallbacks = noxtls_ecc_accel_fallback_count();
+        uint32_t operations = noxtls_ecc_accel_operation_count();
+
+        rc = noxtls_ecc_point_multiply(&result, scalar, &curve.G, &curve);
+        ok &= check(rc == NOXTLS_RETURN_SUCCESS && memcmp(result.x, two_g_x, 32) == 0 && memcmp(result.y, two_g_y, 32) == 0,
+                    "unavailable block: the software result is 2G");
+        ok &= check(noxtls_ecc_accel_fallback_count() == fallbacks + 1u && noxtls_ecc_accel_operation_count() == operations && writes == before,
+                    "unavailable block: one fallback counted, no hardware operation, no MMIO");
+    }
+    block_available = 1;
     (void)noxtls_ecc_curve_free(&curve);
     puts(ok ? "noxv_ecc_adapter_test: PASS" : "noxv_ecc_adapter_test: FAIL");
     return ok ? 0 : 1;
