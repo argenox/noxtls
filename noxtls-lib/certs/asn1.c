@@ -446,7 +446,9 @@ static void parse_tag(uint8_t type, const uint8_t ** data, uint32_t len)
     if(tag == (uint8_t)ASN1_TAG_EOC) {
         *data = &(*data)[len];
     } else if(tag == (uint8_t)ASN1_TAG_BOOLEAN) {
-        NOXTLS_ASN1_PRINTF("Bool Val: %d", (*data)[0]);
+        if(len > 0U) {
+            NOXTLS_ASN1_PRINTF("Bool Val: %d", (*data)[0]);
+        }
         *data = &(*data)[len];
     } else if(tag == (uint8_t)ASN1_TAG_INTEGER) {
         (void)noxtls_asn1_decode_integer(data, len);

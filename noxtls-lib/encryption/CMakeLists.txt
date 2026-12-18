@@ -45,6 +45,9 @@ if(NOXTLS_CFG_FEATURE_AES)
           ${NOXTLS_LIB_ROOT}/vendor/st/stm32u3/noxtls_stm32u3_accel.c
           ${NOXTLS_LIB_ROOT}/vendor/st/stm32u5/noxtls_stm32u5_accel.c
           ${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_accel.c
+          ${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_bus.c
+          ${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_hsem.c
+          ${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_aes.c
       )
       set(NOXTLS_PORT_AES_ACCEL_ENABLED ON)
     elseif(NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL)
@@ -60,6 +63,17 @@ if(NOXTLS_CFG_FEATURE_AES)
       include(${NOXTLS_LIB_ROOT}/vendor/silabs/efr32xg2x/noxtls_efr32_sources.cmake)
       list(APPEND ENC_SOURCES ${NOXTLS_EFR32_PORT_AES_SOURCES})
       set(NOXTLS_PORT_AES_ACCEL_ENABLED ON)
+    elseif(NOXTLS_CFG_FEATURE_STM32WB_HW_ACCEL)
+      # STM32WB5x AES1: block, ECB / CBC / CTR, GCM / GMAC and CCM ports (drivers in noxtls_stm32wb).
+      include(${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_sources.cmake)
+      list(APPEND ENC_SOURCES ${NOXTLS_STM32WB_PORT_AES_SOURCES})
+      set(NOXTLS_PORT_AES_ACCEL_ENABLED ON)
+    elseif(NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL)
+      # ESP32-S31 AES engine: block, ECB / CBC / CTR ports (GCM and CCM stay in software).
+      include(${NOXTLS_LIB_ROOT}/vendor/espressif/esp32s31/noxtls_esp32s31_sources.cmake)
+      list(APPEND ENC_SOURCES ${NOXTLS_ESP32S31_PORT_AES_SOURCES})
+      set(NOXTLS_PORT_AES_ACCEL_ENABLED ON)
+      set(_noxtls_enc_esp32s31 ON)
     elseif(NOXTLS_CFG_FEATURE_NRF52_HW_ACCEL)
       list(APPEND ENC_SOURCES aes/noxtls_aes_accel_nrf52_port.c)
       set(NOXTLS_PORT_AES_ACCEL_ENABLED ON)
@@ -201,4 +215,10 @@ if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL AND NOT ESP_PLATFORM)
 endif()
 if(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL AND NOT ESP_PLATFORM)
   target_link_libraries(noxtls_encryption noxtls_efr32)
+endif()
+if(NOXTLS_CFG_FEATURE_STM32WB_HW_ACCEL AND NOT ESP_PLATFORM)
+  target_link_libraries(noxtls_encryption noxtls_stm32wb)
+endif()
+if(_noxtls_enc_esp32s31)
+  target_include_directories(noxtls_encryption PRIVATE ${NOXTLS_ESP32S31_DRIVER_INCLUDES})
 endif()

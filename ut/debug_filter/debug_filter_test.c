@@ -31,6 +31,10 @@ static void dump_like_library(void)
         (void)noxtls_debug_printf((const uint8_t *)"%02x ", secret[i]);
     }
     (void)noxtls_debug_printf((const uint8_t *)"\n");
+    for(i = 0U; i < sizeof(secret); i += 1U) {
+        (void)noxtls_debug_printf((const uint8_t *)"%X", secret[i]);
+    }
+    (void)noxtls_debug_printf((const uint8_t *)"\n");
 }
 
 static size_t read_log(char *buf, size_t cap)

@@ -1362,6 +1362,136 @@ static int t_pem_buffer_size(void)
     return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* 0.3.90 audit regressions (NX-A01..A05, NX-A17, NX-A19, NX-A20, NX-A26)    */
+/* ------------------------------------------------------------------------- */
+
+static int t_audit_0390_regressions(void)
+{
+    static const uint32_t anch[] = { 0U };
+    static const uint32_t pres[] = { 2U };
+    uint8_t nc[300];
+    uint8_t e[300];
+    uint8_t ce[300];
+    uint32_t ncl = 0U;
+    uint32_t n = 0U;
+    size_t base = lb_alloc_live_bytes();
+
+    LB_RUN(make_root());
+
+    /* NX-A01: Subject CN with leading/trailing spaces cannot bypass Name Constraints. */
+    ncl = nc_one(nc, 1, 0, 0x82U, (const uint8_t *)"corp.example", 12U);
+    LB_RUN(make_nc_sub(nc, ncl));
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, " bank.attacker.test ", NULL, 0U));
+    LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    /* Non-hostname CN must not match hostname fallback. */
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "bank.attacker.test!", NULL, 0U));
+    LB_CHECK(noxtls_x509_certificate_matches_hostname(&s_certs[1],
+             (const uint8_t *)"bank.attacker.test!", 19U) != NOXTLS_RETURN_SUCCESS);
+
+    /* NX-A02: Excluded dNSName admin.example.com must reject wildcard *.example.com. */
+    ncl = nc_one(nc, 1, 1, 0x82U, (const uint8_t *)"admin.example.com", 17U);
+    LB_RUN(make_nc_sub(nc, ncl));
+    n = san_dns(e, "*.example.com");
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    n = san_dns(e, "safe.example.com");
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_OK(verify(1U, pres, 1U, anch, 1U));
+
+    /* NX-A03: Intermediate CA EKU (codeSigning only) must block serverAuth leaf. */
+    {
+        static const uint8_t eku_code[] = { 0x30, 0x0A, 0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03 };
+        uint8_t ek[64];
+        uint32_t ekl = ext(ek, k_oid_eku, sizeof(k_oid_eku), 0, eku_code, sizeof(eku_code));
+        cspec_t c;
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "Root";
+        c.subject_cn = "SubCode";
+        c.exts = ce;
+        c.exts_len = ca_exts(ce, ek, ekl);
+        c.subj_key = 2;
+        c.signer_key = 1;
+        c.serial = 21;
+        LB_CHECK_OK(make(2U, &c));
+        n = ext(e, k_oid_eku, sizeof(k_oid_eku), 0, k_eku_server, sizeof(k_eku_server));
+        LB_CHECK_OK(make_leaf(1U, "SubCode", 2, "www.corp.example", e, n));
+        LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    }
+
+    /* NX-A17: Duplicate SAN extension must fail closed at parse. */
+    {
+        cspec_t c;
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "Root";
+        c.subject_cn = "dup-san";
+        c.subj_key = 9;
+        c.signer_key = 1;
+        c.serial = 22;
+        n = san_dns(e, "a.example.com");
+        n += san_dns(&e[n], "b.example.com");
+        c.exts = e;
+        c.exts_len = n;
+        LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+    }
+
+    /* NX-A19: Invalid calendar date (Feb 30) and non-digit '+' inside time must fail validity. */
+    {
+        static const uint8_t feb30[] = {
+            0x30, 0x20,
+            0x18, 0x0F, '2','0','2','5','0','2','3','0','0','0','0','0','0','0','Z',
+            0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z'
+        };
+        static const uint8_t plus_mid[] = {
+            0x30, 0x1E,
+            0x17, 0x0D, '2','5','0','1','0','1','+','0','0','0','0','0','Z',
+            0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z'
+        };
+        cspec_t c;
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "Root";
+        c.subject_cn = "bad-time";
+        c.subj_key = 9;
+        c.signer_key = 1;
+        c.serial = 23;
+        c.validity = feb30;
+        c.validity_len = sizeof(feb30);
+        LB_CHECK_OK(make(1U, &c));
+        LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_BAD_DATA);
+        c.validity = plus_mid;
+        c.validity_len = sizeof(plus_mid);
+        LB_CHECK_OK(make(1U, &c));
+        LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_BAD_DATA);
+    }
+
+    /* NX-A20: Public chain_verify API must enforce cA=TRUE on intermediate CA. */
+    {
+        x509_certificate_chain_t ch;
+        /* Make non-CA intermediate (slot 2) signed by Root (slot 0), then leaf (slot 1) signed by slot 2. */
+        LB_CHECK_OK(make_leaf(2U, "Root", 1, "NotCA", NULL, 0U));
+        LB_CHECK_OK(make_leaf(1U, "NotCA", 9, "leaf.example", NULL, 0U));
+        LB_CHECK_OK(noxtls_x509_certificate_chain_init(&ch));
+        LB_CHECK_OK(noxtls_x509_certificate_chain_add(&ch, &s_certs[1]));
+        LB_CHECK_OK(noxtls_x509_certificate_chain_add(&ch, &s_certs[2]));
+        LB_CHECK_OK(noxtls_x509_certificate_chain_add(&ch, &s_certs[0]));
+        LB_CHECK_EQ(noxtls_x509_certificate_chain_verify(&ch), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+        (void)noxtls_x509_certificate_chain_free(&ch);
+    }
+
+    /* NX-A26: Trailing-dot and empty-label wildcards must be rejected. */
+    n = san_dns(e, "*.com.");
+    LB_CHECK_OK(make_leaf(1U, "Root", 1, "w1", e, n));
+    LB_CHECK(noxtls_x509_certificate_matches_hostname(&s_certs[1],
+             (const uint8_t *)"a.com.", 6U) != NOXTLS_RETURN_SUCCESS);
+    n = san_dns(e, "*..com");
+    LB_CHECK_OK(make_leaf(1U, "Root", 1, "w2", e, n));
+    LB_CHECK(noxtls_x509_certificate_matches_hostname(&s_certs[1],
+             (const uint8_t *)"a..com", 6U) != NOXTLS_RETURN_SUCCESS);
+
+    free_all();
+    return lb_expect_no_leak(base, "0.3.90 audit regressions");
+}
+
 static const lb_test_case_t k_cases[] = {
     { "x509_audit_eku_ku_presence", t_eku_ku_presence },
     { "x509_audit_name_constraints", t_name_constraints },
@@ -1376,6 +1506,7 @@ static const lb_test_case_t k_cases[] = {
     { "x509_audit_mldsa_cert_signature", t_mldsa_cert_signature },
 #endif
     { "x509_audit_pem_buffer_size", t_pem_buffer_size },
+    { "x509_audit_0390_regressions", t_audit_0390_regressions },
 };
 
 int main(int argc, char **argv)

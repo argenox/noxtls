@@ -3021,6 +3021,9 @@ noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
     if((ctx == NULL) || (encrypted_record == NULL) || (plaintext == NULL) || (plaintext_len == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if(encrypted_record_len > TLS13_MAX_RECV_ENCRYPTED_RECORD_SIZE) {
+        return NOXTLS_RETURN_RECORD_OVERFLOW;
+    }
     if(encrypted_record_len < 8U) {
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -3038,16 +3041,24 @@ noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
     aad[4] = (uint8_t)(encrypted_record_len & 0xFFU);
 
     if(tls13_get_record_cipher_params(cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha, &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(nonce, sizeof(nonce));
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if(encrypted_record_len <= tag_len) {
+        noxtls_secure_zero(nonce, sizeof(nonce));
         return NOXTLS_RETURN_BAD_DATA;
     }
     ciphertext_len = encrypted_record_len - tag_len;
+    if(ciphertext_len > (uint32_t)(TLS_MAX_RECV_RECORD_SIZE + 1U)) {
+        noxtls_secure_zero(nonce, sizeof(nonce));
+        return NOXTLS_RETURN_RECORD_OVERFLOW;
+    }
     noxtls_copy_u8(tag, sizeof(tag), &encrypted_record[ciphertext_len], (size_t)(tag_len));
 
     if(*plaintext_len < ciphertext_len) {
         *plaintext_len = ciphertext_len;
+        noxtls_secure_zero(nonce, sizeof(nonce));
+        noxtls_secure_zero(tag, sizeof(tag));
         return NOXTLS_RETURN_FAILED;
     }
     if(use_aes_gcm != 0U) {
@@ -3074,9 +3085,14 @@ noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
 #endif
     } else {
         /* MISRA 15.7: final else path */
+        noxtls_secure_zero(nonce, sizeof(nonce));
+        noxtls_secure_zero(tag, sizeof(tag));
         return NOXTLS_RETURN_INVALID_PARAM;
     }
+    noxtls_secure_zero(nonce, sizeof(nonce));
+    noxtls_secure_zero(tag, sizeof(tag));
     if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(plaintext, (size_t)ciphertext_len);
         return NOXTLS_RETURN_BAD_DATA;
     }
     *plaintext_len = ciphertext_len;

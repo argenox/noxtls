@@ -37,23 +37,28 @@
 /* SECURITY: must remain constant-time (no early exit). */
 int noxtls_ct_memcmp(const void *a, const void *b, size_t len)
 {
-    const uint8_t *pa;
-    const uint8_t *pb;
+    const volatile uint8_t *pa;
+    const volatile uint8_t *pb;
     uint8_t diff = 0U;
+    volatile uint8_t vdiff = 0U;
     size_t i;
 
     if((a == NULL) || (b == NULL)) {
         return 1;
     }
 
-    pa = (const uint8_t *)a;
-    pb = (const uint8_t *)b;
+    pa = (const volatile uint8_t *)a;
+    pb = (const volatile uint8_t *)b;
 
     for(i = 0U; i < len; i += 1U) {
         diff |= (uint8_t)(pa[i] ^ pb[i]);
     }
 
-    return (int)diff;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : "+r"(diff) : : "memory");
+#endif
+    vdiff = diff;
+    return (int)vdiff;
 }
 
 /**

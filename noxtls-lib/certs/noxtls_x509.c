@@ -119,9 +119,46 @@ static noxtls_return_t noxtls_x509_validate_ecc_public_key_bytes(const uint8_t *
                                                                  const uint8_t *curve_oid,
                                                                  uint32_t curve_oid_len);
 static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_t time_len, int64_t *time_out);
+static int x509_nc_cn_is_hostname(const uint8_t *v, uint32_t len);
+static int x509_dn_equal(const uint8_t *lhs, uint32_t lhs_len, const uint8_t *rhs, uint32_t rhs_len);
+static int x509_issuer_name_matches(const x509_certificate_t *subject_cert, const x509_certificate_t *candidate);
+static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer, uint32_t path_depth_below,
+                                                int is_anchor, uint32_t required_eku);
+static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, uint32_t required_eku);
+static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x509_certificate_t *cert, int is_leaf);
 static noxtls_return_t x509_cert_find_validity(const x509_certificate_t *cert,
                                                const uint8_t **not_before, uint32_t *not_before_len,
                                                const uint8_t **not_after, uint32_t *not_after_len);
+
+/** Return 1 when @p tag is a valid DER GeneralName CHOICE tag ([0]..[8], RFC 5280 4.2.1.6). */
+static int x509_san_general_name_tag_ok(uint8_t tag)
+{
+    uint8_t cls = (uint8_t)(tag & 0xE0U);
+    uint8_t num = (uint8_t)(tag & 0x1FU);
+    if(cls == 0x80U) {
+        return ((num == 1U) || (num == 2U) || (num == 6U) || (num == 7U) || (num == 8U)) ? 1 : 0;
+    }
+    if(cls == 0xA0U) {
+        return ((num == 0U) || (num == 3U) || (num == 4U) || (num == 5U)) ? 1 : 0;
+    }
+    return 0;
+}
+
+/** Trim leading and trailing ASCII spaces (' ') from a CN attribute value span. */
+static void x509_trim_cn_spaces(const uint8_t **val, uint32_t *len)
+{
+    const uint8_t *p = *val;
+    uint32_t n = *len;
+    while((n > 0U) && (p[0] == (uint8_t)' ')) {
+        p = &p[1];
+        n -= 1U;
+    }
+    while((n > 0U) && (p[n - 1U] == (uint8_t)' ')) {
+        n -= 1U;
+    }
+    *val = p;
+    *len = n;
+}
 static int s_x509_hostname_wildcard_matching =
 #if NOXTLS_X509_HOSTNAME_ALLOW_WILDCARD
     1
@@ -1377,6 +1414,7 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
         const uint8_t *list_ptr = seq_data;
         const uint8_t *list_end = &seq_data[seq_len];
         uint8_t step = X509_EXT_STEP_SKIP;
+        int seen_san = 0;
 
         while(step != X509_EXT_STEP_END) {
             const uint8_t *ext_oid = NULL;
@@ -1394,27 +1432,33 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
             }
 
             if(oid_equal(ext_oid, ext_oid_len, s_x509_oid_subject_alt_name, sizeof(s_x509_oid_subject_alt_name)) != 0) {
-                /* SubjectAltName: GeneralNames. Only the dNSName [2] count is kept; every entry is
-                 * read from the DER on demand (noxtls_x509_san_iter_next()). */
+                /* SubjectAltName: GeneralNames (RFC 5280 4.2.1.6). Duplicate or malformed SAN
+                 * extensions must fail closed rather than silently dropping entries. */
                 const uint8_t *san_ptr = val_data;
                 const uint8_t *san_end = &val_data[val_len];
                 const uint8_t *san_seq = NULL;
                 uint32_t san_seq_len = 0U;
-                if(asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) == NOXTLS_RETURN_SUCCESS) {
-                    const uint8_t *gn_ptr = san_seq;
-                    const uint8_t *gn_end = &san_seq[san_seq_len];
-                    uint8_t gn_done = 0U;
-                    while(((uintptr_t)gn_ptr < (uintptr_t)gn_end) && (gn_done == 0U)) {
-                        uint8_t gn_tag = 0U;
-                        const uint8_t *gn_val = NULL;
-                        uint32_t gn_len = 0U;
-                        if(asn1_get_any_tlv(&gn_ptr, gn_end, &gn_tag, &gn_val, &gn_len) != NOXTLS_RETURN_SUCCESS) {
-                            gn_done = 1U;  /* never resume scanning from inside a malformed GeneralName */
-                        } else if((gn_tag == 0x82U) && (gn_len > 0U) && (cert->san_dns_count < 0xFFU)) {
-                            cert->san_dns_count += 1U;
-                        } else {
-                            /* MISRA 15.7: other GeneralName choices are read on demand */
-                        }
+                const uint8_t *gn_ptr = NULL;
+                const uint8_t *gn_end = NULL;
+                if((seen_san != 0) ||
+                   (asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                   ((uintptr_t)san_ptr != (uintptr_t)san_end) ||
+                   (san_seq_len == 0U)) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                seen_san = 1;
+                gn_ptr = san_seq;
+                gn_end = &san_seq[san_seq_len];
+                while((uintptr_t)gn_ptr < (uintptr_t)gn_end) {
+                    uint8_t gn_tag = 0U;
+                    const uint8_t *gn_val = NULL;
+                    uint32_t gn_len = 0U;
+                    if((asn1_get_any_tlv(&gn_ptr, gn_end, &gn_tag, &gn_val, &gn_len) != NOXTLS_RETURN_SUCCESS) ||
+                       (x509_san_general_name_tag_ok(gn_tag) == 0)) {
+                        return NOXTLS_RETURN_BAD_DATA;
+                    }
+                    if((gn_tag == 0x82U) && (gn_len > 0U) && (cert->san_dns_count < 0xFFU)) {
+                        cert->san_dns_count += 1U;
                     }
                 }
             } else if(oid_equal(ext_oid, ext_oid_len, x509p_oid_key_usage, sizeof(x509p_oid_key_usage)) != 0) {
@@ -1656,8 +1700,9 @@ noxtls_return_t noxtls_x509_san_iter_next(noxtls_x509_san_iter_t *iter, uint8_t 
             uint8_t tag = 0U;
             const uint8_t *val = NULL;
             uint32_t len = 0U;
-            if(asn1_get_any_tlv(&iter->gn_next, iter->gn_end, &tag, &val, &len) != NOXTLS_RETURN_SUCCESS) {
-                /* A malformed GeneralName ends the iteration (never resume inside it). */
+            if((asn1_get_any_tlv(&iter->gn_next, iter->gn_end, &tag, &val, &len) != NOXTLS_RETURN_SUCCESS) ||
+               (x509_san_general_name_tag_ok(tag) == 0)) {
+                /* A malformed GeneralName or invalid tag class ends iteration (fail closed). */
                 iter->gn_next = NULL;
                 iter->ext_next = NULL;
                 done = 1U;
@@ -1796,18 +1841,29 @@ static int noxtls_x509_dns_name_equal(const uint8_t *hostname, uint32_t hostname
             j += 1U;
         }
 
-        /* SECURITY (NX-18): the wildcard must not span a whole registry-level domain.
-         * Require at least two labels after "*." (e.g. "*.example.com"), rejecting
-         * certificates such as "*.com" that would match every second-level name. */
+        /* SECURITY (NX-18 / NX-A26): the wildcard must not span a whole registry-level domain.
+         * Require at least two non-empty labels after "*." (e.g. "*.example.com"), rejecting
+         * "*.com", "*.com." (trailing dot) and "*..com" (empty label). */
         {
-            uint32_t dot_count = 0U;
+            uint32_t label_count = 0U;
+            uint32_t label_len = 0U;
             uint32_t k = 0U;
-            for(k = 1U; k < dns_name_len; k += 1U) {
+            for(k = X509_HOSTNAME_WILDCARD_PREFIX_LEN; k < dns_name_len; k += 1U) {
                 if(dns_name[k] == (uint8_t)'.') {
-                    dot_count += 1U;
+                    if(label_len == 0U) {
+                        return 0;  /* empty label (e.g. "*..com" or trailing dot before another) */
+                    }
+                    label_count += 1U;
+                    label_len = 0U;
+                } else {
+                    label_len += 1U;
                 }
             }
-            if(dot_count < 2U) {
+            if(label_len == 0U) {
+                return 0;  /* trailing dot (e.g. "*.com.") or nothing after "*." */
+            }
+            label_count += 1U;
+            if(label_count < 2U) {
                 return 0;
             }
         }
@@ -1946,15 +2002,11 @@ static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t
                (value_len == 0U) || (value_len > X509_CN_HOSTNAME_MAX) || (x509_bytes_have_nul(atv, value_len) != 0)) {
                 continue;
             }
-            /* Surrounding spaces are not part of a host name (legacy CN values sometimes carry them). */
-            while((value_len > 0U) && (atv[0] == (uint8_t)' ')) {
-                atv = &atv[1];
-                value_len -= 1U;
-            }
-            while((value_len > 0U) && (atv[value_len - 1U] == (uint8_t)' ')) {
-                value_len -= 1U;
-            }
-            if(value_len == 0U) {
+            /* Surrounding spaces are not part of a host name (legacy CN values sometimes carry them).
+             * Only values accepted by x509_nc_cn_is_hostname() may match as a fallback hostname so
+             * Name Constraints dNSName checks cover every CN that hostname matching can accept. */
+            x509_trim_cn_spaces(&atv, &value_len);
+            if((value_len == 0U) || (x509_nc_cn_is_hostname(atv, value_len) == 0)) {
                 continue;
             }
             if(noxtls_x509_dns_name_equal(hostname, host_len, atv, value_len) != 0) {
@@ -2335,16 +2387,21 @@ static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const 
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
     {
-        uint32_t use_len = time_len;
         int64_t seconds = 0;
         uint8_t present = (is_not_before != 0) ? X509_VALIDITY_NOT_BEFORE_PRESENT : X509_VALIDITY_NOT_AFTER_PRESENT;
         uint8_t bad = (is_not_before != 0) ? X509_VALIDITY_NOT_BEFORE_BAD : X509_VALIDITY_NOT_AFTER_BAD;
+        int tag_len_ok = 0;
 
-        if((tag == 0x18U) && (use_len > 14U)) {
-            use_len = 14U;
+        /* Tag must match the decoded time length class (UTCTime: 13 or 17; GeneralizedTime: >= 15). */
+        if(tag == 0x17U) {
+            tag_len_ok = ((time_len == 13U) || (time_len == 17U)) ? 1 : 0;
+        } else if(tag == 0x18U) {
+            tag_len_ok = (time_len >= 15U) ? 1 : 0;
+        } else {
+            /* MISRA 15.7: unreachable, caller verified tag */
         }
         cert->validity_flags = (uint8_t)(cert->validity_flags | present);
-        if(x509_asn1_time_to_epoch(p, use_len, &seconds) == NOXTLS_RETURN_SUCCESS) {
+        if((tag_len_ok != 0) && (x509_asn1_time_to_epoch(p, time_len, &seconds) == NOXTLS_RETURN_SUCCESS)) {
             if(is_not_before != 0) {
                 cert->not_before_time = seconds;
             } else {
@@ -2413,19 +2470,15 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
         }
     }
 
-    if(asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) {
+    if((asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) ||
+       (asn1_get_bounded_length(&spki_ptr, spki_end, &public_key_len) != NOXTLS_RETURN_SUCCESS) ||
+       (public_key_len < 2U) || (spki_ptr[0] != 0U) ||
+       ((uintptr_t)(&spki_ptr[public_key_len]) != (uintptr_t)spki_end)) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
-    public_key_len = (uint32_t)(asn1_get_length(&spki_ptr, spki_end));
-    if((public_key_len == 0U) || (x509_bytes_remaining(spki_ptr, spki_end) < (size_t)public_key_len)) {
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    /* Skip unused bits byte */
+    /* Skip unused bits byte (verified zero above). */
     spki_ptr = &spki_ptr[1];
     public_key_len -= 1U;
-    if(public_key_len == 0U) {
-        return NOXTLS_RETURN_SUCCESS;
-    }
     cert->public_key = spki_ptr;
     cert->public_key_len = public_key_len;
 
@@ -2484,29 +2537,12 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     }
 #if NOXTLS_FEATURE_ML_DSA
     if((cert->has_ed25519 == 0U) && (cert->has_ed448 == 0U)) {
-        uint32_t mldsa_pk_len_44 = noxtls_mldsa_public_key_len(NOXTLS_MLDSA_44);
-        uint32_t mldsa_pk_len_65 = noxtls_mldsa_public_key_len(NOXTLS_MLDSA_65);
-        uint32_t mldsa_pk_len_87 = noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87);
-        int mldsa_len_ok = 0;
-        if((public_key_len == mldsa_pk_len_44) || (public_key_len == mldsa_pk_len_65) ||
-           (public_key_len == mldsa_pk_len_87)) {
-            mldsa_len_ok = 1;
-        }
-        if((mldsa_len_ok != 0) &&
-           (pkalg_len >= 7U) &&
-           (pkalg[0] == 0x60U) &&
-           (pkalg[1] == 0x86U) &&
-           (pkalg[2] == 0x48U) &&
-           (pkalg[3] == 0x01U) &&
-           (pkalg[4] == 0x65U)) {
-            cert->has_mldsa = 1U;
-            cert->mldsa_public_key = spki_ptr;
-            if(public_key_len == mldsa_pk_len_44) {
-                cert->mldsa_param = NOXTLS_MLDSA_44;
-            } else if(public_key_len == mldsa_pk_len_65) {
-                cert->mldsa_param = NOXTLS_MLDSA_65;
-            } else {
-                cert->mldsa_param = NOXTLS_MLDSA_87;
+        int mldsa_param = x509_oid_is_mldsa(pkalg, pkalg_len);
+        if(mldsa_param != 0) {
+            if(public_key_len == noxtls_mldsa_public_key_len((noxtls_mldsa_param_t)mldsa_param)) {
+                cert->has_mldsa = 1U;
+                cert->mldsa_public_key = spki_ptr;
+                cert->mldsa_param = (noxtls_mldsa_param_t)mldsa_param;
             }
         }
     }
@@ -2561,6 +2597,8 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
     const uint8_t *tbs_end = NULL;
     const uint8_t *seq_data = NULL;
     uint32_t seq_len = 0U;
+    const uint8_t *tbs_sig_alg_data = NULL;
+    uint32_t tbs_sig_alg_len = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     /* Extension-derived fields start as "absent" (also for certificates without extensions):
@@ -2602,12 +2640,13 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         {
             const uint8_t *version_end = &tbs_ptr[version_wrapper_len];
             uint32_t ver_len = 0U;
-            if((asn1_get_tag(&tbs_ptr, version_end, 0x02U) == NOXTLS_RETURN_SUCCESS) &&
-               (asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) == NOXTLS_RETURN_SUCCESS) &&
-               (ver_len > 0U)) {
-                cert->version = tbs_ptr[ver_len - 1U];
+            if((asn1_get_tag(&tbs_ptr, version_end, 0x02U) != NOXTLS_RETURN_SUCCESS) ||
+               (asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
+               (ver_len != 1U) || (tbs_ptr[0] > 2U) ||
+               ((uintptr_t)(&tbs_ptr[ver_len]) != (uintptr_t)version_end)) {
+                return NOXTLS_RETURN_CERT_PARSE_FAILED;
             }
-            /* A malformed inner INTEGER leaves the version unset; resume at the (bounded) wrapper end. */
+            cert->version = tbs_ptr[0];
             tbs_ptr = version_end;
         }
     } else {
@@ -2625,10 +2664,12 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         cert->serial_number_len = (uint8_t)serial_len;
     }
 
-    /* TBSCertificate signature AlgorithmIdentifier (replaced by the outer one below). */
+    /* TBSCertificate signature AlgorithmIdentifier (must match outer signatureAlgorithm, RFC 5280 4.1.1.2). */
     if(asn1_get_sequence(&tbs_ptr, tbs_end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
+    tbs_sig_alg_data = seq_data;
+    tbs_sig_alg_len = seq_len;
     {
         const uint8_t *alg_ptr = seq_data;
         const uint8_t *oid = NULL;
@@ -2701,22 +2742,27 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
     if((cert->version >= 2U) && ((uintptr_t)tbs_ptr < (uintptr_t)tbs_end)) {
         if(((*tbs_ptr & 0xE0U) == 0xA0U) && ((*tbs_ptr & 0x1FU) == 0x03U)) {
             uint32_t ext_len = 0U;
+            noxtls_return_t ext_rc = NOXTLS_RETURN_FAILED;
             tbs_ptr = &tbs_ptr[1];
-            ext_len = (uint32_t)(asn1_get_length(&tbs_ptr, tbs_end));
-            if((ext_len > 0U) && (x509_bytes_remaining(tbs_ptr, tbs_end) >= (size_t)ext_len)) {
-                noxtls_return_t ext_rc = NOXTLS_RETURN_FAILED;
-                cert->extensions = tbs_ptr;
-                cert->extensions_len = ext_len;
-                ext_rc = noxtls_x509_parse_extensions(cert);
-                if(ext_rc != NOXTLS_RETURN_SUCCESS) {
-                    rc = (ext_rc == NOXTLS_RETURN_FAILED) ? NOXTLS_RETURN_CERT_PARSE_FAILED : ext_rc;
-                    return rc;
-                }
+            if((asn1_get_bounded_length(&tbs_ptr, tbs_end, &ext_len) != NOXTLS_RETURN_SUCCESS) ||
+               (ext_len == 0U)) {
+                return NOXTLS_RETURN_CERT_PARSE_FAILED;
+            }
+            cert->extensions = tbs_ptr;
+            cert->extensions_len = ext_len;
+            tbs_ptr = &tbs_ptr[ext_len];
+            ext_rc = noxtls_x509_parse_extensions(cert);
+            if(ext_rc != NOXTLS_RETURN_SUCCESS) {
+                rc = (ext_rc == NOXTLS_RETURN_FAILED) ? NOXTLS_RETURN_CERT_PARSE_FAILED : ext_rc;
+                return rc;
             }
         }
     }
+    if((uintptr_t)tbs_ptr != (uintptr_t)tbs_end) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;  /* unexpected/trailing fields in TBSCertificate */
+    }
 
-    /* Outer signatureAlgorithm */
+    /* Outer signatureAlgorithm (must match TBSCertificate.signature per RFC 5280 4.1.1.2). */
     {
         const uint8_t *sig_alg_data = NULL;
         uint32_t sig_alg_len = 0U;
@@ -2726,11 +2772,16 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         if(asn1_get_sequence(&ptr, cert_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
-        sig_alg_ptr = sig_alg_data;
-        if(asn1_get_oid_span(&sig_alg_ptr, &sig_alg_data[sig_alg_len], &oid, &oid_len) == NOXTLS_RETURN_SUCCESS) {
-            cert->signature_algorithm_oid = oid;
-            cert->signature_algorithm_oid_len = (uint8_t)oid_len;
+        if((sig_alg_len != tbs_sig_alg_len) ||
+           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
+        sig_alg_ptr = sig_alg_data;
+        if(asn1_get_oid_span(&sig_alg_ptr, &sig_alg_data[sig_alg_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        cert->signature_algorithm_oid = oid;
+        cert->signature_algorithm_oid_len = (uint8_t)oid_len;
     }
 
     /* signatureValue BIT STRING: must end the Certificate SEQUENCE exactly (strict DER). */
@@ -2738,13 +2789,11 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         const uint8_t *sig = NULL;
         uint32_t sig_len = 0U;
         if((asn1_get_tlv_span(&ptr, cert_end, 0x03U, &sig, &sig_len) != NOXTLS_RETURN_SUCCESS) ||
-           (sig_len == 0U)) {
+           (sig_len < 2U) || (sig[0] != 0U)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
-        if(sig_len > 1U) {
-            cert->signature = &sig[1];  /* Skip unused bits */
-            cert->signature_len = sig_len - 1U;
-        }
+        cert->signature = &sig[1];  /* Skip unused bits (verified zero) */
+        cert->signature_len = sig_len - 1U;
     }
     if((uintptr_t)ptr != (uintptr_t)cert_end) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -4223,110 +4272,146 @@ static void x509_asn1_gt_load_mdhm(const uint8_t *time_data, int32_t *month, int
  * @param time_out Output seconds since 1970-01-01T00:00:00Z
  * @return NOXTLS_RETURN_SUCCESS on success, error code otherwise
  */
+static int x509_is_ascii_digit(uint8_t c)
+{
+    return ((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) ? 1 : 0;
+}
+
+static int x509_is_leap_year(int32_t y)
+{
+    return ((((y % 4) == 0) && ((y % 100) != 0)) || ((y % 400) == 0)) ? 1 : 0;
+}
+
 static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_t time_len, int64_t *time_out)
 {
-    if((time_data == NULL) || (time_len == 0U) || (time_out == NULL)) {
-        return NOXTLS_RETURN_NULL;
-    }
-
-    /* Check if time data is valid ASCII; allow '.' or ',' for fractional seconds (GeneralizedTime) */
-    uint32_t i = 0U;
-    {
-        uint8_t time_scan_done = 0U;
-        for(i = 0U; (i < time_len) && (time_scan_done == 0U); i += 1U) {
-            if(((uint8_t)time_data[i] < (uint8_t)'0') || ((uint8_t)time_data[i] > (uint8_t)'9')) {
-                if((i == (time_len - 1U)) && (((uint8_t)time_data[i] == (uint8_t)'Z') || ((uint8_t)time_data[i] == (uint8_t)'+') || ((uint8_t)time_data[i] == (uint8_t)'-'))) {
-                    /* Valid timezone indicator at end */
-                    time_scan_done = 1U;
-                } else if((i < (time_len - 1U)) && (((uint8_t)time_data[i] == (uint8_t)'+') || ((uint8_t)time_data[i] == (uint8_t)'-'))) {
-                    /* Timezone offset */
-                    time_scan_done = 1U;
-                } else if((((uint8_t)time_data[i] == (uint8_t)'.') || ((uint8_t)time_data[i] == (uint8_t)',')) && (i == 14U)) {
-                    /* GeneralizedTime may have fractional seconds */
-                    time_scan_done = 1U;
-                } else {
-                    /* MISRA 15.7: final else path */
-                    return NOXTLS_RETURN_BAD_DATA;
-                }
-            }
-        }
-    }
-
+    static const int32_t days_per_month[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     int32_t year = 0;
     int32_t month = 0;
     int32_t day = 0;
     int32_t hour = 0;
     int32_t minute = 0;
     int32_t second = 0;
+    int32_t max_day = 0;
+    int64_t tz_offset_sec = 0;
+    uint32_t tz_pos = 0U;
+    uint32_t i = 0U;
+    int64_t days = 0;
+    int32_t y = 0;
+    int64_t seconds = 0;
 
-    /* Parse UTCTime formats: YYMMDDHHMMSSZ or YYMMDDHHMMSS+/-HHMM */
-    if(((time_len == 13U) && ((uint8_t)time_data[12] == (uint8_t)'Z')) ||
-       ((time_len == 17U) && (((uint8_t)time_data[12] == (uint8_t)'+') || ((uint8_t)time_data[12] == (uint8_t)'-')))) {
+    if((time_data == NULL) || (time_len == 0U) || (time_out == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    /* UTCTime: YYMMDDHHMMSSZ (13) or YYMMDDHHMMSS+/-HHMM (17). */
+    if((time_len == 13U) ||
+       ((time_len == 17U) && ((time_data[12] == (uint8_t)'+') || (time_data[12] == (uint8_t)'-')))) {
+        for(i = 0U; i < 12U; i += 1U) {
+            if(x509_is_ascii_digit(time_data[i]) == 0) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+        }
+        if(time_len == 13U) {
+            if(time_data[12] != (uint8_t)'Z') {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            tz_pos = time_len;
+        } else {
+            tz_pos = 12U;
+        }
         year = x509_asn1_utc_year(time_data);
         x509_asn1_utc_load_mdhm(time_data, &month, &day, &hour, &minute, &second);
-        /* For timezone offset encodings, we currently ignore the +/-HHMM suffix and assume UTC. */
-    }
-    /* Parse GeneralizedTime formats:
-     *  - YYYYMMDDHHMMSSZ
-     *  - YYYYMMDDHHMMSS
-     *  - YYYYMMDDHHMMSS.0Z (or comma separator)
-     *  - YYYYMMDDHHMMSS+/-HHMM
-     */
-    else if(((time_len == 15U) && ((uint8_t)time_data[14] == (uint8_t)'Z')) ||
-            (time_len == 14U) ||
-            ((time_len == 15U) && (((uint8_t)time_data[14] == (uint8_t)'.') || ((uint8_t)time_data[14] == (uint8_t)','))) ||
-            ((time_len == 19U) && (((uint8_t)time_data[14] == (uint8_t)'+') || ((uint8_t)time_data[14] == (uint8_t)'-')))) {
+    } else if(time_len >= 15U) {
+        /* GeneralizedTime: YYYYMMDDHHMMSS[.frac](Z|+/-HHMM). All 14 leading chars must be digits. */
+        uint32_t pos = 14U;
+        for(i = 0U; i < 14U; i += 1U) {
+            if(x509_is_ascii_digit(time_data[i]) == 0) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+        }
+        if((time_data[pos] == (uint8_t)'.') || (time_data[pos] == (uint8_t)',')) {
+            uint32_t frac_digits = 0U;
+            pos += 1U;
+            while((pos < time_len) && (x509_is_ascii_digit(time_data[pos]) != 0)) {
+                frac_digits += 1U;
+                pos += 1U;
+            }
+            if(frac_digits == 0U) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+        }
+        if((pos == (time_len - 1U)) && (time_data[pos] == (uint8_t)'Z')) {
+            tz_pos = time_len;
+        } else if(((pos + 5U) == time_len) &&
+                  ((time_data[pos] == (uint8_t)'+') || (time_data[pos] == (uint8_t)'-'))) {
+            tz_pos = pos;
+        } else {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
         year = x509_asn1_gt_year(time_data);
         x509_asn1_gt_load_mdhm(time_data, &month, &day, &hour, &minute, &second);
-        /* For timezone offset encodings, we currently ignore the +/-HHMM suffix and assume UTC. */
     } else {
-        /* MISRA 15.7: final else path */
+        /* MISRA 15.7: unsupported length */
         return NOXTLS_RETURN_BAD_DATA;
     }
 
-    /* Validate parsed values */
-    if((month < 1) || (month > 12) || (day < 1) || (day > 31) ||
-       (hour > 23) || (minute > 59) || (second > 59)) {
+    if(tz_pos < time_len) {
+        int32_t tz_h = 0;
+        int32_t tz_m = 0;
+        if(((tz_pos + 5U) != time_len) ||
+           (x509_is_ascii_digit(time_data[tz_pos + 1U]) == 0) ||
+           (x509_is_ascii_digit(time_data[tz_pos + 2U]) == 0) ||
+           (x509_is_ascii_digit(time_data[tz_pos + 3U]) == 0) ||
+           (x509_is_ascii_digit(time_data[tz_pos + 4U]) == 0)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        tz_h = (int32_t)((((uint32_t)time_data[tz_pos + 1U] - (uint32_t)'0') * 10U) +
+                         ((uint32_t)time_data[tz_pos + 2U] - (uint32_t)'0'));
+        tz_m = (int32_t)((((uint32_t)time_data[tz_pos + 3U] - (uint32_t)'0') * 10U) +
+                         ((uint32_t)time_data[tz_pos + 4U] - (uint32_t)'0'));
+        if((tz_h > 23) || (tz_m > 59)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        tz_offset_sec = ((int64_t)tz_h * 3600LL) + ((int64_t)tz_m * 60LL);
+        if(time_data[tz_pos] == (uint8_t)'+') {
+            tz_offset_sec = -tz_offset_sec;  /* +HHMM is ahead of UTC */
+        }
+    }
+
+    /* Validate parsed date-time components including exact calendar month length and leap day. */
+    if((month < 1) || (month > 12) || (day < 1) ||
+       (hour < 0) || (hour > 23) || (minute < 0) || (minute > 59) || (second < 0) || (second > 59)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    max_day = days_per_month[month - 1];
+    if((month == 2) && (x509_is_leap_year(year) != 0)) {
+        max_day = 29;
+    }
+    if(day > max_day) {
         return NOXTLS_RETURN_BAD_DATA;
     }
 
-    /* Calculate Unix timestamp (UTC) manually for portability */
-    /* Algorithm based on standard Unix epoch calculation */
-
-    /* Days per month (non-leap year) */
-    static const int32_t days_per_month[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-
-    /* Calculate days since epoch (1970-01-01 00:00:00 UTC) */
-    int64_t days = 0;
-    int y = 0;
-
-    /* Add days for all years since 1970 */
-    for(y = 1970; y < year; y++) {
-        days += 365;
-        /* Add leap day if it's a leap year */
-        if(((((y % 4) == 0) && ((y % 100) != 0)) || ((y % 400) == 0))) {
-            days += 1;
+    /* Calculate days relative to Unix epoch (1970-01-01 00:00:00 UTC), supporting pre-1970 years. */
+    if(year >= 1970) {
+        for(y = 1970; y < year; y += 1) {
+            days += (x509_is_leap_year(y) != 0) ? 366LL : 365LL;
+        }
+    } else {
+        for(y = year; y < 1970; y += 1) {
+            days -= (x509_is_leap_year(y) != 0) ? 366LL : 365LL;
         }
     }
 
-    /* Add days for all months in current year before current month */
-    for(y = 1; y < month; y++) {
-        days += days_per_month[y - 1];
-        /* Add leap day for February in leap years */
-        if((y == 2) && ((((year % 4) == 0) && ((year % 100) != 0)) || ((year % 400) == 0))) {
-            days += 1;
+    for(y = 1; y < month; y += 1) {
+        days += (int64_t)days_per_month[y - 1];
+        if((y == 2) && (x509_is_leap_year(year) != 0)) {
+            days += 1LL;
         }
     }
 
-    /* Add days for current month (day - 1, since day 1 is day 0) */
-    days += (int64_t)day;
-    days -= 1;
+    days += (int64_t)(day - 1);
 
-    /* Convert days to seconds and add time of day */
-    int64_t seconds = days * 86400LL;  /* 86400 seconds per day */
-    seconds += hour * 3600LL;
-    seconds += minute * 60LL;
-    seconds += second;
+    seconds = (days * 86400LL) + ((int64_t)hour * 3600LL) + ((int64_t)minute * 60LL) + (int64_t)second + tz_offset_sec;
 
     *time_out = seconds;
 
@@ -4357,7 +4442,7 @@ static noxtls_return_t x509_epoch_fits_time_t(int64_t seconds)
         {
             /* Runtime-sized check keeps the failure path reachable on 64-bit hosts (Rule 2.1). */
             size_t time_width = sizeof(noxtls_unix_time_t);
-            if((time_width == 4U) && (seconds > INT32_MAX)) {
+            if((time_width == 4U) && ((seconds < INT32_MIN) || (seconds > INT32_MAX))) {
                 return NOXTLS_RETURN_FAILED;
             }
         }
@@ -4458,7 +4543,7 @@ static noxtls_return_t x509_check_validity_window(const x509_certificate_t *cert
         return rc;
     }
 
-    if((not_before_time > 0) && (not_after_time > 0) && (not_before_time > not_after_time)) {
+    if(not_before_time > not_after_time) {
         CERT_DEBUG_PRINT("x509_certificate_check_validity: invalid validity period (not_before > not_after)\n");
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -5215,9 +5300,14 @@ noxtls_return_t noxtls_x509_certificate_chain_add_der_nocopy(x509_certificate_ch
 }
 
 /**
- * @brief Verify certificate chain
+ * @brief Verify certificate chain integrity and RFC 5280 path constraints.
  *
- * This function verifies a certificate chain.
+ * Verifies an ordered certificate chain [leaf, intermediate..., root] including DN chaining,
+ * signatures, validity windows, BasicConstraints (cA and pathLenConstraint), KeyUsage
+ * (keyCertSign), and NameConstraints. Note: this function treats chain->certs[chain->count - 1]
+ * as the chain root without checking an external trust store; for verifying untrusted peer
+ * chains against configured trust anchors use noxtls_x509_verify_server_cert_trust*() or
+ * noxtls_x509_verify_client_cert_trust*().
  *
  * @param[in] chain The certificate chain to verify.
  * @return The return code of the function.
@@ -5230,23 +5320,58 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
         return NOXTLS_RETURN_NULL;
     }
 
-    if(chain->count == 0U) {
+    if((chain->count == 0U) || (chain->certs == NULL)) {
         return NOXTLS_RETURN_FAILED;
     }
 
-    /* Verify each certificate is signed by the next one */
+    if((chain->count > 1U) && (chain->certs[0].basic_constraints_ca == 1)) {
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, &chain->certs[0], NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+
+    /* Verify each certificate is issued and signed by the next one, enforcing RFC 5280 constraints. */
     for(i = 0U; i < (chain->count - 1U); i += 1U) {
-        noxtls_return_t rc = noxtls_x509_certificate_verify_signature(&chain->certs[i], &chain->certs[i + 1U]);
+        const x509_certificate_t *child = &chain->certs[i];
+        const x509_certificate_t *issuer = &chain->certs[i + 1U];
+        int issuer_is_root = ((i + 1U) == (chain->count - 1U)) ? 1 : 0;
+        noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+        if(x509_issuer_name_matches(child, issuer) == 0) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, child, NULL, 0, i);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
+
+        rc = noxtls_x509_certificate_verify_signature(child, issuer);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             s_cert_fail_info.cert_index = i;
             s_cert_fail_info.return_code = NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
 
-        rc = noxtls_x509_certificate_check_validity(&chain->certs[i]);
+        rc = noxtls_x509_certificate_check_validity(child);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             s_cert_fail_info.cert_index = i;
             return rc;  /* CERT_EXPIRED or CERT_NOT_YET_VALID already set by check_validity */
+        }
+
+        rc = x509_issuer_policy_check(issuer, i, issuer_is_root, 0U);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+
+        if((issuer->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) != 0U) {
+            uint32_t k = 0U;
+            for(k = 0U; k <= i; k += 1U) {
+                const x509_certificate_t *below = &chain->certs[k];
+                if((k > 0U) && (x509_dn_equal(below->issuer, below->issuer_len,
+                                              below->subject, below->subject_len) != 0)) {
+                    continue;
+                }
+                if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0) != NOXTLS_RETURN_SUCCESS) {
+                    cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, below, NULL, 0, k);
+                    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                }
+            }
         }
     }
 
@@ -5310,21 +5435,28 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
     if(lhs == rhs) {
         return 1;
     }
+    if((lhs->raw_data != NULL) && (rhs->raw_data != NULL) &&
+       (lhs->raw_data_len > 0U) && (rhs->raw_data_len > 0U)) {
+        if((lhs->raw_data_len == rhs->raw_data_len) &&
+           (noxtls_ct_memcmp(lhs->raw_data, rhs->raw_data, (size_t)lhs->raw_data_len) == 0)) {
+            same = 1;
+        }
+        return same;
+    }
     if((lhs->tbs_certificate == NULL) || (rhs->tbs_certificate == NULL) ||
        (lhs->tbs_certificate_len == 0U) ||
        (lhs->tbs_certificate_len != rhs->tbs_certificate_len) ||
-       (lhs->signature_len != rhs->signature_len)) {
+       (lhs->signature_len == 0U) ||
+       (lhs->signature_len != rhs->signature_len) ||
+       (lhs->signature == NULL) || (rhs->signature == NULL) ||
+       (lhs->signature_algorithm_oid_len != rhs->signature_algorithm_oid_len) ||
+       (lhs->signature_algorithm_oid == NULL) || (rhs->signature_algorithm_oid == NULL)) {
         return 0;
     }
-    if(noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len) == 0) {
-        if(lhs->signature_len == 0U) {
-            same = 1;
-        } else if((lhs->signature != NULL) && (rhs->signature != NULL) &&
-                  (noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len) == 0)) {
-            same = 1;
-        } else {
-            /* MISRA 15.7: signatures differ */
-        }
+    if((noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len) == 0) &&
+       (noxtls_ct_memcmp(lhs->signature_algorithm_oid, rhs->signature_algorithm_oid, (size_t)lhs->signature_algorithm_oid_len) == 0) &&
+       (noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len) == 0)) {
+        same = 1;
     }
     return same;
 }
@@ -5346,7 +5478,7 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
  * @return The return code of the function.
  */
 static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer, uint32_t path_depth_below,
-                                                int is_anchor)
+                                                int is_anchor, uint32_t required_eku)
 {
     if(issuer == NULL) {
         return NOXTLS_RETURN_NULL;
@@ -5358,6 +5490,12 @@ static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer
     }
     if(((issuer->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) &&
        ((issuer->key_usage_bits & X509_KEY_USAGE_KEY_CERT_SIGN) == 0U)) {
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, issuer, NULL, 0, path_depth_below + 1U);
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+    if((required_eku != 0U) &&
+       ((issuer->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) &&
+       ((issuer->ext_key_usage_bits & (required_eku | X509_EKU_ANY)) == 0U)) {
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, issuer, NULL, 0, path_depth_below + 1U);
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
@@ -5648,6 +5786,38 @@ static int x509_nc_dns_match(const uint8_t *base, uint32_t base_len, const uint8
 }
 
 /**
+ * @brief Return 1 when a dNSName @p name overlaps an excluded subtree @p base.
+ * @internal
+ *
+ * In addition to standard subtree containment (x509_nc_dns_match()), a wildcard certificate name
+ * "*.suffix" matches every single-label subdomain "<label>.suffix" and therefore intersects any
+ * excluded subtree whose parent domain is "suffix" (e.g. excluded "admin.example.com" must reject
+ * "*.example.com").
+ */
+static int x509_nc_dns_excluded_match(const uint8_t *base, uint32_t base_len, const uint8_t *name, uint32_t name_len)
+{
+    if(x509_nc_dns_match(base, base_len, name, name_len) != 0) {
+        return 1;
+    }
+    if((name_len > 2U) && (name[0] == (uint8_t)'*') && (name[1] == (uint8_t)'.')) {
+        /* Wildcard "*.<suffix>" covers any single-label "<label>.<suffix>" in base. */
+        const uint8_t *suffix = &name[1];  /* includes leading '.' */
+        uint32_t suffix_len = name_len - 1U;
+        if((base_len > suffix_len) && (base[0] != (uint8_t)'.')) {
+            uint32_t first_dot = 0U;
+            while((first_dot < base_len) && (base[first_dot] != (uint8_t)'.')) {
+                first_dot += 1U;
+            }
+            if((first_dot > 0U) && ((base_len - first_dot) == suffix_len) &&
+               (x509_ascii_ieq(&base[first_dot], suffix, suffix_len) != 0)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/**
  * @brief rfc822Name subtree match (mailbox, host, or ".domain" constraint).
  * @internal
  */
@@ -5800,7 +5970,8 @@ static noxtls_return_t x509_nc_check_name(uint8_t tag, const uint8_t *name, uint
                 continue;
             }
             if(tag == 0x82U) {
-                match = x509_nc_dns_match(base, base_len, name, name_len);
+                match = (li == 0U) ? x509_nc_dns_excluded_match(base, base_len, name, name_len)
+                                   : x509_nc_dns_match(base, base_len, name, name_len);
             } else if(tag == 0x81U) {
                 match = x509_nc_email_match(base, base_len, name, name_len);
             } else if(tag == 0x87U) {
@@ -5902,9 +6073,16 @@ static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cer
                     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                 }
             } else if((check_cn != 0) && (oid_equal(oid, oid_len, oid_cn, (uint32_t)sizeof(oid_cn)) != 0) &&
-                      (x509_cn_value_tag_ok(vtag) != 0) && (x509_nc_cn_is_hostname(val, val_len) != 0)) {
-                if(x509_nc_check_name(0x82U, val, val_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
-                    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                      (x509_cn_value_tag_ok(vtag) != 0)) {
+                const uint8_t *cn_val = val;
+                uint32_t cn_len = val_len;
+                x509_trim_cn_spaces(&cn_val, &cn_len);
+                if((cn_len > 0U) && (cn_len <= X509_CN_HOSTNAME_MAX) &&
+                   (x509_bytes_have_nul(cn_val, cn_len) == 0) &&
+                   (x509_nc_cn_is_hostname(cn_val, cn_len) != 0)) {
+                    if(x509_nc_check_name(0x82U, cn_val, cn_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+                        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                    }
                 }
             } else {
                 /* MISRA 15.7: attribute not subject to name constraints */
@@ -6268,16 +6446,19 @@ static noxtls_return_t x509_crl_parse_time(const uint8_t **p, const uint8_t *end
     uint8_t tag = 0U;
     const uint8_t *t = NULL;
     uint32_t t_len = 0U;
+    int tag_len_ok = 0;
 
     if((asn1_get_any_tlv(p, end, &tag, &t, &t_len) != NOXTLS_RETURN_SUCCESS) || (t_len == 0U)) {
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
     }
-    /* As for certificates (and the former 16-byte copies), only the first 14 characters of a
-     * GeneralizedTime are significant. */
-    if((tag == 0x18U) && (t_len > 14U)) {
-        t_len = 14U;
+    if(tag == 0x17U) {
+        tag_len_ok = ((t_len == 13U) || (t_len == 17U)) ? 1 : 0;
+    } else if(tag == 0x18U) {
+        tag_len_ok = (t_len >= 15U) ? 1 : 0;
+    } else {
+        /* MISRA 15.7: unreachable, caller checked tag */
     }
-    *bad = (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS) ? 0U : 1U;
+    *bad = ((tag_len_ok != 0) && (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS)) ? 0U : 1U;
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -6469,6 +6650,8 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
     uint32_t tbs_content_len = 0U;
     const uint8_t *tbs_ptr = NULL;
     const uint8_t *tbs_end = NULL;
+    const uint8_t *tbs_sig_alg_data = NULL;
+    uint32_t tbs_sig_alg_len = 0U;
     uint8_t bad = 0U;
 
     if(asn1_get_sequence(&ptr, end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
@@ -6515,10 +6698,12 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
          /* MISRA 15.7: no remaining alternative */
      }
 
-    /* signature AlgorithmIdentifier inside TBSCertList */
+    /* signature AlgorithmIdentifier inside TBSCertList (must match outer signatureAlgorithm, RFC 5280 5.1.1.2). */
     if(asn1_get_sequence(&tbs_ptr, tbs_end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
     }
+    tbs_sig_alg_data = seq_data;
+    tbs_sig_alg_len = seq_len;
     {
         const uint8_t *alg_ptr = seq_data;
         const uint8_t *oid = NULL;
@@ -6635,11 +6820,15 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         return NOXTLS_RETURN_CRL_PARSE_FAILED;
     }
 
-    /* Outer signatureAlgorithm + signature */
+    /* Outer signatureAlgorithm + signature (must match TBSCertList.signature, RFC 5280 5.1.1.2). */
     {
         const uint8_t *sig_alg_data = NULL;
         uint32_t sig_alg_len = 0U;
         if(asn1_get_sequence(&ptr, cert_list_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if((sig_alg_len != tbs_sig_alg_len) ||
+           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -6647,7 +6836,7 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         const uint8_t *sig = NULL;
         uint32_t sig_len = 0U;
         if((asn1_get_tlv_span(&ptr, cert_list_end, 0x03U, &sig, &sig_len) != NOXTLS_RETURN_SUCCESS) ||
-           (sig_len == 0U)) {
+           (sig_len < 2U) || (sig[0] != 0U)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
         crl->signature = &sig[1];
@@ -7025,12 +7214,71 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
         return NOXTLS_RETURN_CRL_VERIFY_FAILED;
     }
 
+#if NOXTLS_FEATURE_ED25519 || (NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3)
+    {
+        static const uint8_t oid_sig_ed25519[] = { 0x2BU, 0x65U, 0x70U };
+        static const uint8_t oid_sig_ed448[] = { 0x2BU, 0x65U, 0x71U };
+        int eddsa = 0;
+
+        if(oid_equal(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len,
+                     oid_sig_ed25519, (uint32_t)sizeof(oid_sig_ed25519)) != 0) {
+            eddsa = 1;
+        } else if(oid_equal(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len,
+                            oid_sig_ed448, (uint32_t)sizeof(oid_sig_ed448)) != 0) {
+            eddsa = 2;
+        } else {
+            /* MISRA 15.7: not an EdDSA signature */
+        }
+#if NOXTLS_FEATURE_ED25519
+        if(eddsa == 1) {
+            if((issuer->has_ed25519 == 0U) || (crl->signature_len != NOXTLS_ED25519_SIGNATURE_SIZE)) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
+            rc = noxtls_ed25519_verify(issuer->ed25519_public_key, crl->tbs_crl,
+                                       crl->tbs_crl_len, crl->signature);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
+            return NOXTLS_RETURN_SUCCESS;
+        }
+#endif
+#if NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3
+        if(eddsa == 2) {
+            if((issuer->has_ed448 == 0U) || (crl->signature_len != NOXTLS_ED448_SIGNATURE_SIZE)) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
+            rc = noxtls_ed448_verify(issuer->ed448_public_key, crl->tbs_crl,
+                                     crl->tbs_crl_len, crl->signature);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
+            return NOXTLS_RETURN_SUCCESS;
+        }
+#endif
+        if(eddsa != 0) {
+            return NOXTLS_RETURN_INVALID_ALGORITHM;
+        }
+    }
+#endif
+
     rc = noxtls_x509_map_signature_algorithm(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len, &hash_algo, &is_rsa);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
 
-    if((hash_algo != NOXTLS_HASH_SHA_256) && (hash_algo != NOXTLS_HASH_SHA_384) &&
+    if((is_rsa <= 1) && (hash_algo != NOXTLS_HASH_SHA_256) && (hash_algo != NOXTLS_HASH_SHA_384) &&
        (hash_algo != NOXTLS_HASH_SHA_512)) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
@@ -7087,7 +7335,9 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
 #endif
     } else if(is_rsa == 2) {
 #if NOXTLS_FEATURE_ML_DSA
-        if((issuer->has_mldsa == 0U) || (issuer->public_key_len == 0U) || (issuer->mldsa_param == 0U)) {
+        int sig_param = x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len);
+        if((sig_param == 0) || (issuer->has_mldsa == 0U) || (issuer->public_key_len == 0U) ||
+           (issuer->mldsa_param == 0U) || ((int)issuer->mldsa_param != sig_param)) {
             if(flags_out != NULL) {
                 *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
             }
@@ -7099,7 +7349,42 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
 #else
         return NOXTLS_RETURN_INVALID_ALGORITHM;
 #endif
-    } else {
+    } else if(is_rsa == 3) {
+#if NOXTLS_FEATURE_SLH_DSA
+        noxtls_slhdsa_param_t sig_param = NOXTLS_SLHDSA_NONE;
+        if((noxtls_x509_slhdsa_param_from_oid(crl->signature_algorithm_oid,
+                                             crl->signature_algorithm_oid_len,
+                                             &sig_param) != NOXTLS_RETURN_SUCCESS) ||
+           (issuer->has_slhdsa == 0U) || (issuer->public_key_len == 0U) ||
+           (issuer->slhdsa_param != sig_param)) {
+            if(flags_out != NULL) {
+                *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+            }
+            return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+        }
+        rc = noxtls_slhdsa_verify(sig_param, issuer->slhdsa_public_key,
+                                  crl->tbs_crl, crl->tbs_crl_len,
+                                  crl->signature, crl->signature_len);
+#else
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+#endif
+    } else if(is_rsa == 4) {
+#if NOXTLS_FEATURE_FALCON
+        int falcon_param = x509_oid_is_falcon(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len);
+        if((falcon_param == 0) || (issuer->has_falcon == 0U) || (issuer->public_key_len == 0U) ||
+           (issuer->falcon_param != (noxtls_falcon_param_t)falcon_param)) {
+            if(flags_out != NULL) {
+                *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+            }
+            return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+        }
+        rc = noxtls_falcon_verify((noxtls_falcon_param_t)falcon_param, issuer->falcon_public_key,
+                                  crl->tbs_crl, crl->tbs_crl_len,
+                                  crl->signature, crl->signature_len);
+#else
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+#endif
+    } else if(is_rsa == 0) {
 #if NOXTLS_FEATURE_ECDSA
         ecc_curve_t curve_type = NOXTLS_ECC_SECP256R1;
         ecc_key_t ecc_key;
@@ -7195,6 +7480,9 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
         /* ECDSA is compiled out of this build: the CRL cannot be verified (reported below). */
         rc = NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
+    } else {
+        /* MISRA 15.7: unknown signature type fails closed */
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
 
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -7847,7 +8135,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
          * with a pathLenConstraint must not gain issuing authority because it is trusted. An
          * anchor without basicConstraints is accepted as a legacy root.
          */
-        rc = x509_issuer_policy_check(issuer, depth, issuer_is_anchor);
+        rc = x509_issuer_policy_check(issuer, depth, issuer_is_anchor, required_eku);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
@@ -10020,8 +10308,9 @@ noxtls_return_t noxtls_x509_private_key_sign_data(const uint8_t *key, uint32_t k
     ecdsa_signature_t sig;
     uint8_t *der_buf = NULL;
     const uint32_t der_buf_size = 256U;
-    uint8_t r_enc[ECC_MAX_KEY_SIZE + 2U];
-    uint8_t s_enc[ECC_MAX_KEY_SIZE + 2U];
+    /* ASN.1 INTEGER encoding: 1 tag + up to 2 length + 1 leading 0x00 sign pad + ECC_MAX_KEY_SIZE. */
+    uint8_t r_enc[ECC_MAX_KEY_SIZE + 8U];
+    uint8_t s_enc[ECC_MAX_KEY_SIZE + 8U];
     uint32_t r_enc_len = 0U;
     uint32_t s_enc_len = 0U;
     uint32_t seq_len = 0U;
@@ -10643,34 +10932,34 @@ noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uin
         }
 
         if(key->rsa_private_exponent != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_private_exponent, key->rsa_private_exponent_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Private Exponent: [REDACTED (%u bytes)]\n", key->rsa_private_exponent_len);
         }
 
         if(key->rsa_prime1 != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_prime1, key->rsa_prime1_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Prime 1: [REDACTED (%u bytes)]\n", key->rsa_prime1_len);
         }
 
         if(key->rsa_prime2 != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_prime2, key->rsa_prime2_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Prime 2: [REDACTED (%u bytes)]\n", key->rsa_prime2_len);
         }
 
         if(key->rsa_exponent1 != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_exponent1, key->rsa_exponent1_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Exponent 1: [REDACTED (%u bytes)]\n", key->rsa_exponent1_len);
         }
 
         if(key->rsa_exponent2 != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_exponent2, key->rsa_exponent2_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Exponent 2: [REDACTED (%u bytes)]\n", key->rsa_exponent2_len);
         }
 
         if(key->rsa_coefficient != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->rsa_coefficient, key->rsa_coefficient_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"Coefficient: [REDACTED (%u bytes)]\n", key->rsa_coefficient_len);
         }
 
     } else if(key->key_type == X509_PRIVATE_KEY_ECC) {
         (void)noxtls_debug_printf((const uint8_t *)"--- ECC Private Key Components ---\n");
 
         if(key->ecc_private_key != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->ecc_private_key, key->ecc_private_key_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"ECC Private Scalar: [REDACTED (%u bytes)]\n", key->ecc_private_key_len);
         }
 
         if(key->ecc_curve_oid_len > 0U) {
@@ -10683,7 +10972,7 @@ noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uin
     } else if((key->key_type == X509_PRIVATE_KEY_ED25519) || (key->key_type == X509_PRIVATE_KEY_ED448)) {
         (void)noxtls_debug_printf((const uint8_t *)"--- EdDSA private key (RFC 8410 seed) ---\n");
         if(key->eddsa_seed != NULL) {
-            noxtls_x509_debug_print_hex(NULL, key->eddsa_seed, key->eddsa_seed_len, verbose);
+            (void)noxtls_debug_printf((const uint8_t *)"EdDSA Seed: [REDACTED (%u bytes)]\n", key->eddsa_seed_len);
         }
     }
      else {
@@ -10700,11 +10989,10 @@ noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uin
         (void)noxtls_debug_printf((const uint8_t *)"\n");
     }
 
-    /* Raw Data (if verbose) */
+    /* Raw Data (if verbose): redact unencrypted private key bytes */
     if((verbose != 0U) && (key->raw_data != NULL)) {
         (void)noxtls_debug_printf((const uint8_t *)"--- Raw Private Key Data ---\n");
-        noxtls_x509_debug_print_hex(NULL, key->raw_data, key->raw_data_len, 1);
-        (void)noxtls_debug_printf((const uint8_t *)"\n");
+        (void)noxtls_debug_printf((const uint8_t *)"[REDACTED (%u bytes)]\n\n", key->raw_data_len);
     }
 
     (void)noxtls_debug_printf((const uint8_t *)"========================================\n");
