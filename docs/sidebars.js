@@ -71,6 +71,7 @@ const sidebars = {
     'ecjpake',
     'cc13xx-accelerator',
     'efr32xg2x-accelerator',
+    'stm32wb-accelerator',
     'tls',
     'dtls13',
     {

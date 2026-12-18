@@ -69,6 +69,7 @@ endif()
 
 if(NOXTLS_CFG_FEATURE_TLS12 AND NOT NOXTLS_CONFIG_STATIC_MEMORY)
     noxtls_lb_add_suite(tls12_loopback_test tls12_loopback_test.c
+        tls12_exporter_rfc5705
         tls12_ecdhe_ecdsa_aes128gcm
         tls12_ecdhe_ecdsa_aes256gcm
         tls12_ecdhe_ecdsa_chacha20
@@ -149,6 +150,10 @@ if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13 AND NOT NOXTLS_CONFIG_S
         unified_maximum_record_payload
         unified_fragmented_transport
         unified_server_fixed_version
+        unified_allow_ok_p384
+        unified_allow_ok_p256
+        unified_allow_bad_suite
+        unified_allow_bad_sig
         unified_handshake_reentry_after_want_write
     )
 endif()
@@ -255,6 +260,7 @@ if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13)
         tls_extension_lists_bounded
         unified_no_tls12_retry_after_tls13_failure
         dtls12_accept_idle_returns
+        tls12_downgrade_canary_rejected
     )
 endif()
 

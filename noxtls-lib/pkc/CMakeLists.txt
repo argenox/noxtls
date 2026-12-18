@@ -66,6 +66,24 @@ if(NOT ESP_PLATFORM AND NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL AND NOXTLS_CFG_FEA
     set(_noxtls_pkc_efr32 ON)
     list(APPEND PKC_SOURCES ${NOXTLS_EFR32_PORT_ECC_SOURCES})
 endif()
+# STM32WB5x PKA: P-256 point multiply (ECDH, key generation), ECDSA P-256 sign / verify and the
+# modular exponentiation platform hook (noxtls_stm32wb_port_ecc.c replaces the default ECC /
+# ECDSA stubs).
+set(_noxtls_pkc_stm32wb OFF)
+if(NOT ESP_PLATFORM AND NOXTLS_CFG_FEATURE_STM32WB_HW_ACCEL)
+    include(${NOXTLS_LIB_ROOT}/vendor/st/stm32wb/noxtls_stm32wb_sources.cmake)
+    set(_noxtls_pkc_stm32wb ON)
+    if(NOXTLS_CFG_FEATURE_BIGNUM)
+        list(APPEND PKC_SOURCES ${NOXTLS_STM32WB_PORT_BN_SOURCES})
+    endif()
+endif()
+# ESP32-S31 ECC / ECDSA engines: P-192/256/384 point multiply, ECDSA sign + verify ports.
+set(_noxtls_pkc_esp32s31 OFF)
+if(NOT ESP_PLATFORM AND NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL AND NOXTLS_CFG_FEATURE_ECC)
+    include(${NOXTLS_LIB_ROOT}/vendor/espressif/esp32s31/noxtls_esp32s31_sources.cmake)
+    set(_noxtls_pkc_esp32s31 ON)
+    list(APPEND PKC_SOURCES ${NOXTLS_ESP32S31_PORT_ECC_SOURCES})
+endif()
 
 # Multiprecision backend shared by classic PKC primitives.
 # NOXTLS_CFG_ED25519_FIELD_MATH preserves legacy Ed25519-over-bignum builds.
@@ -110,6 +128,10 @@ if(NOXTLS_CFG_FEATURE_ECC)
         # nRF54L CRACEN BA414EP port (added once below).
     elseif(_noxtls_pkc_efr32)
         # EFR32xG2x Secure Engine port (added once above).
+    elseif(_noxtls_pkc_stm32wb)
+        list(APPEND PKC_SOURCES ${NOXTLS_STM32WB_PORT_ECC_SOURCES})
+    elseif(_noxtls_pkc_esp32s31)
+        # ESP32-S31 ECC engine port (added once above).
     else()
         if(NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL AND NOXTLS_CFG_FEATURE_NOXV_P256_ACCEL)
             list(APPEND PKC_SOURCES ecc/noxtls_ecc_accel_noxv_port.c)
@@ -127,9 +149,13 @@ if(NOXTLS_CFG_FEATURE_ECDSA)
         else()
             list(APPEND PKC_SOURCES ecdsa/noxtls_ecdsa_accel_port.c)
         endif()
-    elseif(NOT _noxtls_pkc_nrf54 AND NOT _noxtls_pkc_efr32)
+    elseif(NOT _noxtls_pkc_nrf54 AND NOT _noxtls_pkc_efr32 AND NOT _noxtls_pkc_stm32wb AND NOT _noxtls_pkc_esp32s31)
         list(APPEND PKC_SOURCES ecdsa/noxtls_ecdsa_accel_port.c)
     endif()
+endif()
+if(NOXTLS_CFG_FEATURE_ATECC608 AND NOXTLS_CFG_FEATURE_ECC)
+    # Opaque (secure element) ECC keys: ECDSA signing and ECDH through a crypto provider.
+    list(APPEND PKC_SOURCES ecc/noxtls_ecc_opaque.c)
 endif()
 if(NOXTLS_CFG_FEATURE_ECDH)
     list(APPEND PKC_SOURCES ecdh/noxtls_ecdh.c)
@@ -277,6 +303,12 @@ if(_noxtls_pkc_nrf54_link)
 endif()
 if(_noxtls_pkc_efr32)
     target_link_libraries(noxtls_pkc PUBLIC noxtls_efr32)
+endif()
+if(_noxtls_pkc_stm32wb)
+    target_link_libraries(noxtls_pkc PUBLIC noxtls_stm32wb)
+endif()
+if(_noxtls_pkc_esp32s31)
+    target_include_directories(noxtls_pkc PRIVATE ${NOXTLS_ESP32S31_DRIVER_INCLUDES})
 endif()
 if(NOT WIN32)
     target_link_libraries(noxtls_pkc PRIVATE m)

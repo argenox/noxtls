@@ -1411,6 +1411,45 @@
 #define NOXTLS_FEATURE_EFR32XG2X_HW_ACCEL 0
 #endif
 
+/* Enables the Microchip ATECC608B/ATECC608C secure element provider: ECDSA P-256 signing with keys that never leave
+ * the chip (TLS client and server authentication) and TLS ECDHE with chip-generated ephemeral keys, through the
+ * crypto provider interface (noxtls-lib/vendor/microchip/atecc608). Software remains the default path.
+ * Prereq: NOXTLS_FEATURE_ECC=1, NOXTLS_FEATURE_ECDSA=1, NOXTLS_FEATURE_ECDH=1.
+ * Build knob: NOXTLS_CFG_FEATURE_ATECC608.
+ */
+#ifndef NOXTLS_FEATURE_ATECC608
+#define NOXTLS_FEATURE_ATECC608 0
+#endif
+
+/* Uses the ATECC608 random number generator as DRBG entropy input (noxtls_drbg_entropy_accel_port); the CTR-DRBG
+ * stays on top. Exclusive with the nRF54 entropy port.
+ * Prereq: NOXTLS_FEATURE_ATECC608=1.
+ * Build knob: NOXTLS_CFG_FEATURE_ATECC608_ENTROPY.
+ */
+#ifndef NOXTLS_FEATURE_ATECC608_ENTROPY
+#define NOXTLS_FEATURE_ATECC608_ENTROPY 0
+#endif
+
+/* Enables the STM32WB5x (STM32WB50 / WB55 / WB5M, CPU1) hardware backend: AES1 block, ECB/CBC/CTR,
+ * GCM/GMAC and CCM, RNG entropy for the DRBG, PKA P-256 point multiply (also used by ECDH), ECDSA P-256
+ * sign/verify and modular exponentiation, with HSEM locking against the CPU2 wireless stack and software
+ * fallback (noxtls-lib/vendor/st/stm32wb). SHA stays in software (no HASH peripheral).
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ * Build knob: NOXTLS_CFG_FEATURE_STM32WB_HW_ACCEL.
+ */
+#ifndef NOXTLS_FEATURE_STM32WB_HW_ACCEL
+#define NOXTLS_FEATURE_STM32WB_HW_ACCEL 0
+#endif
+
+/* Enables the ESP32-S31 hardware backend: AES-128/256 ECB/CBC/CTR, SHA-256/384/512 block hooks,
+ * P-192/256/384 point multiply and ECDSA sign/verify, with software fallback
+ * (noxtls-lib/vendor/espressif/esp32s31; drivers come from nox-driver-lib).
+ * Build knob: NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL.
+ */
+#ifndef NOXTLS_FEATURE_ESP32S31_HW_ACCEL
+#define NOXTLS_FEATURE_ESP32S31_HW_ACCEL 0
+#endif
+
 /* Enables ARIA cipher family.
  * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
  */

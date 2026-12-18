@@ -73,6 +73,7 @@ set(_x509_audit_tests
     x509_audit_ip_hostname
     x509_audit_crl_semantics
     x509_audit_pem_buffer_size
+    x509_audit_0390_regressions
 )
 if(NOXTLS_CFG_FEATURE_ML_DSA AND NOXTLS_CFG_HAVE_CERT_WRITE)
     list(APPEND _x509_audit_tests x509_audit_mldsa_cert_signature)

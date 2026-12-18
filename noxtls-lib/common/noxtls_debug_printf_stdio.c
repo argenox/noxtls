@@ -72,11 +72,20 @@ static int noxtls_debug_is_hex_byte_format(const char *format)
     int conversions = 0;
 
     while(*p != '\0') {
-        if(*p == ' ') {
+        if((*p == ' ') || (*p == ':') || (*p == '-') || (*p == '\n') || (*p == '\r')) {
             p++;
-        } else if((p[0] == '%') && (p[1] == '0') && (p[2] == '2') && ((p[3] == 'X') || (p[3] == 'x'))) {
-            conversions += 1;
-            p = &p[4];
+        } else if(*p == '%') {
+            const char *q = &p[1];
+            /* Optional '0' flag and decimal field width (e.g. %X, %x, %02X, %2x, %08X). */
+            while((*q >= '0') && (*q <= '9')) {
+                q++;
+            }
+            if((*q == 'X') || (*q == 'x')) {
+                conversions += 1;
+                p = &q[1];
+            } else {
+                return 0;
+            }
         } else {
             return 0;
         }

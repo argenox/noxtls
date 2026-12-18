@@ -30,6 +30,8 @@ if(NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256)
         # nRF54L CRACEN: SHA-224/256 and SHA-384/512 block ports (added once below).
     elseif(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL)
         # EFR32xG2x Secure Engine: SHA-224/256 and SHA-384/512 block ports (added once below).
+    elseif(NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL)
+        # ESP32-S31 SHA engine: SHA-256 and SHA-512 block ports (added once below).
     else()
         if(NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL)
             list(APPEND NOXTLS_HASH_SOURCES sha256/noxtls_sha256_accel_noxv_port.c)
@@ -62,6 +64,12 @@ if(NOXTLS_CFG_FEATURE_EFR32XG2X_HW_ACCEL AND NOT ESP_PLATFORM AND
     include(${NOXTLS_LIB_ROOT}/vendor/silabs/efr32xg2x/noxtls_efr32_sources.cmake)
     list(APPEND NOXTLS_HASH_SOURCES ${NOXTLS_EFR32_PORT_HASH_SOURCES})
     set(_noxtls_hash_efr32 ON)
+endif()
+if(NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL AND NOT ESP_PLATFORM AND
+   (NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256 OR NOXTLS_CFG_FEATURE_SHA384 OR NOXTLS_CFG_FEATURE_SHA512))
+    include(${NOXTLS_LIB_ROOT}/vendor/espressif/esp32s31/noxtls_esp32s31_sources.cmake)
+    list(APPEND NOXTLS_HASH_SOURCES ${NOXTLS_ESP32S31_PORT_HASH_SOURCES})
+    set(_noxtls_hash_esp32s31 ON)
 endif()
 if(NOXTLS_CFG_FEATURE_SHA3)
     list(APPEND NOXTLS_HASH_SOURCES sha3/noxtls_sha3.c)
@@ -99,6 +107,9 @@ if(_noxtls_hash_nrf54)
 endif()
 if(_noxtls_hash_efr32)
     target_link_libraries(noxtls_hash noxtls_efr32)
+endif()
+if(_noxtls_hash_esp32s31)
+    target_include_directories(noxtls_hash PRIVATE ${NOXTLS_ESP32S31_DRIVER_INCLUDES})
 endif()
 
 if(MSVC)

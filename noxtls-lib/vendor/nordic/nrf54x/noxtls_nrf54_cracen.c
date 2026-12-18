@@ -435,16 +435,16 @@ noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
         } else {
             uint32_t primask;
 
+            /*
+             * One power switch for all engines, as in the Nordic drivers: the first user powers every
+             * module, the last one powers them down. Update os_locked, stats, user count and power
+             * state together inside the IRQ-safe section so concurrent ISRs cannot race.
+             */
+            primask = noxtls_nrf54_irq_save();
             if (os_lock != 0U) {
                 s_noxtls_nrf54_os_locked |= modules;
             }
             s_noxtls_nrf54_stats.acquires++;
-            /*
-             * One power switch for all engines, as in the Nordic drivers: the first user powers every
-             * module, the last one powers them down. The count and the switch change together, so an
-             * interrupt that takes another engine in between sees a powered block.
-             */
-            primask = noxtls_nrf54_irq_save();
             if (s_noxtls_nrf54_users == 0U) {
                 noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, NOXTLS_NRF54_MOD_ALL);
             }
@@ -462,17 +462,14 @@ noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
 void noxtls_nrf54_cracen_release_modules(uint32_t modules)
 {
     uint32_t primask;
-    uint8_t os_lock = ((s_noxtls_nrf54_os_locked & modules) != 0U) ? 1U : 0U;
+    uint8_t os_lock = 0U;
 
-    noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, modules);
-    primask = noxtls_nrf54_irq_save();
-    if (s_noxtls_nrf54_users != 0U) {
-        s_noxtls_nrf54_users--;
-        if (s_noxtls_nrf54_users == 0U) {
-            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, 0U);
-        }
+    if ((modules == 0U) || ((modules & ~NOXTLS_NRF54_MOD_ALL) != 0U)) {
+        return;
     }
-    noxtls_nrf54_irq_restore(primask);
+
+    /* Disable interrupts and clear pending events while CRACEN is still powered on. */
+    noxtls_nrf54_wrap_wr(NOXTLS_NRF54_INTENCLR, modules);
     if ((modules & NOXTLS_NRF54_MOD_CM) != 0U) {
         noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
     }
@@ -482,7 +479,20 @@ void noxtls_nrf54_cracen_release_modules(uint32_t modules)
     if ((modules & NOXTLS_NRF54_MOD_PKE) != 0U) {
         noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_PKEIKG);
     }
-    s_noxtls_nrf54_os_locked &= ~modules;
+
+    primask = noxtls_nrf54_irq_save();
+    if ((s_noxtls_nrf54_os_locked & modules) != 0U) {
+        os_lock = 1U;
+        s_noxtls_nrf54_os_locked &= ~modules;
+    }
+    if (s_noxtls_nrf54_users != 0U) {
+        s_noxtls_nrf54_users--;
+        if (s_noxtls_nrf54_users == 0U) {
+            noxtls_nrf54_wrap_wr(NOXTLS_NRF54_ENABLE, 0U);
+        }
+    }
+    noxtls_nrf54_irq_restore(primask);
+
     noxtls_nrf54_engine_give(modules);
     if (os_lock != 0U) {
         s_noxtls_nrf54_port.unlock(s_noxtls_nrf54_port.ctx);
@@ -491,7 +501,19 @@ void noxtls_nrf54_cracen_release_modules(uint32_t modules)
 
 void noxtls_nrf54_cracen_release(void)
 {
-    noxtls_nrf54_cracen_release_modules(s_noxtls_nrf54_lock);
+    uint32_t primask;
+    uint32_t held = 0U;
+
+    /* Legacy single-owner release: only safe when there is a single active owner. */
+    primask = noxtls_nrf54_irq_save();
+    if (s_noxtls_nrf54_users == 1U) {
+        held = s_noxtls_nrf54_lock;
+    }
+    noxtls_nrf54_irq_restore(primask);
+
+    if (held != 0U) {
+        noxtls_nrf54_cracen_release_modules(held);
+    }
 }
 
 const noxtls_nrf54_caps_t *noxtls_nrf54_cracen_caps(void)

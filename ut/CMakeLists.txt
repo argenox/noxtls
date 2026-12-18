@@ -146,7 +146,7 @@ add_test(
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_allocator_policy.py"
 )
 add_test(NAME allocator_policy_checker_self_test
-    COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_allocator_policy.py" --self-test)
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_allocator_policy.py" --self-test)
 # docs/changelog.json is the source of release notes and quality records
 # (pulled into noxtls-oem release packages); keep it valid against its schema.
 add_test(
@@ -212,6 +212,7 @@ if(TARGET noxtls_tls AND TARGET noxtls_cert AND TARGET noxtls_pkc AND
    NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13)
     add_subdirectory(tls_loopback)
     add_subdirectory(x509_parse)
+    add_subdirectory(atecc608)
     add_subdirectory(ram_budget)
     add_subdirectory(static_memory)
     add_subdirectory(multi_context)

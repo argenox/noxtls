@@ -28,6 +28,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CROSSCOMPILING)
         "-DLIBRARY=$<TARGET_FILE:noxtls_common>"
         "-DDEFS=${CMAKE_CURRENT_BINARY_DIR}/abi_defs.txt"
         "-DINCS=${CMAKE_CURRENT_BINARY_DIR}/abi_incs.txt"
+        "-DCFLAGS=${CMAKE_C_FLAGS}"
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/link_check"
         "-DCASE=${_case}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/abi_link_check.cmake")

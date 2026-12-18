@@ -528,6 +528,24 @@ static int t_footprint_report(void)
     return 0;
 }
 
+/** Regression for NX-A13: near-UINT32_MAX sizes must not wrap alignment math. */
+static int t_alloc_size_overflow(void)
+{
+    void *p = NULL;
+    void *r = NULL;
+
+    p = noxtls_malloc((size_t)UINT32_MAX - 1U);
+    LB_CHECK(p == NULL);
+    p = noxtls_malloc(32U);
+    LB_CHECK(p != NULL);
+    r = noxtls_realloc(p, (size_t)UINT32_MAX - 1U);
+    LB_CHECK(r == NULL);
+    r = noxtls_realloc(p, (size_t)UINT32_MAX);
+    LB_CHECK(r == NULL);
+    noxtls_free(p);
+    return 0;
+}
+
 static const lb_test_case_t k_cases[] = {
     { "static_dtls13_psk", t_dtls13_psk },
     { "static_tls13_psk", t_tls13_psk },
@@ -542,6 +560,7 @@ static const lb_test_case_t k_cases[] = {
     { "static_reinit_live_block", t_reinit_live_block },
     { "static_peer_chain_too_deep", t_peer_chain_too_deep },
     { "static_footprint_report", t_footprint_report },
+    { "static_alloc_size_overflow", t_alloc_size_overflow },
 };
 
 int main(int argc, char **argv)

@@ -27,6 +27,7 @@ set(_noxtls_static_cases
     static_reinit_live_block
     static_peer_chain_too_deep
     static_footprint_report
+    static_alloc_size_overflow
 )
 noxtls_lb_add_suite(static_memory_test "${CMAKE_CURRENT_SOURCE_DIR}/static_memory_test.c" ${_noxtls_static_cases})
 set_tests_properties(${_noxtls_static_cases} PROPERTIES LABELS "static_memory")

@@ -526,6 +526,50 @@ static int t_dtls12_accept_idle_returns(void)
 #endif
 }
 
+/* Regression for NX-A16: direct TLS 1.2 resume from TLS 1.3 downgrade must reject DOWNGRD\x01. */
+static int t_downgrade_canary_rejected(void)
+{
+    size_t base = lb_alloc_live_bytes();
+    lb_pair_t pair;
+    uint8_t *ch = NULL;
+    uint8_t *sh = NULL;
+    /* Minimal ClientHello offering 0xC02F (ECDHE-RSA-AES128-GCM-SHA256). */
+    static const uint8_t ch_bytes[] = {
+        0x01, 0x00, 0x00, 0x29,
+        0x03, 0x03,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0x00,
+        0x00, 0x02, 0xC0, 0x2F,
+        0x01, 0x00
+    };
+    /* Minimal ServerHello selecting 0xC02F with RFC 8446 TLS 1.2 downgrade sentinel "DOWNGRD\x01". */
+    static const uint8_t sh_bytes[] = {
+        0x02, 0x00, 0x00, 0x26,
+        0x03, 0x03,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01,
+        0x00,
+        0xC0, 0x2F,
+        0x00
+    };
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS12);
+    cfg.server_auth = LB_AUTH_RSA;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    ch = (uint8_t *)NOXTLS_MALLOC(sizeof(ch_bytes));
+    sh = (uint8_t *)NOXTLS_MALLOC(sizeof(sh_bytes));
+    LB_CHECK((ch != NULL) && (sh != NULL));
+    memcpy(ch, ch_bytes, sizeof(ch_bytes));
+    memcpy(sh, sh_bytes, sizeof(sh_bytes));
+    rc = noxtls_tls12_client_resume_from_tls13_downgrade(pair.client.t12, ch, (uint32_t)sizeof(ch_bytes),
+                                                         sh, (uint32_t)sizeof(sh_bytes));
+    LB_CHECK_EQ(rc, NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER);
+    lb_pair_free(&pair);
+    return lb_expect_no_leak(base, "downgrade canary");
+}
+
 static const lb_test_case_t k_cases[] = {
     { "tls12_heartbeat_relabel_fatal", t_heartbeat_relabel_fatal },
     { "tls12_heartbeat_shaped_app_data", t_heartbeat_shaped_app_data },
@@ -539,6 +583,7 @@ static const lb_test_case_t k_cases[] = {
     { "tls_extension_lists_bounded", t_extension_lists_bounded },
     { "unified_no_tls12_retry_after_tls13_failure", t_unified_no_tls12_retry },
     { "dtls12_accept_idle_returns", t_dtls12_accept_idle_returns },
+    { "tls12_downgrade_canary_rejected", t_downgrade_canary_rejected },
 };
 
 int main(int argc, char **argv)

@@ -302,16 +302,18 @@ static void *noxtls_region_alloc(noxtls_mem_region_t *region, size_t size, noxtl
                                  const char *file, uint32_t line, const char *function)
 {
     size_t span;
+    size_t max_size = (size_t)UINT32_MAX - (size_t)NOXTLS_MEM_REGION_ALIGN - (size_t)NOXTLS_MEM_REGION_BLOCK_HEADER;
     noxtls_region_block_t *block;
 
-    if((region->released != 0U) || (region->kind != NOXTLS_MEM_REGION_ARENA) || (size > (size_t)UINT32_MAX) ||
+    if((region->released != 0U) || (region->kind != NOXTLS_MEM_REGION_ARENA) || (size > max_size) ||
        (size > region->capacity)) {
         noxtls_region_record_failure(operation, (noxtls_mem_failure_reason_t)NOXTLS_MEM_FAILURE_POOL_EXHAUSTED,
                                      region, size, file, line, function);
         return NULL;
     }
     span = NOXTLS_MEM_REGION_ALIGN_UP(size);
-    if((region->capacity - region->top) < (span + NOXTLS_MEM_REGION_BLOCK_HEADER)) {
+    if((span < size) || (span > (size_t)UINT32_MAX) ||
+       ((region->capacity - region->top) < (span + NOXTLS_MEM_REGION_BLOCK_HEADER))) {
         noxtls_region_record_failure(operation, (noxtls_mem_failure_reason_t)NOXTLS_MEM_FAILURE_POOL_EXHAUSTED,
                                      region, size, file, line, function);
         return NULL;
@@ -473,9 +475,19 @@ void *noxtls_realloc_at(void *ptr, size_t size, const char *file, uint32_t line,
                                      region, size, file, line, function);
         return NULL;
     }
+    {
+        size_t max_size = (size_t)UINT32_MAX - (size_t)NOXTLS_MEM_REGION_ALIGN - (size_t)NOXTLS_MEM_REGION_BLOCK_HEADER;
+        if((size > max_size) || (size > region->capacity)) {
+            noxtls_mem_test_record_result(size, NULL);
+            noxtls_region_record_failure((noxtls_mem_operation_t)NOXTLS_MEM_OPERATION_REALLOC,
+                                         (noxtls_mem_failure_reason_t)NOXTLS_MEM_FAILURE_POOL_EXHAUSTED,
+                                         region, size, file, line, function);
+            return NULL;
+        }
+    }
     offset = (size_t)((uintptr_t)block - (uintptr_t)region->base);
     span = NOXTLS_MEM_REGION_ALIGN_UP(size);
-    if(((offset + 1U) == region->last) && (size <= (size_t)UINT32_MAX) &&
+    if(((offset + 1U) == region->last) && (span >= size) && (span <= (size_t)UINT32_MAX) &&
        ((region->capacity - (offset + NOXTLS_MEM_REGION_BLOCK_HEADER)) >= span)) {
         /* Top block: resize in place. */
         uint8_t *payload = (uint8_t *)ptr;
