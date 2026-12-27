@@ -2204,8 +2204,8 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
  */
 static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 {
-    uint8_t diff[ECC_MAX_KEY_SIZE];
-    uint8_t corr[ECC_MAX_KEY_SIZE];
+    uint8_t diff[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t corr[ECC_MAX_KEY_SIZE] = {0};
     uint32_t borrow = 0U;
     uint32_t carry = 0U;
     uint32_t i = 0U;
@@ -2248,8 +2248,8 @@ static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t
 static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t sum[ECC_MAX_KEY_SIZE];
-    uint8_t sub[ECC_MAX_KEY_SIZE];
+    uint8_t sum[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t sub[ECC_MAX_KEY_SIZE] = {0};
     uint32_t carry = 0U;
     uint32_t borrow = 0U;
     uint32_t i = 0U;

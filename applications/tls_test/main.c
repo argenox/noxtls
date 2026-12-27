@@ -201,7 +201,7 @@ static uint32_t tls_test_der_wrap(uint8_t *dst, uint32_t dst_cap, uint8_t tag,
     return total;
 }
 
-static int tls_test_format_gtime(time_t t, uint8_t out[15])
+static int tls_test_format_gtime(time_t t, uint8_t out[16])
 {
     struct tm gm;
 #if defined(_WIN32)
