@@ -159,15 +159,25 @@ static void x509w_oid(x509w_t *w, const uint8_t *oid, uint32_t oid_len)
  */
 static int oid_is_pkcs1_family(const uint8_t *pkcs_oid, uint32_t pkcs_oid_len)
 {
-    /* DER-encoded prefix for 1.2.840.113549.1.1 (rsaEncryption arc minus terminal arc). */
+    /* DER-encoded prefix for 1.2.840.113549.1.1 (rsaEncryption arc minus terminal arc).
+     * Exclude parameterized PKCS#1 OIDs (.7 RSAES-OAEP, .8 MGF1, .9 pSpecified, .10 RSASSA-PSS)
+     * whose AlgorithmIdentifier parameters are structured ASN.1, never ASN.1 NULL. */
     static const uint8_t pkcs1_prefix[] = {
         0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U
     };
+    uint8_t leaf_arc = 0U;
 
-    if((pkcs_oid == NULL) || ((size_t)(pkcs_oid_len) < sizeof(pkcs1_prefix))) {
+    if((pkcs_oid == NULL) || ((size_t)pkcs_oid_len != (sizeof(pkcs1_prefix) + 1U))) {
         return 0;
     }
-    return ((noxtls_ct_equal(pkcs_oid, pkcs1_prefix, sizeof(pkcs1_prefix)) != 0)) ? 1 : 0;
+    if(noxtls_ct_equal(pkcs_oid, pkcs1_prefix, sizeof(pkcs1_prefix)) == 0) {
+        return 0;
+    }
+    leaf_arc = pkcs_oid[sizeof(pkcs1_prefix)];
+    if((leaf_arc == 0x07U) || (leaf_arc == 0x08U) || (leaf_arc == 0x09U) || (leaf_arc == 0x0AU)) {
+        return 0;
+    }
+    return 1;
 }
 
 /**
@@ -393,36 +403,60 @@ static noxtls_return_t x509w_extensions(x509w_t *w, const x509w_ext_req_t *req)
     uint32_t oct_mark = 0U;
 
     if(req->key_usage_bits != 0U) {
-        /* extnValue holds a DER BIT STRING: 03 03 07 <bits 0..7> <bit 8>. */
+        /* X.690 Section 11.2.2 (DER NamedBitList): omit trailing zero bits from KeyUsage BIT STRING. */
         uint8_t ku_bitstr[5];
+        uint32_t ku_len = 0U;
         uint32_t i = 0U;
         uint8_t first_byte = 0U;
+        uint8_t second_byte = 0U;
+
+        if((req->key_usage_bits & (uint16_t)(~0x01FFU)) != 0U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
         for(i = 0U; i < 8U; i += 1U) {
             if((req->key_usage_bits & (uint32_t)(1UL << i)) != 0U) {
                 first_byte = (uint8_t)(first_byte | (uint8_t)(1U << (7U - i)));
             }
         }
+        second_byte = ((req->key_usage_bits & 0x0100U) != 0U) ? 0x80U : 0x00U;
         ku_bitstr[0] = 0x03U; /* BIT STRING */
-        ku_bitstr[1] = 0x03U; /* length: unused-bits + 2 data bytes */
-        ku_bitstr[2] = 0x07U; /* 7 unused bits in final byte (bit 8 only) */
-        ku_bitstr[3] = first_byte;
-        ku_bitstr[4] = ((req->key_usage_bits & 0x100U) != 0U) ? 0x80U : 0x00U;
+        if(second_byte != 0U) {
+            ku_bitstr[1] = 0x03U; /* length: unused-bits + 2 data bytes */
+            ku_bitstr[2] = 0x07U; /* 7 unused bits in final byte (bit 8 only) */
+            ku_bitstr[3] = first_byte;
+            ku_bitstr[4] = second_byte;
+            ku_len = 5U;
+        } else {
+            uint8_t unused = 0U;
+            while((unused < 7U) && ((first_byte & (uint8_t)(1U << unused)) == 0U)) {
+                unused += 1U;
+            }
+            ku_bitstr[1] = 0x02U; /* length: unused-bits + 1 data byte */
+            ku_bitstr[2] = unused;
+            ku_bitstr[3] = first_byte;
+            ku_len = 4U;
+        }
         x509w_ext_begin(w, x509w_oid_key_usage, (uint32_t)sizeof(x509w_oid_key_usage), 0, &ext_mark, &oct_mark);
-        x509w_raw(w, ku_bitstr, (uint32_t)sizeof(ku_bitstr));
+        x509w_raw(w, ku_bitstr, ku_len);
         x509w_ext_end(w, ext_mark, oct_mark);
     }
 
     if((req->san_dns_count > 0U) && (req->san_dns != NULL)) {
         uint32_t i = 0U;
         uint32_t names = 0U;
+        for(i = 0U; i < req->san_dns_count; i += 1U) {
+            if((req->san_dns[i] == NULL) || (req->san_dns[i][0] == 0U)) {
+                return NOXTLS_RETURN_INVALID_PARAM;
+            }
+        }
         x509w_ext_begin(w, x509w_oid_subject_alt_name, (uint32_t)sizeof(x509w_oid_subject_alt_name), 0,
                         &ext_mark, &oct_mark);
         names = x509w_open(w);
-        for(i = 0U; (i < req->san_dns_count) && (req->san_dns[i] != NULL) && (w->err == 0U); i += 1U) {
+        for(i = 0U; (i < req->san_dns_count) && (w->err == 0U); i += 1U) {
             /* dNSName [2] IMPLICIT IA5String: encode as IA5 then retag to context-specific 0x82. */
             uint32_t at = w->len;
             uint32_t n = noxtls_asn1_put_ia5_string(&w->buf[w->len], x509w_room(w), req->san_dns[i]);
-            if(n < 2U) {
+            if(n < 3U) {
                 w->err = 1U;
             } else {
                 w->buf[at] = 0x82U;
@@ -438,22 +472,31 @@ static noxtls_return_t x509w_extensions(x509w_t *w, const x509w_ext_req_t *req)
 
     if(req->basic_constraints_ca >= 0) {
         static const uint8_t ca_true[] = { 0x01U, 0x01U, 0xFFU };
-        static const uint8_t ca_false[] = { 0x01U, 0x01U, 0x00U };
         uint32_t bc = 0U;
-        x509w_ext_begin(w, x509w_oid_basic_constraints, (uint32_t)sizeof(x509w_oid_basic_constraints), 0,
+        int bc_critical = (req->basic_constraints_ca != 0) ? 1 : 0;
+
+        /* RFC 5280 Section 4.2.1.9: pathLenConstraint is forbidden on non-CA certificates. */
+        if((req->basic_constraints_ca == 0) && (req->basic_constraints_path_len >= 0)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        /* RFC 5280 Section 4.2.1.9: CA basicConstraints MUST be marked critical.
+         * X.690 Section 11.5: DEFAULT FALSE cA MUST be omitted in DER. */
+        x509w_ext_begin(w, x509w_oid_basic_constraints, (uint32_t)sizeof(x509w_oid_basic_constraints), bc_critical,
                         &ext_mark, &oct_mark);
         bc = x509w_open(w);
-        x509w_raw(w, (req->basic_constraints_ca != 0) ? ca_true : ca_false, 3U);
-        if(req->basic_constraints_path_len >= 0) {
-            /* pathLenConstraint INTEGER (0..MAX): put_integer strips leading zero bytes and adds
-             * the sign octet when needed. */
-            uint8_t path_be[4];
-            uint32_t path_u = (uint32_t)req->basic_constraints_path_len;
-            path_be[0] = (uint8_t)(path_u >> 24U);
-            path_be[1] = (uint8_t)(path_u >> 16U);
-            path_be[2] = (uint8_t)(path_u >> 8U);
-            path_be[3] = (uint8_t)path_u;
-            x509w_commit(w, noxtls_asn1_put_integer(&w->buf[w->len], x509w_room(w), path_be, (uint32_t)sizeof(path_be)));
+        if(req->basic_constraints_ca != 0) {
+            x509w_raw(w, ca_true, 3U);
+            if(req->basic_constraints_path_len >= 0) {
+                /* pathLenConstraint INTEGER (0..MAX): put_integer strips leading zero bytes and adds
+                 * the sign octet when needed. */
+                uint8_t path_be[4];
+                uint32_t path_u = (uint32_t)req->basic_constraints_path_len;
+                path_be[0] = (uint8_t)(path_u >> 24U);
+                path_be[1] = (uint8_t)(path_u >> 16U);
+                path_be[2] = (uint8_t)(path_u >> 8U);
+                path_be[3] = (uint8_t)path_u;
+                x509w_commit(w, noxtls_asn1_put_integer(&w->buf[w->len], x509w_room(w), path_be, (uint32_t)sizeof(path_be)));
+            }
         }
         x509w_close(w, bc, 0x30U);
         x509w_ext_end(w, ext_mark, oct_mark);
@@ -557,6 +600,24 @@ static noxtls_return_t x509w_generate_cert(const x509w_cert_req_t *r, uint8_t *o
     uint32_t sig_len = 0U;
 
     *sign_rc = NOXTLS_RETURN_SUCCESS;
+
+    /* RFC 5280 Section 4.1.2.2: serialNumber MUST be a positive integer of at most 20 octets
+     * (including any DER leading 0x00 sign byte). */
+    {
+        const uint8_t *sp = r->serial;
+        uint32_t sl = r->serial_len;
+        while((sl > 0U) && (*sp == 0x00U)) {
+            sp = &sp[1];
+            sl -= 1U;
+        }
+        if(sl == 0U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        if((sl + (((*sp & 0x80U) != 0U) ? 1U : 0U)) > 20U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+    }
+
     x509w_init(&w, out_der, out_max);
     cert = x509w_open(&w);
     tbs = x509w_open(&w);

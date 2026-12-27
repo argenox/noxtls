@@ -25,6 +25,9 @@
 #include <string.h>
 
 #include "certificates.h"
+#include "asn1.h"
+#include "utility/base64.h"
+#include "pkc/rsa/noxtls_rsa.h"
 #include "pkc/ed25519/noxtls_ed25519.h"
 #if NOXTLS_FEATURE_ML_DSA
 #include "pkc/mldsa/noxtls_mldsa.h"
@@ -1256,7 +1259,11 @@ static int t_mldsa_cert_signature(void)
         static const uint8_t serial[] = { 0x01 };
         cat(s_mldsa_pkcs8, &k8, ver, sizeof(ver));
         cat(s_mldsa_pkcs8, &k8, alg, alg_len);
-        k8 += tlv(&s_mldsa_pkcs8[k8], 0x04U, s_mldsa_sk, sk_len);
+        /* RFC 9881 ML-DSA-PrivateKey CHOICE (expandedKey OCTET STRING) inside PKCS#8 privateKey OCTET STRING. */
+        {
+            uint32_t inner_len = tlv(&s_mldsa_pkcs8[k8], 0x04U, s_mldsa_sk, sk_len);
+            k8 += tlv(&s_mldsa_pkcs8[k8], 0x04U, &s_mldsa_pkcs8[k8], inner_len);
+        }
         k8 = tlv(s_mldsa_pkcs8, 0x30U, s_mldsa_pkcs8, k8);
         name_len = name_cn(name, "pq");
         LB_CHECK_OK(noxtls_x509_certificate_generate_self_signed_ex(serial, sizeof(serial), name, name_len, name, name_len,
@@ -1492,6 +1499,748 @@ static int t_audit_0390_regressions(void)
     return lb_expect_no_leak(base, "0.3.90 audit regressions");
 }
 
+/* ------------------------------------------------------------------------- */
+/* Round 2 audit regressions (NX-B28..B33, NX-B51..B53, NX-B59)              */
+/* ------------------------------------------------------------------------- */
+
+static int t_audit_r2_regressions(void)
+{
+    static const uint8_t oid_aki[] = { 0x55, 0x1D, 0x23 };
+    static const uint8_t oid_ski[] = { 0x55, 0x1D, 0x0E };
+    static const uint8_t oid_idp[] = { 0x55, 0x1D, 0x1C };
+    static const uint8_t k_exp_validity[] = {
+        0x30, 0x1E,
+        0x17, 0x0D, '2','0','0','1','0','1','0','0','0','0','0','0','Z',
+        0x17, 0x0D, '2','2','0','1','0','1','0','0','0','0','0','0','Z'
+    };
+    static const uint8_t k_this_upd[] = { 0x17, 0x0D, '2','5','0','1','0','1','0','0','0','0','0','0','Z' };
+    static const uint8_t k_next_upd[] = { 0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z' };
+    uint8_t e[512];
+    uint8_t ce[512];
+    uint8_t nc[300];
+    uint32_t n = 0U;
+    size_t base = lb_alloc_live_bytes();
+
+    /* --- NX-B28: Silent ASN.1 length-decode 0 bypass --- */
+    {
+        /* TBSCertList ending with bare truncated 0x30 (no length octet) and indefinite 0x30 0x80. */
+        static const uint8_t crl_v2[] = { 0x02, 0x01, 0x01 };
+        uint8_t bad_tails[2][2] = { { 0x30U, 0x00U }, { 0x30U, 0x80U } };
+        uint32_t bad_lens[2] = { 1U, 2U };
+        uint32_t t;
+        for(t = 0U; t < 2U; t++) {
+            uint32_t cl;
+            n = 0U;
+            cat(s_tbs, &n, crl_v2, sizeof(crl_v2));
+            n += sig_alg(&s_tbs[n], 1);
+            n += name_cn(&s_tbs[n], "CRoot");
+            cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
+            cat(s_tbs, &n, k_next_upd, sizeof(k_next_upd));
+            cat(s_tbs, &n, bad_tails[t], bad_lens[t]);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            cl = sign_wrap(s_crl_buf[0], s_tbs, n, 1);
+            LB_CHECK(parse_crl(0U, cl) != NOXTLS_RETURN_SUCCESS);
+        }
+        free_crls();
+    }
+
+    /* --- NX-B29: CRL serial positive/negative sign collision & negative normalization --- */
+    {
+        /* Build CRL with revoked serials: -128 (0x80) and non-minimal -127 (0xFF 0x81). */
+        static const uint8_t crl_v2[] = { 0x02, 0x01, 0x01 };
+        static const uint8_t s_neg128[] = { 0x02, 0x01, 0x80 };
+        static const uint8_t s_neg127_nonmin[] = { 0x02, 0x02, 0xFF, 0x81 };
+        uint8_t list[256];
+        uint32_t ln = 0U;
+        uint8_t ent[64];
+        uint32_t en = 0U;
+        uint32_t cl;
+
+        cat(ent, &en, s_neg128, sizeof(s_neg128));
+        cat(ent, &en, k_this_upd, sizeof(k_this_upd));
+        ln += tlv(&list[ln], 0x30U, ent, en);
+        en = 0U;
+        cat(ent, &en, s_neg127_nonmin, sizeof(s_neg127_nonmin));
+        cat(ent, &en, k_this_upd, sizeof(k_this_upd));
+        ln += tlv(&list[ln], 0x30U, ent, en);
+
+        n = 0U;
+        cat(s_tbs, &n, crl_v2, sizeof(crl_v2));
+        n += sig_alg(&s_tbs[n], 1);
+        n += name_cn(&s_tbs[n], "Root");
+        cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
+        cat(s_tbs, &n, k_next_upd, sizeof(k_next_upd));
+        n += tlv(&s_tbs[n], 0x30U, list, ln);
+        n = tlv(s_tbs, 0x30U, s_tbs, n);
+        cl = sign_wrap(s_crl_buf[0], s_tbs, n, 1);
+        LB_CHECK_OK(parse_crl(0U, cl));
+
+        /* Build a certificate whose serial is +128 (0x00 0x80) -> must NOT match -128 (0x80). */
+        {
+            static const uint8_t ver[] = { 0xA0, 0x03, 0x02, 0x01, 0x02 };
+            static const uint8_t ser_pos128[] = { 0x02, 0x02, 0x00, 0x80 };
+            static const uint8_t ser_neg127[] = { 0x02, 0x01, 0x81 };
+            static const uint8_t val[] = {
+                0x30, 0x1E,
+                0x17, 0x0D, '2','5','0','1','0','1','0','0','0','0','0','0','Z',
+                0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z'
+            };
+            n = 0U;
+            cat(s_tbs, &n, ver, sizeof(ver));
+            cat(s_tbs, &n, ser_pos128, sizeof(ser_pos128));
+            n += sig_alg(&s_tbs[n], 1);
+            n += name_cn(&s_tbs[n], "Root");
+            cat(s_tbs, &n, val, sizeof(val));
+            n += name_cn(&s_tbs[n], "pos128");
+            n += spki(&s_tbs[n], 9);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            s_cert_len[1] = sign_wrap(s_cert_buf[1], s_tbs, n, 1);
+            (void)noxtls_x509_certificate_init(&s_certs[1]);
+            LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[1], s_cert_buf[1], s_cert_len[1]));
+            LB_CHECK_EQ(noxtls_x509_crl_serial_is_revoked(&s_crl[0], &s_certs[1]), 0);
+            (void)noxtls_x509_certificate_free(&s_certs[1]);
+
+            /* Canonical -127 (0x81) MUST match non-minimal -127 (0xFF 0x81) in CRL. */
+            n = 0U;
+            cat(s_tbs, &n, ver, sizeof(ver));
+            cat(s_tbs, &n, ser_neg127, sizeof(ser_neg127));
+            n += sig_alg(&s_tbs[n], 1);
+            n += name_cn(&s_tbs[n], "Root");
+            cat(s_tbs, &n, val, sizeof(val));
+            n += name_cn(&s_tbs[n], "neg127");
+            n += spki(&s_tbs[n], 9);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            s_cert_len[1] = sign_wrap(s_cert_buf[1], s_tbs, n, 1);
+            (void)noxtls_x509_certificate_init(&s_certs[1]);
+            LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[1], s_cert_buf[1], s_cert_len[1]));
+            LB_CHECK_EQ(noxtls_x509_crl_serial_is_revoked(&s_crl[0], &s_certs[1]), 1);
+            (void)noxtls_x509_certificate_free(&s_certs[1]);
+        }
+        free_crls();
+    }
+
+    /* --- NX-B30: Bounded DFS backtracking (cross-signed rollover) & 2-cycle (A <-> B) --- */
+    {
+        cspec_t c;
+        /* RootOld (slot 0, EXPIRED, key 1), RootNew (slot 1, valid, key 2). */
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "RootOld"; c.subject_cn = "RootOld";
+        c.validity = k_exp_validity; c.validity_len = sizeof(k_exp_validity);
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 1; c.signer_key = 1; c.serial = 1;
+        LB_CHECK_OK(make(0U, &c));
+
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "RootNew"; c.subject_cn = "RootNew";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 2; c.signer_key = 2; c.serial = 2;
+        LB_CHECK_OK(make(1U, &c));
+
+        /* Cross-signed intermediates: slot 2 (CrossCA -> RootOld [expired]), slot 3 (CrossCA -> RootNew [valid]). */
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "RootOld"; c.subject_cn = "CrossCA";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 3; c.signer_key = 1; c.serial = 3;
+        LB_CHECK_OK(make(2U, &c));
+
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "RootNew"; c.subject_cn = "CrossCA";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 3; c.signer_key = 2; c.serial = 4;
+        LB_CHECK_OK(make(3U, &c));
+
+        /* Leaf (slot 4) signed by CrossCA (key 3). */
+        LB_CHECK_OK(make_leaf(4U, "CrossCA", 3, "rollover.example", NULL, 0U));
+        {
+            static const uint32_t pres_roll[] = { 2U, 3U };  /* expired path FIRST */
+            static const uint32_t anch_roll[] = { 0U, 1U };
+            LB_CHECK_OK(verify(4U, pres_roll, 2U, anch_roll, 2U));
+        }
+
+        /* 2-cycle: CycleA (slot 5, issuer CycleB) <-> CycleB (slot 6, issuer CycleA), plus valid CycleA->RootNew (slot 7). */
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "CycleB"; c.subject_cn = "CycleA";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 4; c.signer_key = 5; c.serial = 5;
+        LB_CHECK_OK(make(5U, &c));
+
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "CycleA"; c.subject_cn = "CycleB";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 5; c.signer_key = 4; c.serial = 6;
+        LB_CHECK_OK(make(6U, &c));
+
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "RootNew"; c.subject_cn = "CycleA";
+        c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+        c.subj_key = 4; c.signer_key = 2; c.serial = 7;
+        LB_CHECK_OK(make(7U, &c));
+
+        LB_CHECK_OK(make_leaf(8U, "CycleA", 4, "cycle.example", NULL, 0U));
+        {
+            static const uint32_t pres_cyc_only[] = { 5U, 6U };
+            static const uint32_t pres_cyc_plus_ok[] = { 5U, 6U, 7U };
+            static const uint32_t anch_new[] = { 1U };
+            LB_CHECK_EQ(verify(8U, pres_cyc_only, 2U, anch_new, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+            LB_CHECK_OK(verify(8U, pres_cyc_plus_ok, 3U, anch_new, 1U));
+        }
+        free_all();
+    }
+
+    /* --- NX-B31: RSA private key import validation & anti-truncation --- */
+#if NOXTLS_FEATURE_RSA
+    {
+        x509_private_key_t pk;
+        rsa_key_t rk;
+        /* Control: valid loopback RSA key converts cleanly. */
+        LB_CHECK_OK(noxtls_x509_private_key_init(&pk));
+        LB_CHECK_OK(noxtls_x509_private_key_parse_der(&pk, lb_rsa_server_key, lb_rsa_server_key_len));
+        LB_CHECK_OK(noxtls_x509_private_key_to_rsa_key(&pk, &rk));
+        (void)noxtls_rsa_key_free(&rk);
+
+        /* Corrupt CRT dp (flip 1 bit) -> must fail CRT consistency check. */
+        pk.rsa_exponent1[pk.rsa_exponent1_len - 1U] ^= 0x01U;
+        LB_CHECK(noxtls_x509_private_key_to_rsa_key(&pk, &rk) != NOXTLS_RETURN_SUCCESS);
+        pk.rsa_exponent1[pk.rsa_exponent1_len - 1U] ^= 0x01U;
+
+        /* Corrupt CRT qi (flip 1 bit) -> must fail CRT consistency check. */
+        pk.rsa_coefficient[pk.rsa_coefficient_len - 1U] ^= 0x01U;
+        LB_CHECK(noxtls_x509_private_key_to_rsa_key(&pk, &rk) != NOXTLS_RETURN_SUCCESS);
+        pk.rsa_coefficient[pk.rsa_coefficient_len - 1U] ^= 0x01U;
+
+        /* Corrupt prime p (flip 1 bit so p*q != n) -> must fail. */
+        pk.rsa_prime1[pk.rsa_prime1_len - 1U] ^= 0x02U;
+        LB_CHECK(noxtls_x509_private_key_to_rsa_key(&pk, &rk) != NOXTLS_RETURN_SUCCESS);
+        pk.rsa_prime1[pk.rsa_prime1_len - 1U] ^= 0x02U;
+
+        /* Oversized modulus (257 bytes with leading 0x01, not 0x00) -> must fail, never truncate. */
+        {
+            uint8_t bad_mod[257];
+            uint8_t *orig_mod = pk.rsa_modulus;
+            uint32_t orig_len = pk.rsa_modulus_len;
+            memset(bad_mod, 0x55, sizeof(bad_mod));
+            bad_mod[0] = 0x01U;
+            bad_mod[256] = 0x01U;
+            pk.rsa_modulus = bad_mod;
+            pk.rsa_modulus_len = sizeof(bad_mod);
+            LB_CHECK(noxtls_x509_private_key_to_rsa_key(&pk, &rk) != NOXTLS_RETURN_SUCCESS);
+            pk.rsa_modulus = orig_mod;
+            pk.rsa_modulus_len = orig_len;
+        }
+        (void)noxtls_x509_private_key_free(&pk);
+
+        /* Malformed PKCS#1: version != 0, trailing bytes, or truncated CRT fields must fail parse. */
+        {
+            static const uint8_t pkcs1_v1[] = {
+                0x30, 0x0E, 0x02, 0x01, 0x01, 0x02, 0x01, 0x03, 0x02, 0x01, 0x03, 0x02, 0x01, 0x03, 0x00, 0x00
+            };
+            static const uint8_t pkcs1_trunc_crt[] = {
+                0x30, 0x0F, 0x02, 0x01, 0x00,
+                0x02, 0x01, 0x15, 0x02, 0x01, 0x05, 0x02, 0x01, 0x05,
+                0x02, 0x01, 0x03 /* p present, q..qi missing */
+            };
+            static const uint8_t pkcs1_trailing[] = {
+                0x30, 0x0C, 0x02, 0x01, 0x00, 0x02, 0x01, 0x15, 0x02, 0x01, 0x05, 0x02, 0x01, 0x05, 0xFF
+            };
+            LB_CHECK_OK(noxtls_x509_private_key_init(&pk));
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, pkcs1_v1, sizeof(pkcs1_v1)) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, pkcs1_trunc_crt, sizeof(pkcs1_trunc_crt)) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, pkcs1_trailing, sizeof(pkcs1_trailing)) != NOXTLS_RETURN_SUCCESS);
+            (void)noxtls_x509_private_key_free(&pk);
+        }
+    }
+#endif
+
+    /* --- NX-B32: Name Constraints (empty rfc822Name exclude & malformed directoryName fail closed) --- */
+    {
+        static const uint32_t anch[] = { 0U };
+        static const uint32_t pres[] = { 2U };
+        uint32_t ncl;
+
+        LB_RUN(make_root());
+        /* Empty excluded rfc822Name (0x81 0x00) must exclude user@example.com. */
+        ncl = nc_one(nc, 1, 1, 0x81U, NULL, 0U);
+        LB_RUN(make_nc_sub(nc, ncl));
+        {
+            uint8_t sv[64];
+            uint32_t sn = tlv(sv, 0x81U, (const uint8_t *)"user@example.com", 16U);
+            sn = tlv(sv, 0x30U, sv, sn);
+            n = ext(e, k_oid_san, sizeof(k_oid_san), 0, sv, sn);
+            LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+            LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+        }
+
+        /* Malformed directoryName (0xA4) inside CA nameConstraints must fail at parse time. */
+        {
+            static const uint8_t bad_dn[] = { 0x02, 0x01, 0x05 };
+            cspec_t c;
+            ncl = nc_one(nc, 1, 1, 0xA4U, bad_dn, sizeof(bad_dn));
+            memset(&c, 0, sizeof(c));
+            c.issuer_cn = "Root"; c.subject_cn = "BadNC";
+            c.exts = ce; c.exts_len = ca_exts(ce, nc, ncl);
+            c.subj_key = 2; c.signer_key = 1; c.serial = 31;
+            LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+        }
+
+        /* Malformed SAN directoryName (trailing byte or bad RDN) under excluded directoryName must fail closed. */
+        {
+            uint8_t excl_dn[64];
+            uint32_t excl_dn_len = name_cn(excl_dn, "Forbidden");
+            uint8_t bad_san_dn[80];
+            uint32_t bsn = name_cn(bad_san_dn, "Allowed");
+            uint8_t sv[128];
+            uint32_t sn;
+
+            ncl = nc_one(nc, 1, 1, 0xA4U, excl_dn, excl_dn_len);
+            LB_RUN(make_nc_sub(nc, ncl));
+
+            /* Case A: trailing byte after Name SEQUENCE inside [4] directoryName. */
+            bad_san_dn[bsn++] = 0x00U;
+            sn = tlv(sv, 0xA4U, bad_san_dn, bsn);
+            sn = tlv(sv, 0x30U, sv, sn);
+            n = ext(e, k_oid_san, sizeof(k_oid_san), 0, sv, sn);
+            LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+            LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+
+            /* Case B: malformed RDN (INTEGER instead of SET) inside SAN directoryName. */
+            {
+                static const uint8_t bad_rdn_name[] = { 0x30, 0x03, 0x02, 0x01, 0x05 };
+                sn = tlv(sv, 0xA4U, bad_rdn_name, sizeof(bad_rdn_name));
+                sn = tlv(sv, 0x30U, sv, sn);
+                n = ext(e, k_oid_san, sizeof(k_oid_san), 0, sv, sn);
+                LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+                LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+            }
+        }
+        free_all();
+    }
+
+    /* --- NX-B33: Base64 overflow, bounded _ex APIs & RFC 4648 Section 3.5 non-zero padding bits --- */
+    {
+        uint8_t out[16];
+        const uint8_t in3[3] = { 'a', 'b', 'c' };
+        /* Overflow guard before encoding. */
+        LB_CHECK_EQ(noxtls_base64_encode(in3, 0xC0000000U, out), -1);
+        LB_CHECK_EQ(noxtls_base64_encode(in3, BASE64_MAX_ENCODE_INPUT_LEN + 1U, out), -1);
+        /* Bounded encode_ex. */
+        memset(out, 0xAA, sizeof(out));
+        LB_CHECK_EQ(noxtls_base64_encode_ex(in3, 3U, out, 3U), -1);
+        LB_CHECK_EQ(out[0], 0xAAU);
+        LB_CHECK_EQ(noxtls_base64_encode_ex(in3, 3U, out, 4U), 4);
+        LB_CHECK(memcmp(out, "YWJj", 4U) == 0);
+        /* Bounded decode_ex. */
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"YWJj", 4U, out, 2U), -1);
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"YWJj", 4U, out, 3U), 3);
+        LB_CHECK(memcmp(out, "abc", 3U) == 0);
+        /* Non-zero trailing pad bits rejected; canonical zero pad bits accepted. */
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"AB==", 4U, out, sizeof(out)), -1);
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"AA==", 4U, out, sizeof(out)), 1);
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"AAB=", 4U, out, sizeof(out)), -1);
+        LB_CHECK_EQ(noxtls_base64_decode_ex((const uint8_t *)"AAA=", 4U, out, sizeof(out)), 2);
+    }
+
+    /* --- NX-B51: Extensions (A3 01 FF, empty 04 00, duplicates, AKI/SKI, non-CA pathLen), PKCS#8/SEC1 & self-issued pathLen --- */
+    {
+        cspec_t c;
+        LB_RUN(make_root());
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "Root"; c.subject_cn = "ext-tests";
+        c.subj_key = 9; c.signer_key = 1; c.serial = 41;
+
+        /* 1-byte [3] wrapper A3 01 FF must fail. */
+        {
+            static const uint8_t one_byte[] = { 0xFF };
+            c.exts = one_byte; c.exts_len = 1U; c.exts_raw = 1;
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+            c.exts_raw = 0;
+        }
+        /* Empty 04 00 extnValue on recognized extension (basicConstraints / keyUsage) must fail. */
+        c.exts = e;
+        c.exts_len = ext(e, k_oid_bc, sizeof(k_oid_bc), 0, NULL, 0U);
+        LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+        c.exts_len = ext(e, k_oid_ku, sizeof(k_oid_ku), 0, NULL, 0U);
+        LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+
+        /* Duplicate unknown non-critical extension OID must fail. */
+        {
+            static const uint8_t null_el[] = { 0x05, 0x00 };
+            n = ext(e, k_oid_unknown, sizeof(k_oid_unknown), 0, null_el, sizeof(null_el));
+            n += ext(&e[n], k_oid_unknown, sizeof(k_oid_unknown), 0, null_el, sizeof(null_el));
+            c.exts_len = n;
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+        }
+        /* Critical AKI, malformed AKI, critical SKI, malformed SKI must fail. */
+        {
+            static const uint8_t good_aki[] = { 0x30, 0x06, 0x80, 0x04, 0x01, 0x02, 0x03, 0x04 };
+            static const uint8_t bad_aki[] = { 0x30, 0x04, 0x80, 0x02, 0x01, 0x02, 0xFF };
+            static const uint8_t good_ski[] = { 0x04, 0x04, 0x01, 0x02, 0x03, 0x04 };
+            static const uint8_t bad_ski[] = { 0x04, 0x00 };
+            c.exts_len = ext(e, oid_aki, sizeof(oid_aki), 1, good_aki, sizeof(good_aki));
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+            c.exts_len = ext(e, oid_aki, sizeof(oid_aki), 0, bad_aki, sizeof(bad_aki));
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+            c.exts_len = ext(e, oid_ski, sizeof(oid_ski), 1, good_ski, sizeof(good_ski));
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+            c.exts_len = ext(e, oid_ski, sizeof(oid_ski), 0, bad_ski, sizeof(bad_ski));
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+        }
+        /* pathLenConstraint on non-CA (cA omitted / FALSE) must fail. */
+        {
+            static const uint8_t nonca_path0[] = { 0x30, 0x03, 0x02, 0x01, 0x00 };
+            c.exts_len = ext(e, k_oid_bc, sizeof(k_oid_bc), 1, nonca_path0, sizeof(nonca_path0));
+            LB_CHECK(make(1U, &c) != NOXTLS_RETURN_SUCCESS);
+        }
+        /* Self-issued intermediate exempt from pathLenConstraint (RFC 5280 6.1.4(l)). */
+        {
+            static const uint32_t anch[] = { 0U };
+            static const uint32_t pres[] = { 2U };
+            uint8_t rext[128];
+            uint32_t rn = 0U;
+            rn += ext(&rext[rn], k_oid_bc, sizeof(k_oid_bc), 1, k_bc_ca_path0, sizeof(k_bc_ca_path0));
+            rn += ext(&rext[rn], k_oid_ku, sizeof(k_oid_ku), 1, k_ku_ca, sizeof(k_ku_ca));
+            memset(&c, 0, sizeof(c));
+            c.issuer_cn = "PathRoot"; c.subject_cn = "PathRoot";
+            c.exts = rext; c.exts_len = rn;
+            c.subj_key = 1; c.signer_key = 1; c.serial = 42;
+            LB_CHECK_OK(make(0U, &c));
+            /* Self-issued intermediate (Issuer == Subject == "PathRoot", new key 2). */
+            memset(&c, 0, sizeof(c));
+            c.issuer_cn = "PathRoot"; c.subject_cn = "PathRoot";
+            c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+            c.subj_key = 2; c.signer_key = 1; c.serial = 43;
+            LB_CHECK_OK(make(2U, &c));
+            LB_CHECK_OK(make_leaf(1U, "PathRoot", 2, "leaf.example", NULL, 0U));
+            LB_CHECK_OK(verify(1U, pres, 1U, anch, 1U));
+            /* Non-self-issued intermediate under pathLen=0 root MUST still fail. */
+            memset(&c, 0, sizeof(c));
+            c.issuer_cn = "PathRoot"; c.subject_cn = "NonSelfSub";
+            c.exts = ce; c.exts_len = ca_exts(ce, NULL, 0U);
+            c.subj_key = 2; c.signer_key = 1; c.serial = 44;
+            LB_CHECK_OK(make(2U, &c));
+            LB_CHECK_OK(make_leaf(1U, "NonSelfSub", 2, "leaf.example", NULL, 0U));
+            LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+        }
+        /* PKCS#8 mismatched OID & SEC1 malformed optional / missing curve OID. */
+        {
+            x509_private_key_t pk;
+            ecc_key_t ek;
+            /* PKCS#8 with id-ecPublicKey OID wrapping a PKCS#1 RSA blob -> MUST fail. */
+            static const uint8_t p8_mismatch[] = {
+                0x30, 0x20,
+                0x02, 0x01, 0x00,
+                0x30, 0x09, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+                0x04, 0x10, 0x30, 0x0E, 0x02, 0x01, 0x00, 0x02, 0x01, 0x15, 0x02, 0x01, 0x05, 0x02, 0x01, 0x05
+            };
+            /* SEC1 with malformed [0] parameters (truncated) -> MUST fail parse. */
+            static const uint8_t sec1_bad_opt[] = {
+                0x30, 0x29, 0x02, 0x01, 0x01,
+                0x04, 0x20,
+                1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,
+                0xA0, 0x02, 0x06, 0x05 /* truncated OID */
+            };
+            /* SEC1 without [0] curve OID -> to_ecc_key MUST fail (no silent P-256 default). */
+            static const uint8_t sec1_no_curve[] = {
+                0x30, 0x25, 0x02, 0x01, 0x01,
+                0x04, 0x20,
+                1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+            };
+            LB_CHECK_OK(noxtls_x509_private_key_init(&pk));
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, p8_mismatch, sizeof(p8_mismatch)) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, sec1_bad_opt, sizeof(sec1_bad_opt)) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK_OK(noxtls_x509_private_key_parse_der(&pk, sec1_no_curve, sizeof(sec1_no_curve)));
+            LB_CHECK(noxtls_x509_private_key_to_ecc_key(&pk, &ek) != NOXTLS_RETURN_SUCCESS);
+            (void)noxtls_x509_private_key_free(&pk);
+        }
+        free_all();
+    }
+
+    /* --- NX-B52: CRL AKI rollover, DP reasons/cRLIssuer, v1 CRL extensions, missing nextUpdate, empty issuer DN, PEM caps --- */
+    {
+        static const uint32_t anch[] = { 0U };
+        static const uint8_t ski_new[] = { 0x04, 0x04, 0xAA, 0xBB, 0xCC, 0xDD };
+        static const uint8_t aki_old[] = { 0x30, 0x06, 0x80, 0x04, 0x11, 0x22, 0x33, 0x44 };
+        static const uint8_t aki_new[] = { 0x30, 0x06, 0x80, 0x04, 0xAA, 0xBB, 0xCC, 0xDD };
+        cspec_t c;
+        uint32_t l0, l1;
+
+        /* Root (slot 0, key KEY_EC) with SKI = AABBCCDD. */
+        n = ext(e, oid_ski, sizeof(oid_ski), 0, ski_new, sizeof(ski_new));
+        memset(&c, 0, sizeof(c));
+        c.issuer_cn = "CRoot"; c.subject_cn = "CRoot";
+        c.exts = ce; c.exts_len = ca_exts(ce, e, n);
+        c.subj_key = KEY_EC; c.signer_key = KEY_EC; c.serial = 1;
+        LB_CHECK_OK(make(0U, &c));
+        LB_CHECK_OK(make_leaf(1U, "CRoot", KEY_EC, "leaf.example", NULL, 0U));
+
+        /* CRL 0: same issuer DN, old AKI (11223344), signed with DIFFERENT key (key 3 -> bad sig against Root!). */
+        {
+            static const uint8_t crl_v2[] = { 0x02, 0x01, 0x01 };
+            uint8_t cext[64];
+            uint32_t cen = ext(cext, oid_aki, sizeof(oid_aki), 0, aki_old, sizeof(aki_old));
+            cen = tlv(cext, 0x30U, cext, cen);
+            n = 0U;
+            cat(s_tbs, &n, crl_v2, sizeof(crl_v2));
+            n += sig_alg(&s_tbs[n], 3);
+            n += name_cn(&s_tbs[n], "CRoot");
+            cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
+            cat(s_tbs, &n, k_next_upd, sizeof(k_next_upd));
+            n += tlv(&s_tbs[n], 0xA0U, cext, cen);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            l0 = sign_wrap(s_crl_buf[0], s_tbs, n, 3);
+            LB_CHECK_OK(parse_crl(0U, l0));
+        }
+        /* CRL 1: same issuer DN, matching AKI (AABBCCDD), signed by Root (KEY_EC). */
+        n = ext(e, oid_aki, sizeof(oid_aki), 0, aki_new, sizeof(aki_new));
+        l1 = build_crl(1U, NULL, 0U, "491231235959Z", NULL, 0U, NULL, 0U, e, n);
+        LB_CHECK_OK(parse_crl(1U, l1));
+        s_crl[0].next = &s_crl[1];
+        /* Must skip CRL 0 (AKI mismatch) and succeed with CRL 1! */
+        LB_CHECK_OK(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 1U, NULL));
+        free_crls();
+
+        /* DP entry carrying reasons [1] (0x81) must NOT match an IDP CRL. */
+        {
+            static const uint8_t idp_uri[] = {
+                0x30, 0x16, 0xA0, 0x14, 0xA0, 0x12,
+                0x86, 0x10, 'h','t','t','p',':','/','/','c','.','t','/','1','.','c','r','l'
+            };
+            static const uint8_t cdp_with_reasons[] = {
+                0x30, 0x1B,
+                0x30, 0x19,
+                0xA0, 0x14, 0xA0, 0x12,
+                0x86, 0x10, 'h','t','t','p',':','/','/','c','.','t','/','1','.','c','r','l',
+                0x81, 0x01, 0x00 /* reasons [1] IMPLICIT ReasonFlags */
+            };
+            n = ext(e, k_oid_crldp, sizeof(k_oid_crldp), 0, cdp_with_reasons, sizeof(cdp_with_reasons));
+            LB_CHECK_OK(make_leaf(1U, "CRoot", KEY_EC, "dp-reasons.example", e, n));
+            n = ext(e, oid_idp, sizeof(oid_idp), 1, idp_uri, sizeof(idp_uri));
+            l0 = build_crl(0U, NULL, 0U, "491231235959Z", NULL, 0U, NULL, 0U, e, n);
+            LB_CHECK_OK(parse_crl(0U, l0));
+            LB_CHECK_EQ(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 1U, NULL), NOXTLS_RETURN_CRL_VERIFY_FAILED);
+            free_crls();
+        }
+
+        /* v1 CRL with crlExtensions MUST fail parse; CRL missing nextUpdate MUST fail as expired. */
+        {
+            uint8_t cext[64];
+            uint32_t cen = ext(cext, oid_aki, sizeof(oid_aki), 0, aki_new, sizeof(aki_new));
+            cen = tlv(cext, 0x30U, cext, cen);
+            /* v1 (no version field) + crlExtensions [0]. */
+            n = 0U;
+            n += sig_alg(&s_tbs[n], KEY_EC);
+            n += name_cn(&s_tbs[n], "CRoot");
+            cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
+            cat(s_tbs, &n, k_next_upd, sizeof(k_next_upd));
+            n += tlv(&s_tbs[n], 0xA0U, cext, cen);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            l0 = sign_wrap(s_crl_buf[0], s_tbs, n, KEY_EC);
+            LB_CHECK(parse_crl(0U, l0) != NOXTLS_RETURN_SUCCESS);
+
+            /* CRL missing nextUpdate -> fails closed with NOXTLS_RETURN_CRL_EXPIRED. */
+            n = 0U;
+            n += sig_alg(&s_tbs[n], KEY_EC);
+            n += name_cn(&s_tbs[n], "CRoot");
+            cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            l0 = sign_wrap(s_crl_buf[0], s_tbs, n, KEY_EC);
+            LB_CHECK_OK(parse_crl(0U, l0));
+            LB_CHECK_EQ(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 0U, NULL), NOXTLS_RETURN_CRL_EXPIRED);
+            free_crls();
+        }
+
+        /* Empty issuer DN (30 00) rejected in both cert and CRL parse. */
+        {
+            static const uint8_t ver[] = { 0xA0, 0x03, 0x02, 0x01, 0x02 };
+            static const uint8_t ser[] = { 0x02, 0x01, 0x09 };
+            static const uint8_t empty_dn[] = { 0x30, 0x00 };
+            static const uint8_t val[] = {
+                0x30, 0x1E,
+                0x17, 0x0D, '2','5','0','1','0','1','0','0','0','0','0','0','Z',
+                0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z'
+            };
+            n = 0U;
+            cat(s_tbs, &n, ver, sizeof(ver));
+            cat(s_tbs, &n, ser, sizeof(ser));
+            n += sig_alg(&s_tbs[n], 1);
+            cat(s_tbs, &n, empty_dn, sizeof(empty_dn));
+            cat(s_tbs, &n, val, sizeof(val));
+            n += name_cn(&s_tbs[n], "subj");
+            n += spki(&s_tbs[n], 9);
+            n = tlv(s_tbs, 0x30U, s_tbs, n);
+            l0 = sign_wrap(s_cert_buf[5], s_tbs, n, 1);
+            (void)noxtls_x509_certificate_init(&s_certs[5]);
+            LB_CHECK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[5], s_cert_buf[5], l0) != NOXTLS_RETURN_SUCCESS);
+
+            l0 = build_crl(0U, empty_dn, sizeof(empty_dn), "491231235959Z", NULL, 0U, NULL, 0U, NULL, 0U);
+            LB_CHECK(parse_crl(0U, l0) != NOXTLS_RETURN_SUCCESS);
+            free_crls();
+        }
+
+        /* Upfront PEM / private key size caps reject without allocating. */
+        {
+            x509_private_key_t pk;
+            static const uint8_t dummy[16] = { 0 };
+            size_t before = lb_alloc_live_bytes();
+            LB_CHECK_OK(noxtls_x509_certificate_init(&s_certs[5]));
+            LB_CHECK(noxtls_x509_certificate_parse_pem(&s_certs[5], dummy, (X509_MAX_CERT_SIZE * 2U) + 1U) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK_OK(noxtls_x509_private_key_init(&pk));
+            LB_CHECK(noxtls_x509_private_key_parse_der(&pk, dummy, X509_MAX_PRIVATE_KEY_SIZE + 1U) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK(noxtls_x509_private_key_parse_pem(&pk, dummy, (X509_MAX_PRIVATE_KEY_SIZE * 2U) + 1U) != NOXTLS_RETURN_SUCCESS);
+            LB_CHECK_EQ(lb_alloc_live_bytes(), before);
+        }
+        free_all();
+    }
+
+    /* --- NX-B53: asn1.c bounds/tag31/container walk & noxtls_x509_write.c RFC 5280 conformance --- */
+    {
+        uint8_t out[32];
+        static const uint8_t one[1] = { 0x01 };
+        static const uint8_t bad_overflow[] = { 0x30, 0x03, 0x02, 0x04, 0x01, 0x02, 0x03, 0x04 };
+        static const uint8_t bad_nonmin[] = { 0x30, 0x81, 0x02, 0x05, 0x00 };
+
+        memset(out, 0xCC, sizeof(out));
+        LB_CHECK_EQ(noxtls_asn1_put_bit_string(out, 2U, one, UINT32_MAX), 0U);
+        LB_CHECK_EQ(out[2], 0xCCU);  /* no 1-byte OOB write */
+        LB_CHECK_EQ(noxtls_asn1_put_integer(out, 2U, one, UINT32_MAX), 0U);
+        LB_CHECK_EQ(noxtls_asn1_put_explicit(out, sizeof(out), 31U, one, 1U), 0U);
+        LB_CHECK(noxtls_asn1_put_explicit(out, sizeof(out), 30U, one, 1U) > 0U);
+        LB_CHECK_EQ(noxtls_parse_der(bad_overflow, sizeof(bad_overflow)), 1U);
+        LB_CHECK_EQ(noxtls_parse_der(bad_nonmin, sizeof(bad_nonmin)), 1U);
+
+#if defined(NOXTLS_HAVE_CERT_WRITE) && NOXTLS_HAVE_CERT_WRITE
+        {
+            static const uint8_t oid_ed[] = { 0x2B, 0x65, 0x70 };
+            static const uint8_t zero_ser[] = { 0x00 };
+            static const uint8_t ser_21b[20] = { 0x80, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 };
+            static const uint8_t ok_ser[] = { 0x01 };
+            static const uint8_t *const empty_san[1] = { (const uint8_t *)"" };
+            uint8_t dn[64];
+            uint32_t dn_len = 0U;
+            uint8_t der[2048];
+            uint32_t der_len = 0U;
+
+            LB_CHECK_OK(noxtls_x509_dn_from_cn((const uint8_t *)"writer-r2", dn, sizeof(dn), &dn_len));
+            /* Zero serial & 21-octet-encoded serial rejected. */
+            LB_CHECK_EQ(noxtls_x509_certificate_generate_self_signed(zero_ser, sizeof(zero_ser), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, der, sizeof(der), &der_len), NOXTLS_RETURN_INVALID_PARAM);
+            LB_CHECK_EQ(noxtls_x509_certificate_generate_self_signed(ser_21b, sizeof(ser_21b), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, der, sizeof(der), &der_len), NOXTLS_RETURN_INVALID_PARAM);
+            /* Empty san_dns rejected. */
+            LB_CHECK_EQ(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(ok_ser, sizeof(ok_ser), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, empty_san, 1U, 0U, -1, X509_BC_PATH_LEN_ABSENT, 0U, NULL, 0U,
+                        der, sizeof(der), &der_len), NOXTLS_RETURN_INVALID_PARAM);
+            /* pathLenConstraint on non-CA rejected. */
+            LB_CHECK_EQ(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(ok_ser, sizeof(ok_ser), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, NULL, 0U, 0U, 0, 0, 0U, NULL, 0U,
+                        der, sizeof(der), &der_len), NOXTLS_RETURN_INVALID_PARAM);
+            /* CA cert marks basicConstraints critical; non-CA omits cA FALSE and emits minimal keyUsage. */
+            LB_CHECK_OK(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(ok_ser, sizeof(ok_ser), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, NULL, 0U, X509_KEY_USAGE_DIGITAL_SIGNATURE, 1, 0, 0U, NULL, 0U,
+                        der, sizeof(der), &der_len));
+            LB_CHECK_OK(noxtls_x509_certificate_init(&s_certs[0]));
+            LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[0], der, der_len));
+            LB_CHECK_EQ(s_certs[0].basic_constraints_ca, 1);
+            LB_CHECK_EQ(s_certs[0].basic_constraints_critical, 1U);
+            LB_CHECK_EQ(s_certs[0].key_usage_bits, X509_KEY_USAGE_DIGITAL_SIGNATURE);
+            (void)noxtls_x509_certificate_free(&s_certs[0]);
+
+            LB_CHECK_OK(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(ok_ser, sizeof(ok_ser), dn, dn_len, dn, dn_len,
+                        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z", oid_ed, sizeof(oid_ed),
+                        lb_ed_server_pub, lb_ed_server_pub_len, oid_ed, sizeof(oid_ed), lb_ed_server_key, lb_ed_server_key_len,
+                        NOXTLS_HASH_SHA_256, NULL, 0U, X509_KEY_USAGE_DIGITAL_SIGNATURE, 0, X509_BC_PATH_LEN_ABSENT, 0U, NULL, 0U,
+                        der, sizeof(der), &der_len));
+            LB_CHECK_OK(noxtls_x509_certificate_init(&s_certs[0]));
+            LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[0], der, der_len));
+            LB_CHECK_EQ(s_certs[0].basic_constraints_ca, 0);
+            LB_CHECK_EQ(s_certs[0].basic_constraints_critical, 0U);
+            (void)noxtls_x509_certificate_free(&s_certs[0]);
+        }
+#endif
+    }
+
+    /* --- NX-B59: SPKI fail-closed & single-cert chain_verify self-signature --- */
+    {
+        static const uint8_t ver[] = { 0xA0, 0x03, 0x02, 0x01, 0x02 };
+        static const uint8_t ser[] = { 0x02, 0x01, 0x07 };
+        static const uint8_t val[] = {
+            0x30, 0x1E,
+            0x17, 0x0D, '2','5','0','1','0','1','0','0','0','0','0','0','Z',
+            0x17, 0x0D, '4','9','1','2','3','1','2','3','5','9','5','9','Z'
+        };
+        /* Malformed RSA SPKI (trailing byte inside subjectPublicKey SEQUENCE). */
+        static const uint8_t bad_rsa_spki[] = {
+            0x30, 0x1C,
+            0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00,
+            0x03, 0x0B, 0x00, 0x30, 0x08, 0x02, 0x01, 0x03, 0x02, 0x01, 0x03, 0xFF, 0xFF
+        };
+        /* Compressed EC point (0x02 ...) -> must fail closed. */
+        static const uint8_t bad_ec_spki[] = {
+            0x30, 0x39,
+            0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+            0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
+            0x03, 0x22, 0x00,
+            0x02, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+        };
+        uint32_t cl;
+
+        n = 0U;
+        cat(s_tbs, &n, ver, sizeof(ver));
+        cat(s_tbs, &n, ser, sizeof(ser));
+        n += sig_alg(&s_tbs[n], 1);
+        n += name_cn(&s_tbs[n], "Root");
+        cat(s_tbs, &n, val, sizeof(val));
+        n += name_cn(&s_tbs[n], "bad-rsa-spki");
+        cat(s_tbs, &n, bad_rsa_spki, sizeof(bad_rsa_spki));
+        n = tlv(s_tbs, 0x30U, s_tbs, n);
+        cl = sign_wrap(s_cert_buf[5], s_tbs, n, 1);
+        (void)noxtls_x509_certificate_init(&s_certs[5]);
+        LB_CHECK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[5], s_cert_buf[5], cl) != NOXTLS_RETURN_SUCCESS);
+
+        n = 0U;
+        cat(s_tbs, &n, ver, sizeof(ver));
+        cat(s_tbs, &n, ser, sizeof(ser));
+        n += sig_alg(&s_tbs[n], 1);
+        n += name_cn(&s_tbs[n], "Root");
+        cat(s_tbs, &n, val, sizeof(val));
+        n += name_cn(&s_tbs[n], "bad-ec-spki");
+        cat(s_tbs, &n, bad_ec_spki, sizeof(bad_ec_spki));
+        n = tlv(s_tbs, 0x30U, s_tbs, n);
+        cl = sign_wrap(s_cert_buf[5], s_tbs, n, 1);
+        (void)noxtls_x509_certificate_init(&s_certs[5]);
+        LB_CHECK(noxtls_x509_certificate_parse_der_nocopy(&s_certs[5], s_cert_buf[5], cl) != NOXTLS_RETURN_SUCCESS);
+
+        /* Single-cert chain_verify: valid self-signed succeeds; tampered signature fails. */
+        {
+            x509_certificate_chain_t ch;
+            LB_RUN(make_root());
+            LB_CHECK_OK(noxtls_x509_certificate_chain_init(&ch));
+            LB_CHECK_OK(noxtls_x509_certificate_chain_add(&ch, &s_certs[0]));
+            LB_CHECK_OK(noxtls_x509_certificate_chain_verify(&ch));
+            (void)noxtls_x509_certificate_chain_free(&ch);
+
+            /* Flip last byte of signature in s_cert_buf[0] -> must fail chain_verify(count == 1). */
+            s_cert_buf[0][s_cert_len[0] - 1U] ^= 0x01U;
+            LB_CHECK_OK(noxtls_x509_certificate_chain_init(&ch));
+            LB_CHECK_OK(noxtls_x509_certificate_chain_add_der(&ch, s_cert_buf[0], s_cert_len[0]));
+            LB_CHECK_EQ(noxtls_x509_certificate_chain_verify(&ch), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+            (void)noxtls_x509_certificate_chain_free(&ch);
+        }
+        free_all();
+    }
+
+    return lb_expect_no_leak(base, "round-2 audit regressions");
+}
+
 static const lb_test_case_t k_cases[] = {
     { "x509_audit_eku_ku_presence", t_eku_ku_presence },
     { "x509_audit_name_constraints", t_name_constraints },
@@ -1507,6 +2256,7 @@ static const lb_test_case_t k_cases[] = {
 #endif
     { "x509_audit_pem_buffer_size", t_pem_buffer_size },
     { "x509_audit_0390_regressions", t_audit_0390_regressions },
+    { "x509_audit_r2_regressions", t_audit_r2_regressions },
 };
 
 int main(int argc, char **argv)

@@ -7,13 +7,13 @@
 * Summary: STM32 CRYP AES-GCM register-level backend.
 *****************************************************************************/
 
-#include "vendor/st/common/noxtls_stm32_gcm_core.h"
+#include "noxtls_stm32_gcm_core.h"
 
 #include <string.h>
 
 #include "noxtls_ct.h"
 
-#include "vendor/st/common/noxtls_stm32_aes_core.h"
+#include "noxtls_stm32_aes_core.h"
 #include "vendor/st/noxtls_target_detect.h"
 
 #define NOXTLS_STM32_GCM_POLL_LIMIT       1000000u
@@ -293,6 +293,10 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
+    if(noxtls_stm32_cryp_try_lock() == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
     noxtls_cryp_clock_reset(family);
 
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) = 0u;
@@ -300,8 +304,7 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
 
     rc = noxtls_stm32_gcm_load_key(base, key, key_bytes);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        noxtls_cryp_clear_key_regs(base);
-        return rc;
+        goto fail_hw;
     }
     for(i = 0u; i < 3u; i += 1U) {
         NOXTLS_STM32_REG32(base + NOXTLS_CRYP_IV0LR_OFF + (i * 4u)) = noxtls_load_be32(&nonce[(i * 4u)]);
@@ -316,8 +319,8 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) = cr | NOXTLS_CRYP_CR_CRYPEN;
 
     if(noxtls_wait_cr(base, NOXTLS_CRYP_CR_CRYPEN, 0u) == 0) {
-        noxtls_cryp_clear_key_regs(base);
-        return NOXTLS_RETURN_TIMEOUT;
+        rc = NOXTLS_RETURN_TIMEOUT;
+        goto fail_hw;
     }
 
     if(aad_len != 0u) {
@@ -326,17 +329,16 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
         for(i = 0u; i < aad_len; i += 16u) {
             rc = noxtls_cryp_write_block(base, &aad[i]);
             if(rc != NOXTLS_RETURN_SUCCESS) {
-                noxtls_cryp_clear_key_regs(base);
-                return rc;
+                goto fail_hw;
             }
             if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_IFEM, NOXTLS_CRYP_SR_IFEM) == 0) {
-                noxtls_cryp_clear_key_regs(base);
-                return NOXTLS_RETURN_TIMEOUT;
+                rc = NOXTLS_RETURN_TIMEOUT;
+                goto fail_hw;
             }
         }
         if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_BUSY, 0u) == 0) {
-            noxtls_cryp_clear_key_regs(base);
-            return NOXTLS_RETURN_TIMEOUT;
+            rc = NOXTLS_RETURN_TIMEOUT;
+            goto fail_hw;
         }
     }
 
@@ -348,19 +350,17 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
     for(i = 0u; i < input_len; i += 16u) {
         rc = noxtls_cryp_write_block(base, &input[i]);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_cryp_clear_key_regs(base);
-            return rc;
+            goto fail_hw;
         }
         rc = noxtls_cryp_read_block(base, &output[i]);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_cryp_clear_key_regs(base);
-            return rc;
+            goto fail_hw;
         }
     }
 
     if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_BUSY, 0u) == 0) {
-        noxtls_cryp_clear_key_regs(base);
-        return NOXTLS_RETURN_TIMEOUT;
+        rc = NOXTLS_RETURN_TIMEOUT;
+        goto fail_hw;
     }
 
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) &= ~NOXTLS_CRYP_CR_CRYPEN;
@@ -369,16 +369,32 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) |= NOXTLS_CRYP_CR_CRYPEN;
 
     if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_IFNF, NOXTLS_CRYP_SR_IFNF) == 0) {
-        noxtls_cryp_clear_key_regs(base);
-        return NOXTLS_RETURN_TIMEOUT;
+        rc = NOXTLS_RETURN_TIMEOUT;
+        goto fail_hw;
     }
-    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = 0u;
-    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = aad_len * 8u;
-    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = 0u;
-    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = input_len * 8u;
+    {
+        uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
+        uint64_t input_bits = (uint64_t)input_len * 8ULL;
+        NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = (uint32_t)(aad_bits >> 32);
+        NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = (uint32_t)aad_bits;
+        NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = (uint32_t)(input_bits >> 32);
+        NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = (uint32_t)input_bits;
+    }
 
     rc = noxtls_cryp_read_block(base, out_tag);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        goto fail_hw;
+    }
     noxtls_cryp_clear_key_regs(base);
+    noxtls_stm32_cryp_unlock();
+    return NOXTLS_RETURN_SUCCESS;
+
+fail_hw:
+    noxtls_cryp_clear_key_regs(base);
+    noxtls_stm32_cryp_unlock();
+    if((output != NULL) && (input_len != 0u)) {
+        noxtls_secure_zero(output, (size_t)input_len);
+    }
     return rc;
 }
 
@@ -450,6 +466,8 @@ noxtls_return_t noxtls_stm32_gcm_decrypt(noxtls_stm32_accel_family_t family,
             }
             rc = NOXTLS_RETURN_BAD_DATA;
         }
+    } else if((rc != NOXTLS_RETURN_NOT_SUPPORTED) && (plaintext != NULL) && (ciphertext_len != 0U)) {
+        noxtls_secure_zero(plaintext, (size_t)ciphertext_len);
     }
     noxtls_secure_zero(computed_tag, sizeof(computed_tag));
     return rc;

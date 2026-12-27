@@ -39,40 +39,48 @@
 static noxtls_efr32_engine_lock_t s_noxtls_efr32_lock;
 
 /** Non-zero when the Secure Engine was declared hung. */
-static uint8_t s_noxtls_efr32_se_hung;
+static volatile uint8_t s_noxtls_efr32_se_hung;
+
+/** @brief Maximum stale responses drained when recovering a hung mailbox. */
+#define NOXTLS_EFR32_SE_DRAIN_MAX   4U
 
 /**
- * @brief One try-acquire of the AES engine through the bound hook or the internal flag.
+ * @brief One try-acquire of the AES engine through the internal flag and optional bound hook.
  * @internal
+ *
+ * The internal ownership flag is always tracked so io_set / hw_set / lock_bind
+ * cannot race with an in-flight operation even when external locks are bound.
  *
  * @return 1 when taken.
  */
 static uint8_t noxtls_efr32_aes_take(void)
 {
-    uint8_t ok;
+    uint8_t ok = noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 1U);
 
-    if (s_noxtls_efr32_lock.aes_try_acquire != NULL) {
-        ok = s_noxtls_efr32_lock.aes_try_acquire() ? 1U : 0U;
-    } else {
-        ok = noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 1U);
+    if ((ok != 0U) && (s_noxtls_efr32_lock.aes_try_acquire != NULL)) {
+        if (!s_noxtls_efr32_lock.aes_try_acquire()) {
+            (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
+            ok = 0U;
+        }
     }
     return ok;
 }
 
 /**
- * @brief One try-acquire of the Secure Engine through the bound hook or the internal flag.
+ * @brief One try-acquire of the Secure Engine through the internal flag and optional bound hook.
  * @internal
  *
  * @return 1 when taken.
  */
 static uint8_t noxtls_efr32_se_take(void)
 {
-    uint8_t ok;
+    uint8_t ok = noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 1U);
 
-    if (s_noxtls_efr32_lock.se_try_acquire != NULL) {
-        ok = s_noxtls_efr32_lock.se_try_acquire() ? 1U : 0U;
-    } else {
-        ok = noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 1U);
+    if ((ok != 0U) && (s_noxtls_efr32_lock.se_try_acquire != NULL)) {
+        if (!s_noxtls_efr32_lock.se_try_acquire()) {
+            (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 0U);
+            ok = 0U;
+        }
     }
     return ok;
 }
@@ -127,31 +135,32 @@ void noxtls_efr32_aes_release(void)
 {
     if (s_noxtls_efr32_lock.aes_release != NULL) {
         s_noxtls_efr32_lock.aes_release();
-    } else {
-        (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
     }
+    (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
 }
 
 noxtls_return_t noxtls_efr32_se_acquire(void)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
 
-    if ((noxtls_efr32_is_enabled(NOXTLS_EFR32_UNIT_SE) != 0U) && (s_noxtls_efr32_se_hung == 0U)) {
+    if ((noxtls_efr32_is_enabled(NOXTLS_EFR32_UNIT_SE) != 0U) && (noxtls_efr32_se_is_hung() == 0U)) {
         uint32_t tries = (uint32_t)NOXTLS_EFR32_CONFIG_SE_ACQUIRE_TRIES;
         uint8_t taken = 0U;
 
         while ((taken == 0U) && (tries > 0U)) {
-            uint32_t spins = (uint32_t)NOXTLS_EFR32_CONFIG_SE_ACQUIRE_SPINS;
+            volatile uint32_t spins = (uint32_t)NOXTLS_EFR32_CONFIG_SE_ACQUIRE_SPINS;
 
             taken = noxtls_efr32_se_take();
             tries--;
             while ((taken == 0U) && (tries > 0U) && (spins > 0U)) {
-                spins--;
-                (void)noxtls_efr32_sem_rd(NOXTLS_EFR32_SEM_TX_STATUS);
+                /* CPU backoff without touching SEMAILBOX registers before the clock is enabled and the SE is owned. */
+                spins = spins - 1U;
             }
         }
         if (taken == 0U) {
             noxtls_efr32_stats_rw()->se_busy++;
+        } else if (noxtls_efr32_se_is_hung() != 0U) {
+            noxtls_efr32_se_release();
         } else {
             noxtls_efr32_stats_rw()->se_acquires++;
             noxtls_efr32_cmu_wr(NOXTLS_EFR32_CMU_CLKEN1_SET, NOXTLS_EFR32_CMU_CLKEN1_SEMAILBOX);
@@ -165,17 +174,48 @@ void noxtls_efr32_se_release(void)
 {
     if (s_noxtls_efr32_lock.se_release != NULL) {
         s_noxtls_efr32_lock.se_release();
-    } else {
-        (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 0U);
     }
+    (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 0U);
 }
 
 void noxtls_efr32_se_set_hung(uint8_t hung)
 {
-    s_noxtls_efr32_se_hung = (hung != 0U) ? 1U : 0U;
+    uint8_t val = (hung != 0U) ? 1U : 0U;
+
+    if (val != 0U) {
+#if defined(__GNUC__) || defined(__clang__)
+        __atomic_store_n(&s_noxtls_efr32_se_hung, 1U, __ATOMIC_RELEASE);
+#else
+        s_noxtls_efr32_se_hung = 1U;
+#endif
+    } else {
+        uint8_t prev = noxtls_efr32_se_is_hung();
+
+        if (prev != 0U) {
+            uint32_t drain = 0U;
+
+            /* Explicit recovery: ensure mailbox clock is on and drain any stale pending RX_HEADER before reopening. */
+            noxtls_efr32_cmu_wr(NOXTLS_EFR32_CMU_CLKEN1_SET, NOXTLS_EFR32_CMU_CLKEN1_SEMAILBOX);
+            while ((drain < NOXTLS_EFR32_SE_DRAIN_MAX) &&
+                   ((noxtls_efr32_sem_rd(NOXTLS_EFR32_SEM_RX_STATUS) & NOXTLS_EFR32_SEM_RXINT) != 0U)) {
+                (void)noxtls_efr32_sem_rd(NOXTLS_EFR32_SEM_RX_HEADER);
+                drain++;
+            }
+            noxtls_efr32_barrier();
+        }
+#if defined(__GNUC__) || defined(__clang__)
+        __atomic_store_n(&s_noxtls_efr32_se_hung, 0U, __ATOMIC_RELEASE);
+#else
+        s_noxtls_efr32_se_hung = 0U;
+#endif
+    }
 }
 
 uint8_t noxtls_efr32_se_is_hung(void)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&s_noxtls_efr32_se_hung, __ATOMIC_ACQUIRE);
+#else
     return s_noxtls_efr32_se_hung;
+#endif
 }

@@ -1427,12 +1427,31 @@ noxtls_return_t noxtls_x25519_shared_secret(const uint8_t *private_key,
                                             const uint8_t *peer_public_key,
                                             uint8_t *shared_secret)
 {
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint32_t acc = 0U;
+    uint32_t i = 0U;
+
     if((private_key == NULL) || (peer_public_key == NULL) || (shared_secret == NULL)) { return NOXTLS_RETURN_NULL; }
 #if NOXTLS_FEATURE_CC13XX_X25519_ACCEL
-    const noxtls_return_t native = noxtls_cc13xx_x25519(private_key, peer_public_key, shared_secret);
-    if (native != NOXTLS_RETURN_NOT_SUPPORTED) { return native; }
+    rc = noxtls_cc13xx_x25519(private_key, peer_public_key, shared_secret);
+    if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+        rc = x25519_scalar_mult_wiped(private_key, peer_public_key, shared_secret);
+    }
+#else
+    rc = x25519_scalar_mult_wiped(private_key, peer_public_key, shared_secret);
 #endif
-    return x25519_scalar_mult_wiped(private_key, peer_public_key, shared_secret);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    /* RFC 7748 Section 6.1: reject all-zero shared secret in constant time (NX-B50). */
+    for(i = 0U; i < (uint32_t)NOXTLS_X25519_KEY_SIZE; i += 1U) {
+        acc |= (uint32_t)shared_secret[i];
+    }
+    if(acc == 0U) {
+        noxtls_secure_zero(shared_secret, (size_t)NOXTLS_X25519_KEY_SIZE);
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**

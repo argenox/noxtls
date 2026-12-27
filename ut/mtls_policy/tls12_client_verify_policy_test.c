@@ -449,6 +449,14 @@ static int test_tls12_mutual_auth(void)
     CHECK(s_session.server.session_resume == 0U);
     CHECK(noxtls_tls12_get_client_certificate(&s_session.server, &der, &der_len, NULL) == NOXTLS_RETURN_SUCCESS);
     session_free(&s_session);
+
+    /* An unrestricted policy still applies the mandatory TLS clientAuth purpose. */
+    policy.required_eku = 0U;
+    CHECK(session_setup(&s_session, mtls_client_direct_cert, sizeof(mtls_client_direct_cert), &policy) == 0);
+    session_handshake(&s_session);
+    CHECK((s_session.client_rc == NOXTLS_RETURN_SUCCESS) &&
+          (s_session.server_rc == NOXTLS_RETURN_SUCCESS));
+    session_free(&s_session);
     return 0;
 }
 
@@ -480,6 +488,18 @@ static int test_tls12_rejections(void)
     CHECK(expect_rejected(mtls_client_expired_cert, sizeof(mtls_client_expired_cert), &policy) == 0);
     CHECK(expect_rejected(mtls_client_key_agreement_cert, sizeof(mtls_client_key_agreement_cert), &policy) == 0);
     CHECK(expect_rejected(mtls_client_server_eku_cert, sizeof(mtls_client_server_eku_cert), &policy) == 0);
+
+    /* Neither an unrestricted nor an alternate-purpose policy may admit serverAuth as mTLS. */
+    policy.required_eku = 0U;
+    CHECK(expect_rejected(mtls_client_server_eku_cert, sizeof(mtls_client_server_eku_cert), &policy) == 0);
+    /* TLS 1.2 maps certificate policy failures to the public handshake error. */
+    CHECK(s_session.server_rc == NOXTLS_RETURN_FAILED);
+    policy.required_eku = X509_EKU_SERVER_AUTH;
+    CHECK(expect_rejected(mtls_client_server_eku_cert, sizeof(mtls_client_server_eku_cert), &policy) == 0);
+    CHECK(s_session.server_rc == NOXTLS_RETURN_FAILED);
+    policy.required_eku = X509_EKU_CLIENT_AUTH | X509_EKU_SERVER_AUTH;
+    CHECK(expect_rejected(mtls_client_direct_cert, sizeof(mtls_client_direct_cert), &policy) == 0);
+    CHECK(s_session.server_rc == NOXTLS_RETURN_FAILED);
 
     /* The explicit policy never falls back to the populated global store. */
     policy_default(&empty_policy, &s_fx.empty_anchors);

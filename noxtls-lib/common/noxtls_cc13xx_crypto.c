@@ -261,7 +261,7 @@ noxtls_return_t noxtls_cc13xx_aes_ccm(const noxtls_cc13xx_ccm_request_t *request
 noxtls_return_t noxtls_cc13xx_sha256_blocks(uint32_t state[8], const uint8_t *input, uint32_t blocks)
 {
     if (state == NULL || input == NULL) { return NOXTLS_RETURN_NULL; }
-    if (blocks == 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if (blocks == 0U || blocks > (UINT32_MAX / 64U)) { return NOXTLS_RETURN_INVALID_PARAM; }
     if (!noxtls_cc13xx_guard_try_acquire(&s_aes_guard)) { return NOXTLS_RETURN_NOT_SUPPORTED; }
     noxtls_return_t result = NOXTLS_RETURN_NOT_SUPPORTED;
     uint32_t candidate[8];

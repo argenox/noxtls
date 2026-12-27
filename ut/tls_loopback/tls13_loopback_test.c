@@ -434,6 +434,8 @@ static int t_early_data(void)
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
     LB_RUN(lb_pair_init(&pair, &cfg));
+    /* NX-B01: server must explicitly opt in to 0-RTT early data. */
+    LB_CHECK_OK(noxtls_tls13_set_max_early_data_size(pair.server.t13, 16384U));
     /* First connect step sends ClientHello and derives early traffic keys. */
     rc = lb_end_step(&pair.client);
     LB_CHECK((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE));
@@ -485,6 +487,8 @@ static int t_early_data_multi_record(void)
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
     LB_RUN(lb_pair_init(&pair, &cfg));
+    /* NX-B01: server must explicitly opt in to 0-RTT early data. */
+    LB_CHECK_OK(noxtls_tls13_set_max_early_data_size(pair.server.t13, 16384U));
     rc = lb_end_step(&pair.client);
     LB_CHECK((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE));
     /* One record per call: parts above the build's record size go in several calls. */

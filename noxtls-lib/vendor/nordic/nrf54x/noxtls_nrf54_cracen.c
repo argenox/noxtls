@@ -81,7 +81,7 @@ static void noxtls_nrf54_mmio_write32(uintptr_t addr, uint32_t value)
  */
 static uint8_t noxtls_nrf54_cpu_in_isr(void)
 {
-#if defined(__ARM_ARCH)
+#if defined(__ARM_ARCH) && !defined(__aarch64__)
     uint32_t ipsr;
 
     /* MISRA C:2025 Dir 4.3 deviation: encapsulated inline assembly (Armv8-M MRS IPSR). */
@@ -99,7 +99,7 @@ static uint8_t noxtls_nrf54_cpu_in_isr(void)
  */
 static void noxtls_nrf54_barrier(void)
 {
-#if defined(__ARM_ARCH)
+#if defined(__ARM_ARCH) && !defined(__aarch64__)
     /* MISRA C:2025 Dir 4.3 deviation: encapsulated inline assembly (Armv8-M DSB). */
     __asm volatile ("dsb 0xF" : : : "memory");
 #elif defined(__GNUC__) || defined(__clang__)

@@ -351,28 +351,17 @@ int noxtls_tls13_psk_mode_offered(const uint8_t *data, uint16_t len, uint8_t mod
 }
 
 /**
- * @brief Parse pre_shared_key in ClientHello and locate a binder for an identity index.
+ * @brief Parse and validate pre_shared_key into bounded identity/binder views.
  * @param[in] client_hello      Full ClientHello handshake message.
  * @param[in] client_hello_len Length of @p client_hello.
- * @param[in] identity_index    Zero-based index into the identities list.
- * @param[out] binder_offset    Byte offset of the selected binder value in @p client_hello.
- * @param[out] binder_len       Length of the binder (hash length for the cipher suite).
- * @param[out] selected_identity Set to @p identity_index on success.
- * @param[out] identity_out     Optional buffer to receive the ticket identity bytes.
- * @param[in,out] identity_out_len Optional in/out identity length (required size if buffer too small).
- * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` on missing required outputs;
- *         `NOXTLS_RETURN_BAD_DATA` on malformed ClientHello; `NOXTLS_RETURN_FAILED` if extension absent.
+ * @param[out] parsed           Validated identity/binder offsets and lengths.
+ * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` on invalid pointers;
+ *         `NOXTLS_RETURN_BAD_DATA` on malformed or over-limit input;
+ *         `NOXTLS_RETURN_FAILED` if the extension is absent.
  */
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
-                                                  uint32_t client_hello_len,
-                                                  uint16_t identity_index,
-                                                  uint32_t *binder_offset,
-                                                  uint16_t *binder_len,
-                                                  uint16_t *selected_identity,
-                                                  uint8_t *identity_out,
-                                                  uint16_t *identity_out_len)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
+noxtls_return_t tls13_psk_parse_clienthello(const uint8_t *client_hello,
+                                            uint32_t client_hello_len,
+                                            tls13_psk_clienthello_t *parsed)
 {
     uint32_t offset = 0U;
     uint8_t session_id_len = 0U;
@@ -380,9 +369,10 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
     uint8_t comp_len = 0U;
     uint16_t extensions_len = 0U;
 
-    if ((client_hello == NULL) || (binder_offset == NULL) || (binder_len == NULL) || (selected_identity == NULL)) {
+    if ((client_hello == NULL) || (parsed == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    parsed->count = 0U;
     if (client_hello_len < (4U + 2U + 32U + 1U + 2U + 1U + 2U)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -461,6 +451,9 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
                  */
                 while (p < identities_end) {
                     uint16_t id_len = 0U;
+                    if (idx >= (uint16_t)NOXTLS_TLS13_PSK_MAX_IDENTITIES) {
+                        return NOXTLS_RETURN_BAD_DATA;
+                    }
                     if ((p + 2U) > identities_end) {
                         return NOXTLS_RETURN_BAD_DATA;
                     }
@@ -469,24 +462,10 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
                     if ((id_len == 0U) || (((uint32_t)id_len + 4U) > (uint32_t)(identities_end - p))) {
                         return NOXTLS_RETURN_BAD_DATA;
                     }
-                    if (idx == identity_index) {
-                        if ((identity_out != NULL) && (identity_out_len != NULL) && (*identity_out_len >= id_len)) {
-                            noxtls_copy_u8(identity_out, (size_t)id_len, &client_hello[p], (size_t)id_len);
-                            *identity_out_len = id_len;
-                        } else if (identity_out_len != NULL) {
-                            *identity_out_len = id_len;
-                        } else {
-                            /* MISRA 15.7: no remaining alternative */
-                        }
-                    }
+                    parsed->entries[idx].identity_offset = p;
+                    parsed->entries[idx].identity_len = id_len;
                     p += (uint32_t)id_len + 4U;
-                    if (idx == 0xFFFFU) {
-                        return NOXTLS_RETURN_BAD_DATA;
-                    }
                     idx += 1U;
-                }
-                if (identity_index >= idx) {
-                    return NOXTLS_RETURN_BAD_DATA;
                 }
                 if ((p + 2U) > (offset + ext_len)) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -499,8 +478,6 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
                 {
                     /* RFC 8446 4.2.11: one PskBinderEntry<32..255> per identity, same order. */
                     const uint32_t binders_end = p + (uint32_t)binders_len;
-                    uint32_t selected_off = 0U;
-                    uint16_t selected_len = 0U;
                     uint16_t bidx = 0U;
                     while (p < binders_end) {
                         uint16_t bl = (uint16_t)(client_hello[p]);
@@ -508,29 +485,73 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
                         if ((bl < 32U) || (((uint32_t)p + (uint32_t)bl) > binders_end)) {
                             return NOXTLS_RETURN_BAD_DATA;
                         }
-                        if (bidx == identity_index) {
-                            selected_off = p;
-                            selected_len = bl;
-                        }
-                        p += (uint32_t)bl;
-                        bidx += 1U;
-                        if (bidx > idx) {
+                        if (bidx >= idx) {
                             return NOXTLS_RETURN_BAD_DATA;
                         }
+                        parsed->entries[bidx].binder_offset = p;
+                        parsed->entries[bidx].binder_len = bl;
+                        p += (uint32_t)bl;
+                        bidx += 1U;
                     }
                     if (bidx != idx) {
                         return NOXTLS_RETURN_BAD_DATA;
                     }
-                    *binder_len = selected_len;
-                    *binder_offset = selected_off;
                 }
-                *selected_identity = identity_index;
+                parsed->count = idx;
                 return NOXTLS_RETURN_SUCCESS;
             }
             offset += ext_len;
         }
     }
     return NOXTLS_RETURN_FAILED;
+}
+
+/**
+ * @brief Locate one binder through the bounded ClientHello PSK parser.
+ *
+ * This compatibility entry point preserves the indexed API. The server selection path
+ * parses once and consumes the recorded entries directly.
+ */
+/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
+                                                  uint32_t client_hello_len,
+                                                  uint16_t identity_index,
+                                                  uint32_t *binder_offset,
+                                                  uint16_t *binder_len,
+                                                  uint16_t *selected_identity,
+                                                  uint8_t *identity_out,
+                                                  uint16_t *identity_out_len)
+/* NOLINTEND(bugprone-easily-swappable-parameters) */
+{
+    tls13_psk_clienthello_t parsed;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if ((binder_offset == NULL) || (binder_len == NULL) || (selected_identity == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = tls13_psk_parse_clienthello(client_hello, client_hello_len, &parsed);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if (identity_index >= parsed.count) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+
+    *binder_offset = parsed.entries[identity_index].binder_offset;
+    *binder_len = parsed.entries[identity_index].binder_len;
+    *selected_identity = identity_index;
+    if ((identity_out != NULL) && (identity_out_len != NULL) &&
+        (*identity_out_len >= parsed.entries[identity_index].identity_len)) {
+        noxtls_copy_u8(identity_out, (size_t)(*identity_out_len),
+                       &client_hello[parsed.entries[identity_index].identity_offset],
+                       (size_t)parsed.entries[identity_index].identity_len);
+        *identity_out_len = parsed.entries[identity_index].identity_len;
+    } else if (identity_out_len != NULL) {
+        *identity_out_len = parsed.entries[identity_index].identity_len;
+    } else {
+        /* MISRA 15.7: no remaining alternative */
+    }
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
@@ -1046,7 +1067,9 @@ noxtls_return_t tls13_psk_ticket_store_get(const uint8_t *ticket_id,
             if (psk_ticket_expired(issued_at, lifetime, now) != 0) {
                 psk_ticket_entry_wipe(e);
             } else {
-                out->single_use = ((issued_at < 0) || (now < 0)) ? 1U : 0U;
+                /* SECURITY (NX-B01): enforce single-use tickets (RFC 8446 Section 8.1 / C.4)
+                 * to prevent 0-RTT replay and cross-connection ticket linkability. */
+                out->single_use = 1U;
                 rc = NOXTLS_RETURN_SUCCESS;
             }
         }

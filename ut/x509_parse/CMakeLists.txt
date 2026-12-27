@@ -25,6 +25,7 @@ set(_x509_parse_tests
     x509_san_iterator
     x509_strict_der
     x509_chain_lazy
+    x509_presented_chain_limit
     x509_private_key_memory
     x509_crl_memory
     x509_spki_pss_detect
@@ -74,6 +75,7 @@ set(_x509_audit_tests
     x509_audit_crl_semantics
     x509_audit_pem_buffer_size
     x509_audit_0390_regressions
+    x509_audit_r2_regressions
 )
 if(NOXTLS_CFG_FEATURE_ML_DSA AND NOXTLS_CFG_HAVE_CERT_WRITE)
     list(APPEND _x509_audit_tests x509_audit_mldsa_cert_signature)

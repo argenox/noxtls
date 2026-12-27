@@ -44,6 +44,7 @@
 #include <string.h>
 
 #include "noxtls_nrf54_aead.h"
+#include "common/noxtls_ct.h"
 
 /** @brief Bytes of the BA411 configuration word. */
 #define NOXTLS_NRF54_AEAD_CFG_BYTES     4U
@@ -131,21 +132,41 @@ static uint64_t noxtls_nrf54_aead_align(uint32_t n)
 }
 
 /**
- * @brief Add one padded input segment to the fetch chain.
+ * @brief Add one padded input segment to the fetch chain, bouncing any trailing partial block
+ *        so the DMA never reads past the caller's @p len-byte buffer.
  * @internal
  *
- * @param[in,out] ch  Chain.
- * @param[in]     src Data (DMA readable for the padded length).
- * @param[in]     len Bytes (>= 1).
- * @param[in]     tag Data tag.
+ * @param[in,out] ch       Chain.
+ * @param[in]     src      Data (DMA readable for @p len bytes; or @p tail_buf if already bounced).
+ * @param[in]     len      Bytes (>= 1).
+ * @param[in]     tag      Data tag.
+ * @param[in]     tail_buf Scratch buffer (>= 16 bytes, DMA readable) for any trailing partial block.
  */
-static void noxtls_nrf54_aead_in(noxtls_nrf54_aead_chain_t *ch, const uint8_t *src, uint32_t len, uint32_t tag)
+static void noxtls_nrf54_aead_in(noxtls_nrf54_aead_chain_t *ch, const uint8_t *src, uint32_t len, uint32_t tag,
+                                 uint8_t *tail_buf)
 {
+    uint32_t rem = len & NOXTLS_NRF54_AEAD_BLOCK_MSK;
     uint32_t padded = (uint32_t)noxtls_nrf54_aead_align(len);
 
-    noxtls_nrf54_desc_set(&s_noxtls_nrf54_aead.fetch[ch->nf], src, padded | NOXTLS_NRF54_DESC_REALIGN,
-                          tag | (((padded - len) & NOXTLS_NRF54_TAG_IGN_MSK) << NOXTLS_NRF54_TAG_IGN_POS));
-    ch->nf++;
+    if ((rem == 0U) || (tail_buf == NULL) || (src == tail_buf)) {
+        noxtls_nrf54_desc_set(&s_noxtls_nrf54_aead.fetch[ch->nf], src, padded | NOXTLS_NRF54_DESC_REALIGN,
+                              tag | (((padded - len) & NOXTLS_NRF54_TAG_IGN_MSK) << NOXTLS_NRF54_TAG_IGN_POS));
+        ch->nf++;
+    } else {
+        uint32_t full = len - rem;
+
+        if (full != 0U) {
+            noxtls_nrf54_desc_set(&s_noxtls_nrf54_aead.fetch[ch->nf], src, full | NOXTLS_NRF54_DESC_REALIGN, tag);
+            ch->nf++;
+        }
+        (void)memset(tail_buf, 0, NOXTLS_NRF54_AEAD_BLOCK);
+        (void)memcpy(tail_buf, &src[full], rem);
+        noxtls_nrf54_desc_set(&s_noxtls_nrf54_aead.fetch[ch->nf], tail_buf,
+                              NOXTLS_NRF54_AEAD_BLOCK | NOXTLS_NRF54_DESC_REALIGN,
+                              tag | (((NOXTLS_NRF54_AEAD_BLOCK - rem) & NOXTLS_NRF54_TAG_IGN_MSK) <<
+                                     NOXTLS_NRF54_TAG_IGN_POS));
+        ch->nf++;
+    }
 }
 
 /**
@@ -190,7 +211,7 @@ static uint8_t noxtls_nrf54_aead_source(const uint8_t *src, uint32_t len, uint8_
     uint64_t padded = noxtls_nrf54_aead_align(len);
     uint8_t ok = 1U;
 
-    if ((padded <= (uint64_t)NOXTLS_NRF54_DESC_LEN_MAX) && (noxtls_nrf54_dma_in_ok(src, (uint32_t)padded) != 0U)) {
+    if ((padded <= (uint64_t)NOXTLS_NRF54_DESC_LEN_MAX) && (noxtls_nrf54_dma_in_ok(src, len) != 0U)) {
         *dma = src;
     } else if (padded <= (uint64_t)NOXTLS_NRF54_CONFIG_BOUNCE_SIZE) {
         (void)memset(bounce, 0, (size_t)padded);
@@ -291,22 +312,25 @@ static noxtls_return_t noxtls_nrf54_aead_finish(const noxtls_nrf54_aead_chain_t 
     noxtls_nrf54_desc_link(st->push, ch->np, 0U);
     rc = noxtls_nrf54_cracen_cm_run(st->fetch, st->push, total);
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        uint8_t diff = 0U;
-        uint32_t i;
-
-        if ((ch->out_bounced != 0U) && (len != 0U)) {
-            (void)memcpy(out, st->bout, len);
-        }
         if (decrypt == 0U) {
+            if ((ch->out_bounced != 0U) && (len != 0U)) {
+                (void)memcpy(out, st->bout, len);
+            }
             (void)memcpy(tag, st->tag, tag_len);
         } else {
-            for (i = 0U; i < tag_len; i++) {
-                diff |= (gcm != 0U) ? (uint8_t)(st->tag[i] ^ tag[i]) : st->tag[i];
-            }
-            if (diff != 0U) {
+            static const uint8_t s_zero_tag[NOXTLS_NRF54_AEAD_TAG_MAX] = { 0U };
+            int tag_bad = (gcm != 0U) ? noxtls_ct_memcmp(st->tag, tag, tag_len) :
+                                        noxtls_ct_memcmp(st->tag, s_zero_tag, tag_len);
+
+            /* Verify the tag in constant time BEFORE copying bounced plaintext to the caller buffer. */
+            if (tag_bad != 0) {
                 /* Never release unauthenticated plaintext. */
                 noxtls_nrf54_wipe(out, len);
                 rc = NOXTLS_RETURN_BAD_DATA;
+            } else if ((ch->out_bounced != 0U) && (len != 0U)) {
+                (void)memcpy(out, st->bout, len);
+            } else {
+                /* Output already in caller buffer and tag verified. */
             }
         }
     } else if (len != 0U) {
@@ -425,12 +449,12 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             if (aad_len != 0U) {
-                noxtls_nrf54_aead_in(&ch, aad_dma, aad_len, NOXTLS_NRF54_AEAD_TAG_AAD);
+                noxtls_nrf54_aead_in(&ch, aad_dma, aad_len, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad);
                 ch.hdr_padded = (uint32_t)noxtls_nrf54_aead_align(aad_len);
                 noxtls_nrf54_aead_out(&ch, NULL, 0U, ch.hdr_padded);
             }
             if (len != 0U) {
-                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA);
+                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin);
                 noxtls_nrf54_aead_out(&ch, ch.out, len, (uint32_t)noxtls_nrf54_aead_align(len));
             }
             /* SP 800-38D §7.1 step 5: [len(A)]64 || [len(C)]64 in bits. */
@@ -438,7 +462,7 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
                                      NOXTLS_NRF54_GCM_LEN_BYTES);
             noxtls_nrf54_aead_put_be(&st->lens[NOXTLS_NRF54_GCM_LEN_BYTES], (uint64_t)len * NOXTLS_NRF54_AEAD_BITS_PER_BYTE,
                                      NOXTLS_NRF54_GCM_LEN_BYTES);
-            noxtls_nrf54_aead_in(&ch, st->lens, NOXTLS_NRF54_AEAD_BLOCK, NOXTLS_NRF54_AEAD_TAG_DATA);
+            noxtls_nrf54_aead_in(&ch, st->lens, NOXTLS_NRF54_AEAD_BLOCK, NOXTLS_NRF54_AEAD_TAG_DATA, NULL);
             noxtls_nrf54_aead_out(&ch, st->tag, NOXTLS_NRF54_AEAD_TAG_MAX, NOXTLS_NRF54_AEAD_BLOCK);
             rc = noxtls_nrf54_aead_finish(&ch, out, len, decrypt, 1U, tag, NOXTLS_NRF54_AEAD_TAG_MAX);
         }
@@ -560,21 +584,22 @@ noxtls_return_t noxtls_nrf54_aead_ccm(uint8_t decrypt, const uint8_t *key, uint3
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             /* With more AAD to come the header is exactly two blocks, so only the last part is padded. */
-            noxtls_nrf54_aead_in(&ch, st->hdr, hdr_len, NOXTLS_NRF54_AEAD_TAG_AAD);
+            noxtls_nrf54_aead_in(&ch, st->hdr, hdr_len, NOXTLS_NRF54_AEAD_TAG_AAD, NULL);
             ch.hdr_padded = (uint32_t)noxtls_nrf54_aead_align(hdr_len);
             if (rest != 0U) {
-                noxtls_nrf54_aead_in(&ch, rest_dma, rest, NOXTLS_NRF54_AEAD_TAG_AAD);
+                noxtls_nrf54_aead_in(&ch, rest_dma, rest, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad);
                 ch.hdr_padded += (uint32_t)noxtls_nrf54_aead_align(rest);
             }
             noxtls_nrf54_aead_out(&ch, NULL, 0U, ch.hdr_padded);
             if (len != 0U) {
-                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA);
+                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin);
                 noxtls_nrf54_aead_out(&ch, ch.out, len, (uint32_t)noxtls_nrf54_aead_align(len));
             }
             if (decrypt != 0U) {
                 /* The engine returns computed tag XOR received tag. */
+                (void)memset(st->lens, 0, sizeof(st->lens));
                 (void)memcpy(st->lens, tag, tag_len);
-                noxtls_nrf54_aead_in(&ch, st->lens, tag_len, NOXTLS_NRF54_AEAD_TAG_DATA);
+                noxtls_nrf54_aead_in(&ch, st->lens, tag_len, NOXTLS_NRF54_AEAD_TAG_DATA, NULL);
             }
             noxtls_nrf54_aead_out(&ch, st->tag, tag_len, NOXTLS_NRF54_AEAD_BLOCK);
             rc = noxtls_nrf54_aead_finish(&ch, out, len, decrypt, 0U, tag, tag_len);

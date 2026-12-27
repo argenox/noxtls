@@ -435,25 +435,53 @@ noxtls_return_t noxtls_falcon_comp_encode(const int16_t *s2,
 {
     falcon_bit_writer_t bw;
     uint32_t i = 0U;
+    uint32_t bad_mag = 0U;
+    uint32_t total_bits = 0U;
+    uint32_t max_bits = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
     if((s2 == NULL) || (encoded == NULL) || (used_len == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if(encoded_len > (UINT32_MAX / 8U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    max_bits = encoded_len * 8U;
+    /*
+     * Pass 1 (NX-B24): scan all coefficients unconditionally without early exit
+     * so rejected signatures do not leak which coefficient exceeded bounds or
+     * caused the compressed representation to overflow.
+     */
+    for(i = 0U; i < coeff_count; i += 1U) {
+        uint32_t v = (uint32_t)(int32_t)s2[i];
+        uint32_t neg = 0U - (v >> 31U);
+        uint32_t mag = (v ^ neg) - neg;
+
+        bad_mag |= ((2047U - mag) >> 31U) & 1U;
+        total_bits += 9U + (mag >> 7U);
+    }
+    if(bad_mag != 0U) {
+        noxtls_secure_zero(encoded, (size_t)encoded_len);
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(total_bits > max_bits) {
+        noxtls_secure_zero(encoded, (size_t)encoded_len);
+        return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
+    }
+    /* Pass 2: signature fits and will be published; emit compressed bits. */
     falcon_bit_writer_init(&bw, encoded, encoded_len);
     for(i = 0U; i < coeff_count; i += 1U) {
-        int32_t v = (int32_t)s2[i];
-        uint32_t mag = (uint32_t)((v < 0) ? -v : v);
+        uint32_t v = (uint32_t)(int32_t)s2[i];
+        uint32_t neg = 0U - (v >> 31U);
+        uint32_t mag = (v ^ neg) - neg;
 
-        if(mag > 2047U) {
-            return NOXTLS_RETURN_INVALID_PARAM;
-        }
-        rc = falcon_bit_write(&bw, ((v < 0) ? 0x80U : 0U) | (mag & 0x7FU), 8U);
+        rc = falcon_bit_write(&bw, ((neg & 0x80U) | (mag & 0x7FU)), 8U);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             /* High part in unary: (mag >> 7) zeros followed by a one. */
             rc = falcon_bit_write(&bw, 1U, (mag >> 7U) + 1U);
         }
         if(rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(encoded, (size_t)encoded_len);
             return rc;
         }
     }
@@ -753,36 +781,370 @@ noxtls_return_t noxtls_falcon_internal_complete_private(const noxtls_falcon_para
 }
 
 /* ------------------------------------------------------------------------- */
-/* Floating-point helpers and FFT                                            */
+/* Constant-time software IEEE-754 binary64 emulation (NX-B24)               */
 /* ------------------------------------------------------------------------- */
 
-/** Round to nearest (ties to even) without relying on libm rounding functions. */
-static int64_t falcon_fpr_rint(double x)
-{
-    int64_t sx = (int64_t)(x - 1.0);
-    int64_t tx = (int64_t)x;
-    int64_t rp = (int64_t)(x + 4503599627370496.0) - 4503599627370496;
-    int64_t rn = (int64_t)(x - 4503599627370496.0) + 4503599627370496;
-    int64_t m = 0;
-    uint32_t ub = 0U;
+typedef uint64_t falcon_fpr_t;
 
-    m = (int64_t)((uint64_t)sx >> 63U);
-    m = -m;
-    rn &= m;
-    rp &= ~m;
-    ub = (uint32_t)((uint64_t)tx >> 52U);
-    m = -(int64_t)(((((ub + 1U) & 0xFFFU) - 2U) >> 31U));
-    rp &= m;
-    rn &= m;
-    tx &= ~m;
-    return tx | rn | rp;
+#define FALCON_FPR_ZERO   (0x0000000000000000ULL)
+#define FALCON_FPR_HALF   (0x3FE0000000000000ULL)
+#define FALCON_FPR_ONE    (0x3FF0000000000000ULL)
+#define FALCON_FPR_PTWO63 (0x43E0000000000000ULL)
+
+static falcon_fpr_t falcon_d2f(double x)
+{
+    falcon_fpr_t u = 0ULL;
+
+    (void)memcpy(&u, &x, sizeof(u));
+    return u;
 }
 
-static int64_t falcon_fpr_floor(double x)
+static double falcon_f2d(falcon_fpr_t u)
 {
-    int64_t r = (int64_t)x;
+    double x = 0.0;
 
-    return r - (int64_t)(x < (double)r);
+    (void)memcpy(&x, &u, sizeof(x));
+    return x;
+}
+
+static uint64_t falcon_ct_barrier_u64(uint64_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint64_t tmp = v;
+    return tmp;
+#endif
+}
+
+static void falcon_fpr_norm64(uint64_t *xp, int32_t *ep)
+{
+    uint64_t x = *xp;
+    int32_t e = *ep;
+    uint64_t w = 0ULL;
+    uint32_t s = 0U;
+
+    w = x >> 32U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= (s << 5U);
+    e -= (int32_t)(s << 5U);
+
+    w = x >> 48U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= (s << 4U);
+    e -= (int32_t)(s << 4U);
+
+    w = x >> 56U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= (s << 3U);
+    e -= (int32_t)(s << 3U);
+
+    w = x >> 60U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= (s << 2U);
+    e -= (int32_t)(s << 2U);
+
+    w = x >> 62U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= (s << 1U);
+    e -= (int32_t)(s << 1U);
+
+    w = x >> 63U;
+    s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
+    x <<= s;
+    e -= (int32_t)s;
+
+    *xp = x;
+    *ep = e;
+}
+
+/**
+ * Pack sign s (0/1), exponent e, and normalized 55-bit mantissa m in [2^54, 2^55)
+ * (bit 0 = sticky, bit 1 = round, bit 2 = LSB of 53-bit significand) with exact
+ * IEEE-754 round-to-nearest-even.
+ */
+static falcon_fpr_t falcon_fpr_pack(uint64_t s, int32_t e, uint64_t m)
+{
+    uint64_t nz = (m | (0ULL - m)) >> 63U;
+    uint64_t m53 = (m + ((m >> 2U) & 1ULL) + 1ULL) >> 2U;
+    int32_t e_stored = e + 1077;
+    uint64_t under = (uint64_t)(int64_t)(e_stored - 1) >> 63U;
+    uint64_t valid = falcon_ct_barrier_u64(nz & (1ULL ^ under));
+    uint64_t valid_mask = 0ULL - valid;
+    uint64_t f = (((uint64_t)(uint32_t)(e_stored - 1) << 52U) + m53) & valid_mask;
+
+    return f | ((s & 1ULL) << 63U);
+}
+
+static falcon_fpr_t falcon_fpr_of(int64_t i)
+{
+    uint64_t s = (uint64_t)i >> 63U;
+    uint64_t smask = 0ULL - s;
+    uint64_t u = ((uint64_t)i ^ smask) - smask;
+    int32_t e = 9;
+    uint64_t lo = 0ULL;
+
+    falcon_fpr_norm64(&u, &e);
+    lo = u & 0x1FFULL;
+    u = (u >> 9U) | ((lo | (0ULL - lo)) >> 63U);
+    return falcon_fpr_pack(s, e, u);
+}
+
+static falcon_fpr_t falcon_fpr_neg(falcon_fpr_t x)
+{
+    return x ^ (1ULL << 63U);
+}
+
+static falcon_fpr_t falcon_fpr_add(falcon_fpr_t x, falcon_fpr_t y)
+{
+    uint64_t ax = x & 0x7FFFFFFFFFFFFFFFULL;
+    uint64_t ay = y & 0x7FFFFFFFFFFFFFFFULL;
+    uint64_t eq_mag = 1ULL ^ (((ax ^ ay) | (0ULL - (ax ^ ay))) >> 63U);
+    uint64_t swap = falcon_ct_barrier_u64(0ULL - (((ax - ay) >> 63U) | (eq_mag & (x >> 63U))));
+    uint64_t d = (x ^ y) & swap;
+    uint64_t sx = 0ULL;
+    uint64_t sy = 0ULL;
+    int32_t ex = 0;
+    int32_t ey = 0;
+    uint64_t ex_nz = 0ULL;
+    uint64_t ey_nz = 0ULL;
+    uint64_t xu = 0ULL;
+    uint64_t yu = 0ULL;
+    int32_t cc = 0;
+    uint64_t big = 0ULL;
+    uint64_t small_mask = 0ULL;
+    uint32_t shift = 0U;
+    uint64_t lo = 0ULL;
+    uint64_t yu_shifted = 0ULL;
+    uint64_t y_sticky_big = 0ULL;
+    uint64_t sub_mask = 0ULL;
+    uint64_t zu = 0ULL;
+    int32_t e = 0;
+
+    x ^= d;
+    y ^= d;
+
+    sx = x >> 63U;
+    sy = y >> 63U;
+    ex = (int32_t)((x >> 52U) & 0x7FFULL);
+    ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
+    ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
+    xu = ((x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U)) << 3U;
+    yu = ((y & 0x000FFFFFFFFFFFFFULL) | (ey_nz << 52U)) << 3U;
+
+    cc = ex - ey;
+    big = (uint64_t)(int64_t)(60 - cc) >> 63U;
+    small_mask = 0ULL - (1ULL ^ big);
+    shift = (uint32_t)((uint64_t)(uint32_t)cc & small_mask);
+    lo = yu & ((1ULL << shift) - 1ULL);
+    yu_shifted = (yu >> shift) | ((lo | (0ULL - lo)) >> 63U);
+    y_sticky_big = (yu | (0ULL - yu)) >> 63U;
+    yu = (yu_shifted & small_mask) | (y_sticky_big & ~small_mask);
+
+    sub_mask = falcon_ct_barrier_u64(0ULL - (sx ^ sy));
+    zu = ((xu + yu) & ~sub_mask) | ((xu - yu) & sub_mask);
+
+    e = ex - 1078;
+    falcon_fpr_norm64(&zu, &e);
+    lo = zu & 0x1FFULL;
+    zu = (zu >> 9U) | ((lo | (0ULL - lo)) >> 63U);
+    return falcon_fpr_pack(sx, e + 9, zu);
+}
+
+static falcon_fpr_t falcon_fpr_sub(falcon_fpr_t x, falcon_fpr_t y)
+{
+    return falcon_fpr_add(x, falcon_fpr_neg(y));
+}
+
+static falcon_fpr_t falcon_fpr_mul(falcon_fpr_t x, falcon_fpr_t y)
+{
+    uint64_t sx = x >> 63U;
+    uint64_t sy = y >> 63U;
+    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
+    int32_t ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
+    uint64_t ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
+    uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    uint64_t yu = (y & 0x000FFFFFFFFFFFFFULL) | (ey_nz << 52U);
+    uint64_t x0 = xu & 0xFFFFFFFFULL;
+    uint64_t x1 = xu >> 32U;
+    uint64_t y0 = yu & 0xFFFFFFFFULL;
+    uint64_t y1 = yu >> 32U;
+    uint64_t p00 = x0 * y0;
+    uint64_t p01 = x0 * y1;
+    uint64_t p10 = x1 * y0;
+    uint64_t p11 = x1 * y1;
+    uint64_t mid = (p00 >> 32U) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
+    uint64_t lo = (p00 & 0xFFFFFFFFULL) | (mid << 32U);
+    uint64_t hi = p11 + (p01 >> 32U) + (p10 >> 32U) + (mid >> 32U);
+    uint64_t rem = lo & ((1ULL << 50U) - 1ULL);
+    uint64_t zu = (hi << 14U) | (lo >> 50U) | ((rem | (0ULL - rem)) >> 63U);
+    uint64_t w = zu >> 55U;
+
+    zu = (zu >> w) | (zu & w);
+    return falcon_fpr_pack(sx ^ sy, ex + ey - 2100 + (int32_t)w, zu);
+}
+
+static falcon_fpr_t falcon_fpr_div(falcon_fpr_t x, falcon_fpr_t y)
+{
+    uint64_t sx = x >> 63U;
+    uint64_t sy = y >> 63U;
+    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
+    int32_t ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
+    uint64_t ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
+    uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    uint64_t yu = (y & 0x000FFFFFFFFFFFFFULL) | (ey_nz << 52U);
+    uint64_t lt = falcon_ct_barrier_u64((xu - yu) >> 63U);
+    uint64_t q = 0ULL;
+    int32_t e = ex - ey - 54 - (int32_t)lt;
+    uint32_t k = 0U;
+
+    xu <<= lt;
+    for(k = 54U; k >= 1U; k -= 1U) {
+        uint64_t ge = falcon_ct_barrier_u64(1ULL ^ ((xu - yu) >> 63U));
+
+        xu -= yu & (0ULL - ge);
+        q |= ge << k;
+        xu <<= 1U;
+    }
+    q |= (xu | (0ULL - xu)) >> 63U;
+    q &= 0ULL - (ex_nz & ey_nz);
+    return falcon_fpr_pack(sx ^ sy, e, q);
+}
+
+static falcon_fpr_t falcon_fpr_sqrt(falcon_fpr_t x)
+{
+    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
+    uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
+    uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    int32_t eu = ex - 1023;
+    uint32_t odd = (uint32_t)eu & 1U;
+    int32_t e_half = (eu - (int32_t)odd) >> 1;
+    uint64_t r = (xu << odd) << 1U;
+    uint64_t q = 0ULL;
+    uint64_t b = 1ULL << 53U;
+    uint32_t i = 0U;
+    uint64_t m = 0ULL;
+
+    for(i = 0U; i < 54U; i += 1U) {
+        uint64_t t = (q << 1U) + b;
+        uint64_t ge = falcon_ct_barrier_u64(1ULL ^ ((r - t) >> 63U));
+
+        r -= t & (0ULL - ge);
+        q += b & (0ULL - ge);
+        r <<= 1U;
+        b >>= 1U;
+    }
+    m = ((q << 1U) | ((r | (0ULL - r)) >> 63U)) & (0ULL - ex_nz);
+    return falcon_fpr_pack(0ULL, e_half - 54, m);
+}
+
+static int64_t falcon_fpr_trunc_u64(falcon_fpr_t x)
+{
+    uint64_t s = x >> 63U;
+    uint64_t ex = (x >> 52U) & 0x7FFULL;
+    uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
+    uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    int32_t e = (int32_t)ex - 1075;
+    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
+    uint64_t neg_mask = 0ULL - neg_e;
+    uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
+    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
+    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
+    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 64) >> 63U;
+    uint64_t rval = (m >> (rsh & 63U)) & (0ULL - rsh_ok);
+    uint64_t u = (lval & pos_mask) | (rval & neg_mask);
+    uint64_t smask = 0ULL - s;
+
+    return (int64_t)((u ^ smask) - smask);
+}
+
+static int64_t falcon_fpr_floor_u64(falcon_fpr_t x)
+{
+    uint64_t s = x >> 63U;
+    uint64_t ex = (x >> 52U) & 0x7FFULL;
+    uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
+    uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    int32_t e = (int32_t)ex - 1075;
+    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
+    uint64_t neg_mask = 0ULL - neg_e;
+    uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
+    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
+    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
+    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 64) >> 63U;
+    uint32_t rsh_safe = rsh & 63U;
+    uint64_t rval = (m >> rsh_safe) & (0ULL - rsh_ok);
+    uint64_t rem_small = m & ((1ULL << rsh_safe) - 1ULL);
+    uint64_t rem_nz_small = (rem_small | (0ULL - rem_small)) >> 63U;
+    uint64_t m_nz = (m | (0ULL - m)) >> 63U;
+    uint64_t rem_nz = neg_e & ((rem_nz_small & rsh_ok) | (m_nz & (1ULL ^ rsh_ok)));
+    uint64_t u = (lval & pos_mask) | (rval & neg_mask);
+    uint64_t smask = 0ULL - s;
+
+    u += s & rem_nz;
+    return (int64_t)((u ^ smask) - smask);
+}
+
+static int64_t falcon_fpr_rint_u64(falcon_fpr_t x)
+{
+    uint64_t s = x >> 63U;
+    uint64_t ex = (x >> 52U) & 0x7FFULL;
+    uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
+    uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
+    int32_t e = (int32_t)ex - 1075;
+    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
+    uint64_t neg_mask = 0ULL - neg_e;
+    uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
+    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
+    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
+    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 55) >> 63U; /* 1 iff rsh <= 54 */
+    uint32_t rsh_safe = (uint32_t)((uint64_t)rsh & (0ULL - rsh_ok));
+    uint32_t hm1 = (rsh_safe > 0U) ? (rsh_safe - 1U) : 0U;
+    uint64_t int_part = m >> rsh_safe;
+    uint64_t half_bit = (m >> hm1) & 1ULL;
+    uint64_t sticky_raw = m & ((1ULL << hm1) - 1ULL);
+    uint64_t sticky = (sticky_raw | (0ULL - sticky_raw)) >> 63U;
+    uint64_t round_up = half_bit & (sticky | (int_part & 1ULL));
+    uint64_t rval = (int_part + round_up) & (0ULL - rsh_ok);
+    uint64_t u = (lval & pos_mask) | (rval & neg_mask);
+    uint64_t smask = 0ULL - s;
+
+    return (int64_t)((u ^ smask) - smask);
+}
+
+static uint32_t falcon_fpr_lt_u64(falcon_fpr_t x, falcon_fpr_t y)
+{
+    uint64_t ax = x & 0x7FFFFFFFFFFFFFFFULL;
+    uint64_t ay = y & 0x7FFFFFFFFFFFFFFFULL;
+    uint64_t x_nan = (0x7FF0000000000000ULL - ax) >> 63U;
+    uint64_t y_nan = (0x7FF0000000000000ULL - ay) >> 63U;
+    uint64_t sx = 0ULL - (x >> 63U);
+    uint64_t sy = 0ULL - (y >> 63U);
+    uint64_t ux = ((ax ^ sx) - sx) ^ (1ULL << 63U);
+    uint64_t uy = ((ay ^ sy) - sy) ^ (1ULL << 63U);
+    /* Unsigned borrow (ux < uy) without branching: */
+    uint64_t lt = ((~ux & uy) | ((~(ux ^ uy)) & (ux - uy))) >> 63U;
+
+    return (uint32_t)(lt & (1ULL ^ (x_nan | y_nan)));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Floating-point helpers and FFT (backed by CT software fpr)                */
+/* ------------------------------------------------------------------------- */
+
+/** Round to nearest (ties to even) using constant-time software fpr. */
+static int64_t falcon_fpr_rint(double x)
+{
+    return falcon_fpr_rint_u64(falcon_d2f(x));
 }
 
 typedef struct
@@ -793,22 +1155,26 @@ typedef struct
 
 static falcon_cpx_t falcon_cmul(double a_re, double a_im, double b_re, double b_im)
 {
+    falcon_fpr_t ar = falcon_d2f(a_re);
+    falcon_fpr_t ai = falcon_d2f(a_im);
+    falcon_fpr_t br = falcon_d2f(b_re);
+    falcon_fpr_t bi = falcon_d2f(b_im);
     falcon_cpx_t d;
 
-    d.re = (a_re * b_re) - (a_im * b_im);
-    d.im = (a_re * b_im) + (a_im * b_re);
+    d.re = falcon_f2d(falcon_fpr_sub(falcon_fpr_mul(ar, br), falcon_fpr_mul(ai, bi)));
+    d.im = falcon_f2d(falcon_fpr_add(falcon_fpr_mul(ar, bi), falcon_fpr_mul(ai, br)));
     return d;
 }
 
 static falcon_cpx_t falcon_cdiv(double a_re, double a_im, double b_re, double b_im)
 {
-    double m = (b_re * b_re) + (b_im * b_im);
-    double br = 0.0;
-    double bi = 0.0;
+    falcon_fpr_t br0 = falcon_d2f(b_re);
+    falcon_fpr_t bi0 = falcon_d2f(b_im);
+    falcon_fpr_t m = falcon_fpr_add(falcon_fpr_mul(br0, br0), falcon_fpr_mul(bi0, bi0));
+    falcon_fpr_t inv_m = falcon_fpr_div(FALCON_FPR_ONE, m);
+    double br = falcon_f2d(falcon_fpr_mul(br0, inv_m));
+    double bi = falcon_f2d(falcon_fpr_mul(falcon_fpr_neg(bi0), inv_m));
 
-    m = 1.0 / m;
-    br = b_re * m;
-    bi = (-b_im) * m;
     return falcon_cmul(a_re, a_im, br, bi);
 }
 
@@ -832,14 +1198,16 @@ static void falcon_fft(double *f, uint32_t logn)
             uint32_t j = 0U;
 
             for(j = j1; j < (j1 + ht); j += 1U) {
-                double x_re = f[j];
-                double x_im = f[j + hn];
+                falcon_fpr_t x_re = falcon_d2f(f[j]);
+                falcon_fpr_t x_im = falcon_d2f(f[j + hn]);
                 falcon_cpx_t y = falcon_cmul(f[j + ht], f[j + ht + hn], s_re, s_im);
+                falcon_fpr_t y_re = falcon_d2f(y.re);
+                falcon_fpr_t y_im = falcon_d2f(y.im);
 
-                f[j] = x_re + y.re;
-                f[j + hn] = x_im + y.im;
-                f[j + ht] = x_re - y.re;
-                f[j + ht + hn] = x_im - y.im;
+                f[j] = falcon_f2d(falcon_fpr_add(x_re, y_re));
+                f[j + hn] = falcon_f2d(falcon_fpr_add(x_im, y_im));
+                f[j + ht] = falcon_f2d(falcon_fpr_sub(x_re, y_re));
+                f[j + ht + hn] = falcon_f2d(falcon_fpr_sub(x_im, y_im));
             }
             j1 += t;
         }
@@ -864,19 +1232,21 @@ static void falcon_ifft(double *f, uint32_t logn)
 
         for(j1 = 0U; j1 < hn; j1 += dt) {
             double s_re = falcon_gm_tab[((hm + i1) << 1U)];
-            double s_im = -falcon_gm_tab[((hm + i1) << 1U) + 1U];
+            double s_im = falcon_f2d(falcon_fpr_neg(falcon_d2f(falcon_gm_tab[((hm + i1) << 1U) + 1U])));
             uint32_t j = 0U;
 
             for(j = j1; j < (j1 + t); j += 1U) {
-                double x_re = f[j];
-                double x_im = f[j + hn];
-                double y_re = f[j + t];
-                double y_im = f[j + t + hn];
+                falcon_fpr_t x_re = falcon_d2f(f[j]);
+                falcon_fpr_t x_im = falcon_d2f(f[j + hn]);
+                falcon_fpr_t y_re = falcon_d2f(f[j + t]);
+                falcon_fpr_t y_im = falcon_d2f(f[j + t + hn]);
                 falcon_cpx_t z;
 
-                f[j] = x_re + y_re;
-                f[j + hn] = x_im + y_im;
-                z = falcon_cmul(x_re - y_re, x_im - y_im, s_re, s_im);
+                f[j] = falcon_f2d(falcon_fpr_add(x_re, y_re));
+                f[j + hn] = falcon_f2d(falcon_fpr_add(x_im, y_im));
+                z = falcon_cmul(falcon_f2d(falcon_fpr_sub(x_re, y_re)),
+                                falcon_f2d(falcon_fpr_sub(x_im, y_im)),
+                                s_re, s_im);
                 f[j + t] = z.re;
                 f[j + t + hn] = z.im;
             }
@@ -886,11 +1256,11 @@ static void falcon_ifft(double *f, uint32_t logn)
         m = hm;
     }
     if(logn > 0U) {
-        double ni = falcon_p2_tab[logn];
+        falcon_fpr_t ni = falcon_d2f(falcon_p2_tab[logn]);
         uint32_t i = 0U;
 
         for(i = 0U; i < n; i += 1U) {
-            f[i] = f[i] * ni;
+            f[i] = falcon_f2d(falcon_fpr_mul(falcon_d2f(f[i]), ni));
         }
     }
 }
@@ -901,7 +1271,7 @@ static void falcon_poly_add(double *a, const double *b, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
-        a[u] = a[u] + b[u];
+        a[u] = falcon_f2d(falcon_fpr_add(falcon_d2f(a[u]), falcon_d2f(b[u])));
     }
 }
 
@@ -911,7 +1281,7 @@ static void falcon_poly_sub(double *a, const double *b, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
-        a[u] = a[u] - b[u];
+        a[u] = falcon_f2d(falcon_fpr_sub(falcon_d2f(a[u]), falcon_d2f(b[u])));
     }
 }
 
@@ -921,7 +1291,7 @@ static void falcon_poly_neg(double *a, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
-        a[u] = -a[u];
+        a[u] = falcon_f2d(falcon_fpr_neg(falcon_d2f(a[u])));
     }
 }
 
@@ -944,7 +1314,8 @@ static void falcon_poly_muladj_fft(double *a, const double *b, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
-        falcon_cpx_t d = falcon_cmul(a[u], a[u + hn], b[u], -b[u + hn]);
+        falcon_cpx_t d = falcon_cmul(a[u], a[u + hn], b[u],
+                                     falcon_f2d(falcon_fpr_neg(falcon_d2f(b[u + hn]))));
 
         a[u] = d.re;
         a[u + hn] = d.im;
@@ -957,21 +1328,22 @@ static void falcon_poly_mulselfadj_fft(double *a, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
-        double a_re = a[u];
-        double a_im = a[u + hn];
+        falcon_fpr_t a_re = falcon_d2f(a[u]);
+        falcon_fpr_t a_im = falcon_d2f(a[u + hn]);
 
-        a[u] = (a_re * a_re) + (a_im * a_im);
-        a[u + hn] = 0.0;
+        a[u] = falcon_f2d(falcon_fpr_add(falcon_fpr_mul(a_re, a_re), falcon_fpr_mul(a_im, a_im)));
+        a[u + hn] = falcon_f2d(FALCON_FPR_ZERO);
     }
 }
 
 static void falcon_poly_mulconst(double *a, double x, uint32_t logn)
 {
     uint32_t n = 1U << logn;
+    falcon_fpr_t xf = falcon_d2f(x);
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
-        a[u] = a[u] * x;
+        a[u] = falcon_f2d(falcon_fpr_mul(falcon_d2f(a[u]), xf));
     }
 }
 
@@ -982,12 +1354,13 @@ static void falcon_poly_ldl_fft(const double *g00, double *g01, double *g11, uin
 
     for(u = 0U; u < hn; u += 1U) {
         falcon_cpx_t mu = falcon_cdiv(g01[u], g01[u + hn], g00[u], g00[u + hn]);
-        falcon_cpx_t t = falcon_cmul(mu.re, mu.im, g01[u], -g01[u + hn]);
+        falcon_cpx_t t = falcon_cmul(mu.re, mu.im, g01[u],
+                                     falcon_f2d(falcon_fpr_neg(falcon_d2f(g01[u + hn]))));
 
-        g11[u] = g11[u] - t.re;
-        g11[u + hn] = g11[u + hn] - t.im;
+        g11[u] = falcon_f2d(falcon_fpr_sub(falcon_d2f(g11[u]), falcon_d2f(t.re)));
+        g11[u + hn] = falcon_f2d(falcon_fpr_sub(falcon_d2f(g11[u + hn]), falcon_d2f(t.im)));
         g01[u] = mu.re;
-        g01[u + hn] = -mu.im;
+        g01[u + hn] = falcon_f2d(falcon_fpr_neg(falcon_d2f(mu.im)));
     }
 }
 
@@ -1001,19 +1374,20 @@ static void falcon_poly_split_fft(double *f0, double *f1, const double *f, uint3
     f0[0] = f[0];
     f1[0] = f[hn];
     for(u = 0U; u < qn; u += 1U) {
-        double a_re = f[(u << 1U)];
-        double a_im = f[(u << 1U) + hn];
-        double b_re = f[(u << 1U) + 1U];
-        double b_im = f[(u << 1U) + 1U + hn];
+        falcon_fpr_t a_re = falcon_d2f(f[(u << 1U)]);
+        falcon_fpr_t a_im = falcon_d2f(f[(u << 1U) + hn]);
+        falcon_fpr_t b_re = falcon_d2f(f[(u << 1U) + 1U]);
+        falcon_fpr_t b_im = falcon_d2f(f[(u << 1U) + 1U + hn]);
         falcon_cpx_t t;
 
-        f0[u] = (a_re + b_re) * 0.5;
-        f0[u + qn] = (a_im + b_im) * 0.5;
-        t = falcon_cmul(a_re - b_re, a_im - b_im,
+        f0[u] = falcon_f2d(falcon_fpr_mul(falcon_fpr_add(a_re, b_re), FALCON_FPR_HALF));
+        f0[u + qn] = falcon_f2d(falcon_fpr_mul(falcon_fpr_add(a_im, b_im), FALCON_FPR_HALF));
+        t = falcon_cmul(falcon_f2d(falcon_fpr_sub(a_re, b_re)),
+                        falcon_f2d(falcon_fpr_sub(a_im, b_im)),
                         falcon_gm_tab[((u + hn) << 1U)],
-                        -falcon_gm_tab[((u + hn) << 1U) + 1U]);
-        f1[u] = t.re * 0.5;
-        f1[u + qn] = t.im * 0.5;
+                        falcon_f2d(falcon_fpr_neg(falcon_d2f(falcon_gm_tab[((u + hn) << 1U) + 1U]))));
+        f1[u] = falcon_f2d(falcon_fpr_mul(falcon_d2f(t.re), FALCON_FPR_HALF));
+        f1[u + qn] = falcon_f2d(falcon_fpr_mul(falcon_d2f(t.im), FALCON_FPR_HALF));
     }
 }
 
@@ -1027,16 +1401,18 @@ static void falcon_poly_merge_fft(double *f, const double *f0, const double *f1,
     f[0] = f0[0];
     f[hn] = f1[0];
     for(u = 0U; u < qn; u += 1U) {
-        double a_re = f0[u];
-        double a_im = f0[u + qn];
+        falcon_fpr_t a_re = falcon_d2f(f0[u]);
+        falcon_fpr_t a_im = falcon_d2f(f0[u + qn]);
         falcon_cpx_t b = falcon_cmul(f1[u], f1[u + qn],
                                      falcon_gm_tab[((u + hn) << 1U)],
                                      falcon_gm_tab[((u + hn) << 1U) + 1U]);
+        falcon_fpr_t b_re = falcon_d2f(b.re);
+        falcon_fpr_t b_im = falcon_d2f(b.im);
 
-        f[(u << 1U)] = a_re + b.re;
-        f[(u << 1U) + hn] = a_im + b.im;
-        f[(u << 1U) + 1U] = a_re - b.re;
-        f[(u << 1U) + 1U + hn] = a_im - b.im;
+        f[(u << 1U)] = falcon_f2d(falcon_fpr_add(a_re, b_re));
+        f[(u << 1U) + hn] = falcon_f2d(falcon_fpr_add(a_im, b_im));
+        f[(u << 1U) + 1U] = falcon_f2d(falcon_fpr_sub(a_re, b_re));
+        f[(u << 1U) + 1U + hn] = falcon_f2d(falcon_fpr_sub(a_im, b_im));
     }
 }
 
@@ -1046,7 +1422,7 @@ static void falcon_smallints_to_fpr(double *r, const int8_t *t, uint32_t logn)
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
-        r[u] = (double)t[u];
+        r[u] = falcon_f2d(falcon_fpr_of((int64_t)t[u]));
     }
 }
 
@@ -1263,27 +1639,27 @@ uint64_t noxtls_falcon_internal_expm_p63(double x, double ccs)
         0x8000000000000000ULL
     };
     uint64_t y = C[0];
-    uint64_t z = (uint64_t)(int64_t)(x * FALCON_PTWO63) << 1U;
+    uint64_t z = (uint64_t)falcon_fpr_trunc_u64(falcon_fpr_mul(falcon_d2f(x), FALCON_FPR_PTWO63)) << 1U;
     uint32_t u = 0U;
 
     for(u = 1U; u < 13U; u += 1U) {
         y = C[u] - falcon_mulhi64(z, y);
     }
-    z = (uint64_t)(int64_t)(ccs * FALCON_PTWO63) << 1U;
+    z = (uint64_t)falcon_fpr_trunc_u64(falcon_fpr_mul(falcon_d2f(ccs), FALCON_FPR_PTWO63)) << 1U;
     return falcon_mulhi64(z, y);
 }
 
-static int32_t falcon_berexp(falcon_prng_t *p, double x, double ccs)
+static int32_t falcon_berexp(falcon_prng_t *p, falcon_fpr_t x, falcon_fpr_t ccs)
 {
-    int32_t s = (int32_t)(int64_t)(x * FALCON_INV_LOG2);
-    double r = x - ((double)s * FALCON_LOG2);
+    int32_t s = (int32_t)falcon_fpr_trunc_u64(falcon_fpr_mul(x, falcon_d2f(FALCON_INV_LOG2)));
+    falcon_fpr_t r = falcon_fpr_sub(x, falcon_fpr_mul(falcon_fpr_of((int64_t)s), falcon_d2f(FALCON_LOG2)));
     uint32_t sw = (uint32_t)s;
     uint64_t z = 0U;
     uint32_t i = 64U;
     uint32_t w = 0U;
 
     sw ^= (sw ^ 63U) & (0U - ((63U - sw) >> 31U));
-    z = ((noxtls_falcon_internal_expm_p63(r, ccs) << 1U) - 1U) >> sw;
+    z = ((noxtls_falcon_internal_expm_p63(falcon_f2d(r), falcon_f2d(ccs)) << 1U) - 1U) >> sw;
     do {
         i -= 8U;
         w = falcon_prng_get_u8(p) - ((uint32_t)(z >> i) & 0xFFU);
@@ -1291,22 +1667,23 @@ static int32_t falcon_berexp(falcon_prng_t *p, double x, double ccs)
     return (int32_t)(w >> 31U);
 }
 
-static int32_t falcon_sampler(falcon_sampler_ctx_t *spc, double mu, double isigma)
+static int32_t falcon_sampler(falcon_sampler_ctx_t *spc, falcon_fpr_t mu, falcon_fpr_t isigma)
 {
-    int32_t s = (int32_t)falcon_fpr_floor(mu);
-    double r = mu - (double)s;
-    double dss = (isigma * isigma) * 0.5;
-    double ccs = isigma * spc->sigma_min;
+    int32_t s = (int32_t)falcon_fpr_floor_u64(mu);
+    falcon_fpr_t r = falcon_fpr_sub(mu, falcon_fpr_of((int64_t)s));
+    falcon_fpr_t dss = falcon_fpr_mul(falcon_fpr_mul(isigma, isigma), FALCON_FPR_HALF);
+    falcon_fpr_t ccs = falcon_fpr_mul(isigma, falcon_d2f(spc->sigma_min));
+    falcon_fpr_t inv_2sqrsigma0 = falcon_d2f(FALCON_INV_2SQRSIGMA0);
     uint32_t iter = 0U;
 
     for(iter = 0U; (iter < FALCON_SAMPLER_MAX_ITER) && (spc->p.fail == 0U); iter += 1U) {
         int32_t z0 = falcon_gaussian0(&spc->p);
         int32_t b = (int32_t)(falcon_prng_get_u8(&spc->p) & 1U);
         int32_t z = b + (((2 * b) - 1) * z0);
-        double x = ((double)z - r);
+        falcon_fpr_t x = falcon_fpr_sub(falcon_fpr_of((int64_t)z), r);
 
-        x = (x * x) * dss;
-        x = x - ((double)(z0 * z0) * FALCON_INV_2SQRSIGMA0);
+        x = falcon_fpr_mul(falcon_fpr_mul(x, x), dss);
+        x = falcon_fpr_sub(x, falcon_fpr_mul(falcon_fpr_of((int64_t)(z0 * z0)), inv_2sqrsigma0));
         if(falcon_berexp(&spc->p, x, ccs) != 0) {
             return s + z;
         }
@@ -1331,10 +1708,11 @@ static void falcon_ffsampling_dyn(falcon_sampler_ctx_t *spc,
     double *z1 = NULL;
 
     if(logn == 0U) {
-        double leaf = sqrt(g00[0]) * falcon_inv_sigma[orig_logn];
+        falcon_fpr_t leaf = falcon_fpr_mul(falcon_fpr_sqrt(falcon_d2f(g00[0])),
+                                           falcon_d2f(falcon_inv_sigma[orig_logn]));
 
-        t0[0] = (double)falcon_sampler(spc, t0[0], leaf);
-        t1[0] = (double)falcon_sampler(spc, t1[0], leaf);
+        t0[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(t0[0]), leaf)));
+        t1[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(t1[0]), leaf)));
         return;
     }
     n = 1U << logn;
@@ -1413,10 +1791,12 @@ static uint32_t falcon_basis_is_ntru(const double *tmp, uint32_t logn)
     for(u = 0U; u < hn; u += 1U) {
         falcon_cpx_t p0 = falcon_cmul(b00[u], b00[u + hn], b11[u], b11[u + hn]);
         falcon_cpx_t p1 = falcon_cmul(b01[u], b01[u + hn], b10[u], b10[u + hn]);
-        double re = (p0.re - p1.re) - FALCON_Q_DOUBLE;
-        double im = p0.im - p1.im;
+        falcon_fpr_t re = falcon_fpr_sub(falcon_fpr_sub(falcon_d2f(p0.re), falcon_d2f(p1.re)),
+                                         falcon_d2f(FALCON_Q_DOUBLE));
+        falcon_fpr_t im = falcon_fpr_sub(falcon_d2f(p0.im), falcon_d2f(p1.im));
+        falcon_fpr_t err2 = falcon_fpr_add(falcon_fpr_mul(re, re), falcon_fpr_mul(im, im));
 
-        ok &= (uint32_t)(((re * re) + (im * im)) < FALCON_NTRU_FFT_TOL);
+        ok &= falcon_fpr_lt_u64(err2, falcon_d2f(FALCON_NTRU_FFT_TOL));
     }
     return ok;
 }
@@ -1472,7 +1852,7 @@ static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
     /* Layout: g00 g01 g11 b11 b01 t0 t1 */
 
     for(u = 0U; u < n; u += 1U) {
-        t0[u] = (double)hm[u];
+        t0[u] = falcon_f2d(falcon_fpr_of((int64_t)hm[u]));
     }
     falcon_fft(t0, logn);
     (void)memcpy(t1, t0, (size_t)n * sizeof(double));

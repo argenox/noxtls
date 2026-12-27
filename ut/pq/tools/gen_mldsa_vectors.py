@@ -18,6 +18,7 @@ digest.  Expected keys/signatures of generation tests are stored as SHA3-256
 digests; sigVer inputs are stored as hex strings decoded by the test.
 """
 
+import argparse
 import hashlib
 import os
 import sys
@@ -56,6 +57,7 @@ KIND = {
     "mu": "MLDSA_KAT_INT_MU",
     "msg": "MLDSA_KAT_INT_MSG",
 }
+MAX_MESSAGE_LEN = 65536
 
 
 def c_hexstr(data):
@@ -87,6 +89,8 @@ def message_fields(kind, t):
     if kind == "mu":
         return pc.unhex(t["mu"], 64, "mu"), b"", "0U"
     msg = pc.unhex(t["message"], None, "message")
+    if len(msg) > MAX_MESSAGE_LEN:
+        raise ValueError("message length exceeds the test buffer limit (%d bytes)" % MAX_MESSAGE_LEN)
     ctx = b""
     if kind in ("pure", "preHash"):
         ctx = pc.unhex(t.get("context", ""), None, "context")
@@ -101,19 +105,49 @@ def message_fields(kind, t):
 
 
 def main():
-    src = sys.argv[1]
-    out = sys.argv[2]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("acvp_dir")
+    parser.add_argument("out_header")
+    parser.add_argument("--all", action="store_true", help="emit every matching test case")
+    parser.add_argument("--parameter-set", choices=sorted(PARAMS),
+                        help="restrict output to one parameter set")
+    parser.add_argument("--source-revision", default="",
+                        help="pinned upstream revision to record in the generated header")
+    args = parser.parse_args()
+    src = args.acvp_dir
+    out = args.out_header
     kg = pc.load_json(os.path.join(src, "ML-DSA-keyGen-FIPS204", "internalProjection.json"))
     sg = pc.load_json(os.path.join(src, "ML-DSA-sigGen-FIPS204", "internalProjection.json"))
     sv = pc.load_json(os.path.join(src, "ML-DSA-sigVer-FIPS204", "internalProjection.json"))
+    for data in (kg, sg, sv):
+        if data.get("algorithm") != "ML-DSA" or data.get("revision") != "FIPS204":
+            raise ValueError("unexpected ML-DSA algorithm or revision")
+
+    selected = [args.parameter_set] if args.parameter_set else list(PARAMS)
+    if args.parameter_set and not args.all:
+        raise ValueError("--parameter-set is intended for full strict-vector generation; also pass --all")
+    if args.all and args.parameter_set:
+        for name, data in (("keyGen", kg), ("sigGen", sg), ("sigVer", sv)):
+            groups = [g for g in data.get("testGroups", [])
+                      if g.get("parameterSet") == args.parameter_set]
+            if not groups or any(not g.get("tests") for g in groups):
+                raise ValueError("%s has a missing or empty test group for %s" % (name, args.parameter_set))
+            if name != "keyGen":
+                # Validate each official group now, rather than silently leaving
+                # an unhandled interface or signature mode out of the strict run.
+                for group in groups:
+                    group_kind(group)
     used = {"keyGen": [], "sigGen": [], "sigVer": []}
     body = []
 
     # ---- keyGen
     rows = []
     for g in kg["testGroups"]:
+        if g["parameterSet"] not in selected:
+            continue
         name, pkl, skl, _ = PARAMS[g["parameterSet"]]
-        for t in g["tests"][:2]:
+        tests = g["tests"] if args.all else g["tests"][:2]
+        for t in tests:
             seed = pc.unhex(t["seed"], 32, "seed")
             pk = pc.unhex(t["pk"], pkl, "pk")
             sk = pc.unhex(t["sk"], skl, "sk")
@@ -126,26 +160,39 @@ def main():
     # ---- sigGen
     wanted = [(True, "pure"), (False, "pure"), (True, "mu"), (True, "preHash")]
     rows = []
-    for pset in PARAMS:
-        for det, kind in wanted:
-            groups = [g for g in sg["testGroups"]
-                      if g["parameterSet"] == pset and g["deterministic"] is det and group_kind(g) == kind]
-            if len(groups) != 1:
-                raise ValueError("group selection failed for %s %s %s" % (pset, det, kind))
-            tests = groups[0]["tests"]
-            # smallest message keeps the header small
-            t = min(tests, key=lambda x: len(x.get("message", x.get("mu", ""))))
-            name, _pkl, skl, sigl = PARAMS[pset]
-            sk = pc.unhex(t["sk"], skl, "sk")
-            sig = pc.unhex(t["signature"], sigl, "signature")
-            payload, ctx, ph = message_fields(kind, t)
-            rnd = None if det else pc.unhex(t["rnd"], 32, "rnd")
-            used["sigGen"].append(t["tcId"])
-            rows.append("    { %s, %s, %du, %s, %du,\n      /* sk */ %s,\n      /* msg */ %s, %du,\n"
-                        "      /* ctx */ %s, %du,\n      /* rnd */ %s,\n      %s },"
-                        % (name, KIND[kind], int(t["tcId"]), ph, len(sk), c_hexstr(sk),
-                           c_hexstr(payload), len(payload), c_hexstr(ctx), len(ctx),
-                           "NULL" if rnd is None else c_hexstr(rnd), c_digest(pc.sha3_256(sig))))
+
+    def append_siggen(pset, kind, deterministic, t):
+        name, _pkl, skl, sigl = PARAMS[pset]
+        sk = pc.unhex(t["sk"], skl, "sk")
+        sig = pc.unhex(t["signature"], sigl, "signature")
+        payload, ctx, ph = message_fields(kind, t)
+        rnd = None if deterministic else pc.unhex(t["rnd"], 32, "rnd")
+        used["sigGen"].append(t["tcId"])
+        rows.append("    { %s, %s, %du, %s, %du,\n      /* sk */ %s,\n      /* msg */ %s, %du,\n"
+                    "      /* ctx */ %s, %du,\n      /* rnd */ %s,\n      %s },"
+                    % (name, KIND[kind], int(t["tcId"]), ph, len(sk), c_hexstr(sk),
+                       c_hexstr(payload), len(payload), c_hexstr(ctx), len(ctx),
+                       "NULL" if rnd is None else c_hexstr(rnd), c_digest(pc.sha3_256(sig))))
+
+    if args.all:
+        for g in sg["testGroups"]:
+            pset = g["parameterSet"]
+            if pset not in selected:
+                continue
+            kind = group_kind(g)
+            for t in g["tests"]:
+                append_siggen(pset, kind, bool(g["deterministic"]), t)
+    else:
+        for pset in selected:
+            for det, kind in wanted:
+                groups = [g for g in sg["testGroups"]
+                          if g["parameterSet"] == pset and g["deterministic"] is det and group_kind(g) == kind]
+                if len(groups) != 1:
+                    raise ValueError("group selection failed for %s %s %s" % (pset, det, kind))
+                tests = groups[0]["tests"]
+                # Smallest message keeps the checked-in reduced header small.
+                t = min(tests, key=lambda x: len(x.get("message", x.get("mu", ""))))
+                append_siggen(pset, kind, det, t)
     body.append("static const mldsa_siggen_vec_t g_mldsa_siggen_vecs[] = {\n%s\n};\n" % "\n".join(rows))
 
     # ---- sigVer
@@ -161,24 +208,40 @@ def main():
             raise ValueError("no sigVer candidate")
         return min(cands, key=lambda x: len(x.get("message", x.get("mu", ""))))
 
-    for pset in PARAMS:
-        sel = [("pure", True, "valid"), ("pure", False, "modified signature - hint")]
-        if pset == "ML-DSA-44":
-            sel.append(("mu", True, "valid"))
-            sel.append(("preHash", True, "valid"))
-            sel.append(("msg", False, "modified signature - z"))
-        for kind, passed, reason in sel:
-            t = pick(pset, kind, passed, reason)
-            name, pkl, _skl, sigl = PARAMS[pset]
-            pk = pc.unhex(t["pk"], pkl, "pk")
-            sig = pc.unhex(t["signature"], sigl, "signature")
-            payload, ctx, ph = message_fields(kind, t)
-            used["sigVer"].append(t["tcId"])
-            rows.append("    { %s, %s, %du, %s, %du,\n      /* pk */ %s,\n      /* msg */ %s, %du,\n"
-                        "      /* ctx */ %s, %du,\n      /* sig */ %s },"
-                        % (name, KIND[kind], int(t["tcId"]), ph, 1 if passed else 0, c_hexstr(pk),
-                           c_hexstr(payload), len(payload), c_hexstr(ctx), len(ctx), c_hexstr(sig)))
+    if args.all:
+        sigver_tests = []
+        for g in sv["testGroups"]:
+            pset = g["parameterSet"]
+            if pset not in selected:
+                continue
+            kind = group_kind(g)
+            for t in g["tests"]:
+                sigver_tests.append((pset, kind, t))
+    else:
+        sigver_tests = []
+        for pset in selected:
+            sel = [("pure", True, "valid"), ("pure", False, "modified signature - hint")]
+            if pset == "ML-DSA-44":
+                sel.append(("mu", True, "valid"))
+                sel.append(("preHash", True, "valid"))
+                sel.append(("msg", False, "modified signature - z"))
+            for kind, passed, reason in sel:
+                sigver_tests.append((pset, kind, pick(pset, kind, passed, reason)))
+    for pset, kind, t in sigver_tests:
+        passed = bool(t["testPassed"])
+        name, pkl, _skl, sigl = PARAMS[pset]
+        pk = pc.unhex(t["pk"], pkl, "pk")
+        sig = pc.unhex(t["signature"], sigl, "signature")
+        payload, ctx, ph = message_fields(kind, t)
+        used["sigVer"].append(t["tcId"])
+        rows.append("    { %s, %s, %du, %s, %du,\n      /* pk */ %s,\n      /* msg */ %s, %du,\n"
+                    "      /* ctx */ %s, %du,\n      /* sig */ %s },"
+                    % (name, KIND[kind], int(t["tcId"]), ph, 1 if passed else 0, c_hexstr(pk),
+                       c_hexstr(payload), len(payload), c_hexstr(ctx), len(ctx), c_hexstr(sig)))
     body.append("static const mldsa_sigver_vec_t g_mldsa_sigver_vecs[] = {\n%s\n};\n" % "\n".join(rows))
+
+    if args.all and any(not used[name] for name in used):
+        raise ValueError("strict generation produced an empty keyGen/sigGen/sigVer category")
 
     types = """#include "pkc/mldsa/noxtls_mldsa.h"
 
@@ -231,12 +294,18 @@ typedef struct {
         "  gen-val/json-files/ML-DSA-keyGen-FIPS204/internalProjection.json",
         "  gen-val/json-files/ML-DSA-sigGen-FIPS204/internalProjection.json",
         "  gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json",
-        "Downloaded 2026-10-24. Generated by ut/pq/tools/gen_mldsa_vectors.py.",
-        "keyGen tcIds: %s" % ", ".join(str(x) for x in used["keyGen"]),
-        "sigGen tcIds: %s" % ", ".join(str(x) for x in used["sigGen"]),
-        "sigVer tcIds: %s" % ", ".join(str(x) for x in used["sigVer"]),
+        ("Source snapshot: NIST ACVP-Server v1.1.0.40, commit %s." % args.source_revision)
+        if args.source_revision else "Downloaded 2026-10-24.",
+        "Generated by ut/pq/tools/gen_mldsa_vectors.py%s." % (" --all" if args.all else ""),
         "HashML-DSA entries carry PH(M) (computed by the generator) instead of M.",
     ]
+    if args.all:
+        prov.append("All %s vectors: keyGen=%d, sigGen=%d, sigVer=%d." %
+                    (", ".join(selected), len(used["keyGen"]), len(used["sigGen"]), len(used["sigVer"])))
+    else:
+        prov.extend(("keyGen tcIds: %s" % ", ".join(str(x) for x in used["keyGen"]),
+                     "sigGen tcIds: %s" % ", ".join(str(x) for x in used["sigGen"]),
+                     "sigVer tcIds: %s" % ", ".join(str(x) for x in used["sigVer"])))
     pc.write_header(out, "NOXTLS_MLDSA_KAT_VECTORS_H_", prov, types + "\n".join(body))
     print("wrote", out, os.path.getsize(out), "bytes;", {k: len(v) for k, v in used.items()})
 

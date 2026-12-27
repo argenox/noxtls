@@ -220,11 +220,14 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
     if(key == NULL || input == NULL || output == NULL) {
         return NOXTLS_RETURN_NULL;
     }
+    if(block_count > (UINT32_MAX / 16U)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     for(i = 0U; i < block_count; i += 1U) {
         noxtls_return_t rc = noxtls_aes_accel_port_encrypt_block(key,
-                                                                  &input[(i * 16U)],
-                                                                  &output[(i * 16U)],
+                                                                  &input[((size_t)i * 16U)],
+                                                                  &output[((size_t)i * 16U)],
                                                                   type);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;

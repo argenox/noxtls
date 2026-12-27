@@ -551,6 +551,7 @@ noxtls_return_t noxtls_tls_ecdhe_compute_shared_secret_x448(tls_ecdhe_context_t 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_FEATURE_TLS12
 /**
  * @brief TLS 1.2 server: send ECDHE ServerKeyExchange (optional RSA signature over transcript prefix + params).
  * @param[in,out] ctx TLS 1.2 server context.
@@ -715,21 +716,20 @@ noxtls_return_t noxtls_tls12_ecdhe_send_server_key_exchange(tls12_context_t *ctx
         noxtls_copy_u8(&server_key_exchange[offset], (size_t)1024U - (size_t)(offset), sig_buf, (size_t)(sig_len));
         offset += sig_len;
     } else {
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
+        /* RFC 5246: ServerKeyExchange MUST be signed; never emit an unsigned 0x00000000 fallback. */
+        if (server_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_key_exchange, 1024U + 320U + 512U); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+        else {
+            /* MISRA 15.7: no remaining alternative */
+        }
+        (void)noxtls_tls12_send_alert_internal(ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_HANDSHAKE_FAILURE);
+        return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
     uint32_t handshake_len = (uint32_t)(offset - 4U);
     server_key_exchange[1] = (uint8_t)((handshake_len >>16U) & 0xFFU);
     server_key_exchange[2] = (uint8_t)((handshake_len >>8U) & 0xFFU);
     server_key_exchange[3] = (uint8_t)(handshake_len & 0xFFU);
-    rc = noxtls_tls_send_record(&ctx->base.base, TLS_RECORD_HANDSHAKE, server_key_exchange, offset);
+    rc = noxtls_tls12_send_handshake_record_internal(ctx, server_key_exchange, offset);
     if (server_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_key_exchange, 1024U + 320U + 512U); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                 else {
                     /* MISRA 15.7: no remaining alternative */
@@ -1067,7 +1067,9 @@ noxtls_return_t noxtls_tls12_ecdhe_recv_client_key_exchange(tls12_context_t *ctx
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/* ========== TLS 1.2 DHE (FFDHE) ========== */
+#endif /* NOXTLS_FEATURE_TLS12 */
+
+/* ========== DHE (FFDHE) context ========== */
 
 /**
  * @brief Initialize DHE context buffers for an RFC 7919 FFDHE named group.
@@ -1134,6 +1136,7 @@ noxtls_return_t noxtls_tls_dhe_context_free(tls_dhe_context_t *ctx)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_FEATURE_TLS12
 /* TLS 1.2: rsa sign (PKCS#1) in SignatureAndHashAlgorithm (RFC 5246). */
 #define TLS12_SIG_SCHEME_RSA_PKCS1 0x01U
 
@@ -1795,14 +1798,17 @@ noxtls_return_t noxtls_tls12_dhe_send_server_key_exchange(tls12_context_t *ctx, 
         noxtls_copy_u8(&server_key_exchange[offset], (size_t)msg_cap - (size_t)(offset), sig_buf, (size_t)(sig_len));
         offset += sig_len;
     } else {
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
-        server_key_exchange[offset] = 0x00U;
-        offset += 1U;
+        /* RFC 5246: ServerKeyExchange MUST be signed; never emit an unsigned 0x00000000 fallback. */
+        if (alloc_aux != NULL) { NOXTLS_SECURE_FREE(alloc_aux, DHE_TO_SIGN_SIZE + DHE_SIG_BUF_SIZE); }
+        if (server_key_exchange != ctx->handshake_workspace) {
+            NOXTLS_SECURE_FREE(server_key_exchange, NOXTLS_TLS12_DHE_SKX_MSG_MAX + DHE_TO_SIGN_SIZE + DHE_SIG_BUF_SIZE);
+        } else if (ctx->handshake_workspace != NULL) {
+            noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
+        } else {
+            /* MISRA 15.7: no remaining alternative */
+        }
+        (void)noxtls_tls12_send_alert_internal(ctx, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_HANDSHAKE_FAILURE);
+        return NOXTLS_RETURN_NOT_SUPPORTED;
     }
     }
 
@@ -1814,7 +1820,7 @@ noxtls_return_t noxtls_tls12_dhe_send_server_key_exchange(tls12_context_t *ctx, 
         noxtls_copy_u8(msg_out, (size_t)offset, server_key_exchange, (size_t)offset);
         *msg_out_len = offset;
     }
-    rc = noxtls_tls_send_record(&ctx->base.base, TLS_RECORD_HANDSHAKE, server_key_exchange, offset);
+    rc = noxtls_tls12_send_handshake_record_internal(ctx, server_key_exchange, offset);
     if (alloc_aux != NULL) { NOXTLS_SECURE_FREE(alloc_aux, DHE_TO_SIGN_SIZE + DHE_SIG_BUF_SIZE); }
     if (server_key_exchange != ctx->handshake_workspace) {
         NOXTLS_SECURE_FREE(server_key_exchange, NOXTLS_TLS12_DHE_SKX_MSG_MAX + DHE_TO_SIGN_SIZE + DHE_SIG_BUF_SIZE);
@@ -2033,9 +2039,9 @@ noxtls_return_t noxtls_tls12_dhe_send_client_key_exchange(tls12_context_t *ctx, 
     if (ctx->base.base.role != TLS_ROLE_CLIENT) {
         return NOXTLS_RETURN_FAILED;
     }
-    uint8_t *client_key_exchange = ctx->handshake_workspace;
+    uint8_t *client_key_exchange = (((uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE >= (uint32_t)TLS_CLIENT_KEY_EXCHANGE_MAX_LEN) ? ctx->handshake_workspace : NULL);
     if (client_key_exchange == NULL) {
-        client_key_exchange = (uint8_t*)NOXTLS_MALLOC(1024);
+        client_key_exchange = (uint8_t*)NOXTLS_MALLOC(TLS_CLIENT_KEY_EXCHANGE_MAX_LEN);
         if (client_key_exchange == NULL) {
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
@@ -2043,8 +2049,8 @@ noxtls_return_t noxtls_tls12_dhe_send_client_key_exchange(tls12_context_t *ctx, 
     uint32_t offset = 0U;
     uint32_t p_len = (uint32_t)(dhe_ctx->p_len);
 
-    if ((p_len + 6U) > 1024U) {
-        if (client_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_key_exchange, 1024); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+    if ((p_len + 6U) > TLS_CLIENT_KEY_EXCHANGE_MAX_LEN) {
+        if (client_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_key_exchange, TLS_CLIENT_KEY_EXCHANGE_MAX_LEN); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                 else {
                     /* MISRA 15.7: no remaining alternative */
                 }
@@ -2062,14 +2068,14 @@ noxtls_return_t noxtls_tls12_dhe_send_client_key_exchange(tls12_context_t *ctx, 
     offset += 1U;
     client_key_exchange[offset] = (uint8_t)(p_len & 0xFFU);
     offset += 1U;
-    noxtls_copy_u8(&client_key_exchange[offset], (size_t)(1024), dhe_ctx->client_public, (size_t)(p_len));
+    noxtls_copy_u8(&client_key_exchange[offset], (size_t)(TLS_CLIENT_KEY_EXCHANGE_MAX_LEN - offset), dhe_ctx->client_public, (size_t)(p_len));
     offset += p_len;
     uint32_t handshake_len = (uint32_t)(offset - 4U);
     client_key_exchange[1] = (uint8_t)((handshake_len >>16U) & 0xFFU);
     client_key_exchange[2] = (uint8_t)((handshake_len >>8U) & 0xFFU);
     client_key_exchange[3] = (uint8_t)(handshake_len & 0xFFU);
     noxtls_return_t rc = noxtls_tls_send_record(&ctx->base.base, TLS_RECORD_HANDSHAKE, client_key_exchange, offset);
-    if (client_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_key_exchange, 1024); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+    if (client_key_exchange != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_key_exchange, TLS_CLIENT_KEY_EXCHANGE_MAX_LEN); } else if (ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
             else {
                 /* MISRA 15.7: no remaining alternative */
             }
@@ -2150,6 +2156,8 @@ noxtls_return_t noxtls_tls12_dhe_recv_client_key_exchange(const tls12_context_t 
     return NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
 }
+
+#endif /* NOXTLS_FEATURE_TLS12 */
 
 /**
  * @brief TLS 1.3: encode one KeyShareEntry (group, length, key bytes).

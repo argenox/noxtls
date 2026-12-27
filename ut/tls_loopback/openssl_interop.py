@@ -227,6 +227,8 @@ def case_server_tls12_ticket_resumption(a):
 # CertificateVerify scheme so its hash differs from the suite PRF hash. The certificate is
 # required, so a client that could not sign with a listed scheme fails the handshake.
 MTLS = ["--request-client-cert", "--require-client-cert"]
+RSA_MTLS = MTLS + ["--client-ca", "rsa_root.pem"]
+EC_MTLS = MTLS + ["--client-ca", "ec_root.pem"]
 RSA_CLIENT = ["-cert", "rsa_client.pem", "-key", "rsa_client_key.pem"]
 EC_CLIENT = ["-cert", "ec_client.pem", "-key", "ec_client_key.pem"]
 

@@ -45,15 +45,6 @@ static uint32_t s_noxtls_esp_ecc_last_stage;
 #define ecc_point_t esp_idf_ecc_point_t
 #include "ecc_impl.h"
 #undef ecc_point_t
-
-typedef struct {
-    const ecc_curve_params_t *curve;
-    uint8_t x[32];
-    uint8_t y[32];
-    int valid;
-} noxtls_esp_verified_point_cache_t;
-
-static noxtls_esp_verified_point_cache_t s_verified_point_cache = { 0 };
 #endif
 
 #if defined(SOC_ECC_SUPPORTED) && SOC_ECC_SUPPORTED && \
@@ -81,34 +72,19 @@ static void noxtls_esp_reverse_copy(uint8_t *dst, const uint8_t *src, uint32_t l
  */
 static int noxtls_esp_curve_is_secp256r1(const ecc_curve_params_t *curve)
 {
-    static const uint8_t p_secp256r1[32] = {
-        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-    };
-    static const uint8_t a_secp256r1[32] = {
-        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC
-    };
-    static const uint8_t b_secp256r1[32] = {
-        0x5A, 0xC6, 0x35, 0xD8, 0xAA, 0x3A, 0x93, 0xE7,
-        0xB3, 0xEB, 0xBD, 0x55, 0x76, 0x98, 0x86, 0xBC,
-        0x65, 0x1D, 0x06, 0xB0, 0xCC, 0x53, 0xB0, 0xF6,
-        0x3B, 0xCE, 0x3C, 0x3E, 0x27, 0xD2, 0x60, 0x4B
-    };
-    if(curve == NULL || curve->size != 32U) {
+    const ecc_curve_params_t *ref = noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1);
+    if(curve == NULL || ref == NULL || curve->size != 32U ||
+       (curve->n_size != 0U && curve->n_size != 32U) ||
+       curve->p == NULL || curve->a == NULL || curve->b == NULL || curve->n == NULL ||
+       curve->G.size != 32U) {
         return 0;
     }
-    if(memcmp(curve->p, p_secp256r1, 32U) != 0) {
-        return 0;
-    }
-    if(memcmp(curve->a, a_secp256r1, 32U) != 0) {
-        return 0;
-    }
-    if(memcmp(curve->b, b_secp256r1, 32U) != 0) {
+    if(memcmp(curve->p, ref->p, 32U) != 0 ||
+       memcmp(curve->a, ref->a, 32U) != 0 ||
+       memcmp(curve->b, ref->b, 32U) != 0 ||
+       memcmp(curve->n, ref->n, 32U) != 0 ||
+       memcmp(curve->G.x, ref->G.x, 32U) != 0 ||
+       memcmp(curve->G.y, ref->G.y, 32U) != 0) {
         return 0;
     }
     return 1;
@@ -244,31 +220,19 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
     noxtls_secure_zero(&out_pt, sizeof(out_pt));
     ret = NOXTLS_RETURN_SUCCESS;
 
+    /* Always request hardware on-curve verification for non-generator points
+     * (no shared unsynchronized point cache across FreeRTOS tasks/cores). */
     if(point == &curve->G ||
        (memcmp(point->x, curve->G.x, 32U) == 0 &&
         memcmp(point->y, curve->G.y, 32U) == 0)) {
         verify_first = 0;
-    } else if(s_verified_point_cache.valid &&
-              s_verified_point_cache.curve == curve &&
-              memcmp(s_verified_point_cache.x, point->x, 32U) == 0 &&
-              memcmp(s_verified_point_cache.y, point->y, 32U) == 0) {
-        verify_first = 0;
     } else {
-        s_noxtls_esp_ecc_last_stage = 2U;
-        if(esp_ecc_point_verify(&in_pt) != 1) {
-            s_noxtls_esp_ecc_last_rc = NOXTLS_RETURN_FAILED;
-            s_noxtls_esp_ecc_last_status = 1U;
-            ret = NOXTLS_RETURN_FAILED;
-        } else {
-            s_verified_point_cache.curve = curve;
-            memcpy(s_verified_point_cache.x, point->x, 32U);
-            memcpy(s_verified_point_cache.y, point->y, 32U);
-            s_verified_point_cache.valid = 1;
-            verify_first = 0;
-        }
+        verify_first = 1;
     }
 
     if(ret == NOXTLS_RETURN_SUCCESS) {
+        static const uint8_t s_zero_coord[32] = { 0U };
+
         s_noxtls_esp_ecc_last_stage = 3U;
         rc = esp_ecc_point_multiply(&in_pt, scalar_le, &out_pt, verify_first);
         s_noxtls_esp_ecc_last_status = (uint32_t)rc;
@@ -281,6 +245,11 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
             }
             s_noxtls_esp_ecc_last_rc = NOXTLS_RETURN_FAILED;
             ret = NOXTLS_RETURN_FAILED;
+        } else if(noxtls_ct_memcmp(out_pt.x, s_zero_coord, 32U) == 0 &&
+                  noxtls_ct_memcmp(out_pt.y, s_zero_coord, 32U) == 0) {
+            /* Reject point at infinity / all-zero hardware output. */
+            s_noxtls_esp_ecc_last_rc = NOXTLS_RETURN_FAILED;
+            ret = NOXTLS_RETURN_FAILED;
         }
     }
 
@@ -291,6 +260,9 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
         ++s_noxtls_esp_ecc_operation_count;
         s_noxtls_esp_ecc_last_rc = NOXTLS_RETURN_SUCCESS;
         s_noxtls_esp_ecc_last_stage = 4U;
+    } else {
+        noxtls_secure_zero(result->x, 32U);
+        noxtls_secure_zero(result->y, 32U);
     }
 
     /* The scalar is a private key or nonce, and the result can be a shared secret. */

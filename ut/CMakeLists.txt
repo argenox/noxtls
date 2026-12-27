@@ -277,6 +277,9 @@ endif()
 
 # Post-quantum KAT suites (each gated on its NOXTLS_CFG_FEATURE_* option).
 add_subdirectory(pq)
+add_subdirectory(cnsa2_tls)
+add_subdirectory(cnsa2_pki)
+add_subdirectory(cnsa2_firmware)
 
 # Constant-time bignum / RSA / DSA regression tests (ut/pkc_ct).
 if(TARGET noxtls_pkc)
@@ -337,4 +340,14 @@ endif()
 # Symmetric cipher / digest hardening regressions (constant-time AES, wipes, lengths).
 if(TARGET noxtls_encryption OR TARGET noxtls_hash)
     add_subdirectory(sym_hardening)
+endif()
+
+# Round 2 security audit regressions (PQC, core crypto, firmware boot policy).
+if(TARGET noxtls_pkc AND TARGET noxtls_encryption AND TARGET noxtls_hash AND TARGET noxtls_drbg)
+    add_subdirectory(crypto_audit_r2)
+endif()
+
+# ESP32-S31 ECC/ECDSA accelerator port error-wipe regressions (host mock).
+if(TARGET noxtls_common AND TARGET noxtls_pkc)
+    add_subdirectory(esp32s31)
 endif()

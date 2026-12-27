@@ -48,6 +48,9 @@
 #ifndef TLS_MAX_KEY_SHARE_ENTRIES
 #define TLS_MAX_KEY_SHARE_ENTRIES 64U
 #endif
+#ifndef TLS_MAX_ALPN_PROTOCOLS
+#define TLS_MAX_ALPN_PROTOCOLS 64U
+#endif
 
 static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32_t data_len,
     tls_extensions_t *extensions, uint8_t server_response)
@@ -180,26 +183,43 @@ static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32
                     }
                 }
         } else if (ext->type == TLS_EXTENSION_SUPPORTED_GROUPS) {
-                if ((ext->data != NULL) && (ext->length > 0U)) {
-                    extensions->supported_groups = (tls_supported_groups_extension_t*)NOXTLS_MALLOC(sizeof(tls_supported_groups_extension_t));
-                    if (extensions->supported_groups != NULL) {
-                        if (noxtls_tls_parse_extension_supported_groups(ext->data, ext->length, extensions->supported_groups) != NOXTLS_RETURN_SUCCESS) {
-                            (void)noxtls_tls_extensions_free(extensions);
-                            return NOXTLS_RETURN_BAD_DATA;
-                        }
-                    } else {
-                        /* MISRA 15.7: final else path */
+                if ((ext->data == NULL) || (ext->length == 0U)) {
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                extensions->supported_groups = (tls_supported_groups_extension_t*)NOXTLS_MALLOC(sizeof(tls_supported_groups_extension_t));
+                if (extensions->supported_groups != NULL) {
+                    if (noxtls_tls_parse_extension_supported_groups(ext->data, ext->length, extensions->supported_groups) != NOXTLS_RETURN_SUCCESS) {
                         (void)noxtls_tls_extensions_free(extensions);
-                        return NOXTLS_RETURN_FAILED;
+                        return NOXTLS_RETURN_BAD_DATA;
                     }
+                } else {
+                    /* MISRA 15.7: final else path */
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_FAILED;
                 }
         } else if (ext->type == TLS_EXTENSION_KEY_SHARE) {
-                if ((ext->data != NULL) && (ext->length > 0U)) {
+                if ((ext->data == NULL) || (ext->length == 0U)) {
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if (server_response == 0U) {
                     extensions->key_share = (tls_key_share_list_extension_t*)NOXTLS_MALLOC(sizeof(tls_key_share_list_extension_t));
                     if (extensions->key_share != NULL) {
                         if (noxtls_tls_parse_extension_key_share(ext->data, ext->length, extensions->key_share) != NOXTLS_RETURN_SUCCESS) {
                             (void)noxtls_tls_extensions_free(extensions);
                             return NOXTLS_RETURN_BAD_DATA;
+                        }
+                        /* RFC 8446 §4.2.8 (NX-B46): every KeyShareEntry in ClientHello MUST have key_exchange<1..2^16-1>. */
+                        {
+                            uint32_t ki = 0U;
+                            for (ki = 0U; ki < extensions->key_share->count; ki += 1U) {
+                                if ((extensions->key_share->entries[ki].key_exchange_len == 0U) ||
+                                    (extensions->key_share->entries[ki].key_exchange == NULL)) {
+                                    (void)noxtls_tls_extensions_free(extensions);
+                                    return NOXTLS_RETURN_BAD_DATA;
+                                }
+                            }
                         }
                     } else {
                         /* MISRA 15.7: final else path */
@@ -208,18 +228,20 @@ static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32
                     }
                 }
         } else if (ext->type == TLS_EXTENSION_SIGNATURE_ALGORITHMS) {
-                if ((ext->data != NULL) && (ext->length > 0U)) {
-                    extensions->signature_algorithms = (tls_signature_algorithms_extension_t*)NOXTLS_MALLOC(sizeof(tls_signature_algorithms_extension_t));
-                    if (extensions->signature_algorithms != NULL) {
-                        if (noxtls_tls_parse_extension_signature_algorithms(ext->data, ext->length, extensions->signature_algorithms) != NOXTLS_RETURN_SUCCESS) {
-                            (void)noxtls_tls_extensions_free(extensions);
-                            return NOXTLS_RETURN_BAD_DATA;
-                        }
-                    } else {
-                        /* MISRA 15.7: final else path */
+                if ((ext->data == NULL) || (ext->length == 0U)) {
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                extensions->signature_algorithms = (tls_signature_algorithms_extension_t*)NOXTLS_MALLOC(sizeof(tls_signature_algorithms_extension_t));
+                if (extensions->signature_algorithms != NULL) {
+                    if (noxtls_tls_parse_extension_signature_algorithms(ext->data, ext->length, extensions->signature_algorithms) != NOXTLS_RETURN_SUCCESS) {
                         (void)noxtls_tls_extensions_free(extensions);
-                        return NOXTLS_RETURN_FAILED;
+                        return NOXTLS_RETURN_BAD_DATA;
                     }
+                } else {
+                    /* MISRA 15.7: final else path */
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_FAILED;
                 }
         } else if (ext->type == TLS_EXTENSION_APPLICATION_LAYER_PROTOCOL_NEGOTIATION) {
                 if (ext->length == 0U) {
@@ -240,13 +262,19 @@ static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32
                     return NOXTLS_RETURN_BAD_DATA;
                 }
         } else if (ext->type == TLS_EXTENSION_SUPPORTED_VERSIONS) {
-                if ((ext->data != NULL) && (ext->length > 0U)) {
+                if ((ext->data == NULL) || (ext->length == 0U)) {
+                    (void)noxtls_tls_extensions_free(extensions);
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if (server_response == 0U) {
                     extensions->supported_versions = (tls_supported_versions_extension_t*)NOXTLS_MALLOC(sizeof(tls_supported_versions_extension_t));
-                    if (extensions->supported_versions != NULL) {
-                        if (noxtls_tls_parse_extension_supported_versions(ext->data, ext->length, extensions->supported_versions) != NOXTLS_RETURN_SUCCESS) {
-                            (void)noxtls_free(extensions->supported_versions);
-                            extensions->supported_versions = NULL;
-                        }
+                    if (extensions->supported_versions == NULL) {
+                        (void)noxtls_tls_extensions_free(extensions);
+                        return NOXTLS_RETURN_FAILED;
+                    }
+                    if (noxtls_tls_parse_extension_supported_versions(ext->data, ext->length, extensions->supported_versions) != NOXTLS_RETURN_SUCCESS) {
+                        (void)noxtls_tls_extensions_free(extensions);
+                        return NOXTLS_RETURN_BAD_DATA;
                     }
                 }
         } else {
@@ -551,7 +579,7 @@ noxtls_return_t noxtls_tls_parse_extension_supported_groups(const uint8_t *data,
     groups_list_len = ((uint16_t)data[offset] << 8U) | (uint16_t)data[offset + 1U];
     offset += 2U;
     
-    if ((groups_list_len == 0U) || ((offset + groups_list_len) > data_len) || (((uint32_t)groups_list_len & 1U) != 0U)) {
+    if ((groups_list_len == 0U) || ((offset + (uint32_t)groups_list_len) != data_len) || (((uint32_t)groups_list_len & 1U) != 0U)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
     
@@ -625,7 +653,7 @@ noxtls_return_t noxtls_tls_parse_extension_key_share(const uint8_t *data, uint32
             const uint32_t exchange_len = ((uint32_t)data[scan + 2U] << 8U) |
                 (uint32_t)data[scan + 3U];
             scan += 4U;
-            if (exchange_len > data_len - scan) {
+            if (exchange_len > (data_len - scan)) {
                 return NOXTLS_RETURN_BAD_DATA;
             }
 
@@ -683,6 +711,7 @@ noxtls_return_t noxtls_tls_parse_extension_key_share(const uint8_t *data, uint32
                     }
                     (void)noxtls_free(key_share->entries);
                     key_share->entries = NULL;
+                    key_share->count = 0U;
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 entry->key_exchange_len = 0U;
@@ -774,7 +803,7 @@ noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t da
     uint32_t offset = 0U;
     uint16_t protocol_name_list_len = 0U;
     uint32_t list_end = 0U;
-    uint32_t alloc_count = 8U;
+    uint32_t proto_count = 0U;
     
     if ((data == NULL) || (alpn == NULL)) {
         return NOXTLS_RETURN_NULL;
@@ -797,72 +826,59 @@ noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t da
     }
     
     list_end = 2U + (uint32_t)protocol_name_list_len;
-    
-    alpn->protocols = (uint8_t **)NOXTLS_CALLOC(alloc_count, sizeof(uint8_t *));
+
+    /* SECURITY (NX-B46): pre-validate all entries and cap protocol count before allocating. */
+    {
+        uint32_t scan = offset;
+        while (scan < list_end) {
+            uint8_t name_len = data[scan];
+            scan += 1U;
+            if ((name_len == 0U) || ((uint32_t)name_len > (list_end - scan))) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            scan += (uint32_t)name_len;
+            proto_count += 1U;
+            if (proto_count > TLS_MAX_ALPN_PROTOCOLS) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+        }
+        if ((scan != list_end) || (proto_count == 0U)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+    }
+
+    alpn->protocols = (uint8_t **)NOXTLS_CALLOC(proto_count, sizeof(uint8_t *));
     if (alpn->protocols == NULL) {
         return NOXTLS_RETURN_FAILED;
     }
     
-    while (offset < list_end) {
-        uint8_t name_len = 0U;
-        uint8_t **new_protocols = NULL;
-        
-        if (alpn->count >= alloc_count) {
-            uint32_t new_count = (uint32_t)(alloc_count * 2U);
-            new_protocols = (uint8_t **)NOXTLS_REALLOC((void *)alpn->protocols, new_count * (sizeof(uint8_t *)));
-            if (new_protocols == NULL) {
-                if (alpn->protocols != NULL) {
-                    uint32_t i = 0U;
-                    for (i = 0U; i < alpn->count; i += 1U) {
-                        if (alpn->protocols[i] != NULL) {
-                            (void)noxtls_free(alpn->protocols[i]);
-                        }
-                    }
-                    (void)noxtls_free((void *)alpn->protocols);
-                    alpn->protocols = NULL;
-                }
-                alpn->count = 0U;
-                return NOXTLS_RETURN_BAD_DATA;
-            }
-            noxtls_secure_zero(((void *)&new_protocols[alloc_count]), ((size_t)(alloc_count * (sizeof(uint8_t *)))));
-            alpn->protocols = new_protocols;
-            alloc_count = new_count;
-        }
-        
-        name_len = data[offset];
-        
+    while ((offset < list_end) && (alpn->count < proto_count)) {
+        uint8_t name_len = data[offset];
         offset += 1U;
-        if (name_len == 0U) {
-            if (alpn->protocols != NULL) {
-                uint32_t i = 0U;
-                for (i = 0U; i < alpn->count; i += 1U) {
-                    if (alpn->protocols[i] != NULL) {
-                        (void)noxtls_free(alpn->protocols[i]);
-                    }
+        if ((name_len == 0U) || ((uint32_t)name_len > (list_end - offset))) {
+            uint32_t i = 0U;
+            for (i = 0U; i < alpn->count; i += 1U) {
+                if (alpn->protocols[i] != NULL) {
+                    (void)noxtls_free(alpn->protocols[i]);
                 }
-                (void)noxtls_free((void *)alpn->protocols);
-                alpn->protocols = NULL;
             }
-            alpn->count = 0U;
-            return NOXTLS_RETURN_BAD_DATA;
-        }
-        if ((offset + (uint32_t)name_len) > list_end) {
-            if (alpn->protocols != NULL) {
-                uint32_t i = 0U;
-                for (i = 0U; i < alpn->count; i += 1U) {
-                    if (alpn->protocols[i] != NULL) {
-                        (void)noxtls_free(alpn->protocols[i]);
-                    }
-                }
-                (void)noxtls_free((void *)alpn->protocols);
-                alpn->protocols = NULL;
-            }
+            (void)noxtls_free((void *)alpn->protocols);
+            alpn->protocols = NULL;
             alpn->count = 0U;
             return NOXTLS_RETURN_BAD_DATA;
         }
         
         alpn->protocols[alpn->count] = (uint8_t *)NOXTLS_MALLOC((size_t)name_len + 1U);
         if (alpn->protocols[alpn->count] == NULL) {
+            uint32_t i = 0U;
+            for (i = 0U; i < alpn->count; i += 1U) {
+                if (alpn->protocols[i] != NULL) {
+                    (void)noxtls_free(alpn->protocols[i]);
+                }
+            }
+            (void)noxtls_free((void *)alpn->protocols);
+            alpn->protocols = NULL;
+            alpn->count = 0U;
             return NOXTLS_RETURN_FAILED;
         }
         {
@@ -878,16 +894,14 @@ noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t da
     }
     
     if ((offset != list_end) || (alpn->count == 0U)) {
-        if (alpn->protocols != NULL) {
-            uint32_t i = 0U;
-            for (i = 0U; i < alpn->count; i += 1U) {
-                if (alpn->protocols[i] != NULL) {
-                    (void)noxtls_free(alpn->protocols[i]);
-                }
+        uint32_t i = 0U;
+        for (i = 0U; i < alpn->count; i += 1U) {
+            if (alpn->protocols[i] != NULL) {
+                (void)noxtls_free(alpn->protocols[i]);
             }
-            (void)noxtls_free((void *)alpn->protocols);
-            alpn->protocols = NULL;
         }
+        (void)noxtls_free((void *)alpn->protocols);
+        alpn->protocols = NULL;
         alpn->count = 0U;
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -962,8 +976,15 @@ noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extens
         return NOXTLS_TLS_ALPN_STATUS_NONE;
     }
     
-    if ((ext_raw->length == 0U) || (ext_raw->data == NULL)) {
+    if ((ext_raw->length < 2U) || (ext_raw->data == NULL)) {
         return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
+    }
+    {
+        uint16_t raw_list_len = (uint16_t)(((uint16_t)ext_raw->data[0] << 8U) |
+                                           (uint16_t)ext_raw->data[1]);
+        if ((raw_list_len == 0U) || ((2U + (uint32_t)raw_list_len) != (uint32_t)ext_raw->length)) {
+            return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
+        }
     }
     if ((extensions->alpn == NULL) || (extensions->alpn->count == 0U)) {
         return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
@@ -976,9 +997,14 @@ noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extens
         return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
     }
     
+    /* SECURITY (NX-B46): match against exact wire lengths in ext_raw->data rather than
+     * NUL-terminated C strings, so an embedded NUL in a client protocol cannot truncate
+     * and falsely match a shorter server protocol. */
     for (si = 0U; si < server_count; si += 1U) {
         const uint8_t *srv_proto = server_protocols[si];
         size_t srv_len = 0U;
+        uint32_t off = 2U;
+        uint32_t raw_end = (uint32_t)ext_raw->length;
         
         if (srv_proto == NULL) {
             continue;
@@ -987,15 +1013,18 @@ noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extens
         if ((srv_len == 0U) || (srv_len > NOXTLS_TLS_ALPN_MAX_PROTOCOL_LEN)) {
             continue;
         }
-        for (ci = 0U; ci < extensions->alpn->count; ci += 1U) {
-            const uint8_t *cli_proto = extensions->alpn->protocols[ci];
-            uint16_t cli_len = 0U;
-            
-            if (cli_proto == NULL) {
-                continue;
+        ci = 0U;
+        while (off < raw_end) {
+            uint8_t cli_len = ext_raw->data[off];
+            const uint8_t *cli_proto = NULL;
+            off += 1U;
+            if ((cli_len == 0U) || ((uint32_t)cli_len > (raw_end - off)) || (ci >= TLS_MAX_ALPN_PROTOCOLS)) {
+                return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
             }
-            cli_len = (uint16_t)noxtls_u8_strlen(cli_proto);
-            if (noxtls_tls_alpn_protocols_equal(cli_proto, cli_len, srv_proto) != 0) {
+            cli_proto = &ext_raw->data[off];
+            off += (uint32_t)cli_len;
+            ci += 1U;
+            if (noxtls_tls_alpn_protocols_equal(cli_proto, (uint16_t)cli_len, srv_proto) != 0) {
                 if ((uint32_t)srv_len > selected_cap) {
                     return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR;
                 }
@@ -1083,7 +1112,6 @@ noxtls_return_t noxtls_tls_parse_extension_supported_versions(const uint8_t *dat
     uint32_t offset = 0U;
     uint8_t versions_list_len = 0U;
     uint32_t i = 0U;
-    uint32_t max_versions = 16U;
     
     if ((data == NULL) || (versions == NULL)) {
         return NOXTLS_RETURN_NULL;
@@ -1099,14 +1127,12 @@ noxtls_return_t noxtls_tls_parse_extension_supported_versions(const uint8_t *dat
     versions_list_len = data[offset];
     offset += 1U;
     
-    if ((versions_list_len == 0U) || ((offset + versions_list_len) > data_len) || (((uint32_t)versions_list_len & 1U) != 0U)) {
+    if ((versions_list_len == 0U) || ((offset + (uint32_t)versions_list_len) != data_len) || (((uint32_t)versions_list_len & 1U) != 0U)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
     
+    /* uint8_t wire length caps count at 127 entries (254 bytes); parse all without silent truncation. */
     versions->count = (uint32_t)versions_list_len / 2U;
-    if (versions->count > max_versions) {
-        versions->count = max_versions;
-    }
     
     /* Allocate versions array */
     versions->versions = (uint16_t*)NOXTLS_MALLOC(versions->count * (sizeof(uint16_t)));

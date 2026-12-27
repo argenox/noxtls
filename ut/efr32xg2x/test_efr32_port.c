@@ -141,7 +141,19 @@ REGISTER_TEST(test_port_aes_single_block_hooks)
     /* A hardware error after output was written is FAILED (not retried in software). */
     g_ut.aes_bus_error = 1U;
     UTNOX_EQUALS(noxtls_aes_accel_port_encrypt_blocks(g_ut_ram.aux, g_ut_ram.in, g_ut_ram.out, 3U, NOXTLS_AES_128_BIT), NOXTLS_RETURN_FAILED);
+    /* NX-B35: single-block port also maps HW error/timeout to FAILED so in-place zeroed input never falls back to SW. */
+    (void)memcpy(g_ut_ram.in, pt, 16U);
+    UTNOX_EQUALS(noxtls_aes_accel_port_encrypt_block(g_ut_ram.aux, g_ut_ram.in, g_ut_ram.in, NOXTLS_AES_128_BIT), NOXTLS_RETURN_FAILED);
+    UTNOX_IS_TRUE(noxtls_efr32_is_zero(g_ut_ram.in, 16U) != 0U);
+    (void)memcpy(g_ut_ram.in, ct, 16U);
+    UTNOX_EQUALS(noxtls_aes_accel_port_decrypt_block(g_ut_ram.aux, g_ut_ram.in, g_ut_ram.in, NOXTLS_AES_128_BIT), NOXTLS_RETURN_FAILED);
+    UTNOX_IS_TRUE(noxtls_efr32_is_zero(g_ut_ram.in, 16U) != 0U);
     g_ut.aes_bus_error = 0U;
+    g_ut.aes_hang = 1U;
+    (void)memcpy(g_ut_ram.in, pt, 16U);
+    UTNOX_EQUALS(noxtls_aes_accel_port_encrypt_block(g_ut_ram.aux, g_ut_ram.in, g_ut_ram.in, NOXTLS_AES_128_BIT), NOXTLS_RETURN_FAILED);
+    UTNOX_IS_TRUE(noxtls_efr32_is_zero(g_ut_ram.in, 16U) != 0U);
+    g_ut.aes_hang = 0U;
     UTNOX_IS_TRUE(ut_clean() != 0U);
     return 0;
 }
@@ -520,6 +532,18 @@ REGISTER_TEST(test_port_ecc_point_multiply_hook_arguments)
     caller = *p256;
     caller.size = 48U;
     UTNOX_EQUALS(noxtls_ecc_point_multiply_accel_port(&res, k, &p256->G, &caller), NOXTLS_RETURN_NOT_SUPPORTED);
+    /* NX-B54: matching p alone is insufficient; mismatched b or G must decline without calling the SE. */
+    {
+        uint8_t bad_b[32];
+
+        (void)memcpy(bad_b, p256->b, 32U);
+        bad_b[31] ^= 0x01U;
+        caller = *p256;
+        caller.b = bad_b;
+        g_ut.se_cmds = 0U;
+        UTNOX_EQUALS(noxtls_ecc_point_multiply_accel_port(&res, k, &p256->G, &caller), NOXTLS_RETURN_NOT_SUPPORTED);
+        UTNOX_EQUALS(g_ut.se_cmds, 0U);
+    }
     UTNOX_IS_TRUE(ut_clean() != 0U);
     return 0;
 }
@@ -554,7 +578,8 @@ REGISTER_TEST(test_port_ecdh_p256_p384_agree_and_match_software)
         l3 = sizeof(s3);
         g_ut.se_cmds = 0U;
         UTNOX_EQUALS(noxtls_ecdh_compute_shared_secret(&a, &b.Q, s1, &l1), NOXTLS_RETURN_SUCCESS);
-        UTNOX_EQUALS(g_ut.se_cmds, 1U);
+        /* NX-B54: ECDH port performs PTMUL_DOUBLE_CHECK (2 SE commands). */
+        UTNOX_EQUALS(g_ut.se_cmds, 2U);
         UTNOX_EQUALS(noxtls_ecdh_compute_shared_secret(&b, &a.Q, s2, &l2), NOXTLS_RETURN_SUCCESS);
         UTNOX_EQUALS(l1, sz);
         UTNOX_EQUALS(l2, sz);
@@ -563,6 +588,13 @@ REGISTER_TEST(test_port_ecdh_p256_p384_agree_and_match_software)
         UTNOX_EQUALS(noxtls_ecdh_compute_shared_secret(&a, &b.Q, s3, &l3), NOXTLS_RETURN_SUCCESS);
         ut_sw_end();
         UTNOX_MEM_EQUAL(s1, s3, sz);
+        /* Double-check mismatch on ECDH declines HW and falls back cleanly to software. */
+        g_ut.se_wrong_mul = 1U;
+        l1 = sizeof(s1);
+        (void)memset(s1, 0, sizeof(s1));
+        UTNOX_EQUALS(noxtls_ecdh_compute_shared_secret(&a, &b.Q, s1, &l1), NOXTLS_RETURN_SUCCESS);
+        UTNOX_MEM_EQUAL(s1, s3, sz);
+        g_ut.se_wrong_mul = 0U;
         /* The point at infinity from the SE is never published: software decides. */
         g_ut.se_infinity = 1U;
         l1 = sizeof(s1);

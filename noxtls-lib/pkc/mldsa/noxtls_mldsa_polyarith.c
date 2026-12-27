@@ -117,22 +117,36 @@ void noxtls_mldsa_poly_shiftl(noxtls_mldsa_poly_t *p)
  * @param[in] bound Exclusive bound B <= (q-1)/8.
  * @return 0 if all |coeff| < bound, 1 otherwise.
  */
+static uint32_t mldsa_poly_ct_barrier_u32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
 uint32_t noxtls_mldsa_poly_chknorm(const noxtls_mldsa_poly_t *p, int32_t bound)
 {
     uint32_t i = 0U;
+    uint32_t bad = 0U;
+    uint32_t bound_m1 = 0U;
 
-    if(bound > ((NOXTLS_MLDSA_Q - 1) / 8)) {
+    if((bound <= 0) || (bound > ((NOXTLS_MLDSA_Q - 1) / 8))) {
         return 1U;
     }
+    bound_m1 = (uint32_t)(bound - 1);
+    /* Scan all 256 coefficients branchlessly with no early exit (NX-B24). */
     for(i = 0U; i < NOXTLS_MLDSA_N; i += 1U) {
-        int32_t t = p->coeff[i] >> 31U;
+        uint32_t c = (uint32_t)p->coeff[i];
+        uint32_t neg_mask = 0U - (c >> 31U);
+        uint32_t abs_c = (c ^ neg_mask) - neg_mask;
 
-        t = p->coeff[i] - (t & (2 * p->coeff[i]));
-        if(t >= bound) {
-            return 1U;
-        }
+        bad |= ((bound_m1 - abs_c) >> 31U) & 1U;
     }
-    return 0U;
+    return mldsa_poly_ct_barrier_u32(bad);
 }
 
 #endif /* NOXTLS_FEATURE_ML_DSA */

@@ -115,7 +115,9 @@ noxtls_return_t noxtls_efr32_se_hash_blocks(uint32_t alg, uint8_t *state, const 
                     (void)memcpy(work, s_noxtls_efr32_hash.state, state_len);
                     done += take;
                 }
-                noxtls_efr32_wipe(s_noxtls_efr32_hash.state, (uint32_t)sizeof(s_noxtls_efr32_hash.state));
+                if ((rc != NOXTLS_RETURN_TIMEOUT) || (noxtls_efr32_se_is_hung() == 0U)) {
+                    noxtls_efr32_wipe(s_noxtls_efr32_hash.state, (uint32_t)sizeof(s_noxtls_efr32_hash.state));
+                }
                 noxtls_efr32_se_release();
             }
         }

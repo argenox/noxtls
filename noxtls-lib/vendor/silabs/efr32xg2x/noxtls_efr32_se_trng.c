@@ -76,7 +76,9 @@ noxtls_return_t noxtls_efr32_se_trng_fill(uint8_t *buf, uint32_t len)
                 (void)memcpy(&buf[done], s_noxtls_efr32_trng.data, take);
                 done += take;
             }
-            noxtls_efr32_wipe(s_noxtls_efr32_trng.data, (uint32_t)sizeof(s_noxtls_efr32_trng.data));
+            if ((rc != NOXTLS_RETURN_TIMEOUT) || (noxtls_efr32_se_is_hung() == 0U)) {
+                noxtls_efr32_wipe(s_noxtls_efr32_trng.data, (uint32_t)sizeof(s_noxtls_efr32_trng.data));
+            }
             noxtls_efr32_se_release();
         }
     }

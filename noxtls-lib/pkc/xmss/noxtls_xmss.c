@@ -747,9 +747,11 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
         rc = xmss_hctx_init(&hc, p, pub_seed, sk_seed);
     }
     if((rc == NOXTLS_RETURN_SUCCESS) && (use_bds != 0U)) {
-        /* A traversal that does not match the key index (e.g. after a failed
-         * signature) is rebuilt; it is only a cache of public nodes. */
-        rc = xmss_bds_get(&hc, signer->traversal, 0U, idx, &sig[off + ((uint32_t)p->len * n)], NULL);
+        /* A traversal that does not match the key index, bds_k, or buffer length
+         * (e.g. after a failed signature or tampered caller buffer) is rebuilt;
+         * it is only a cache of public nodes (NX-B25). */
+        rc = xmss_bds_get(&hc, signer->traversal, signer->traversal_len, signer->bds_k,
+                          0U, idx, &sig[off + ((uint32_t)p->len * n)], NULL);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             rc = xmss_traversal_build(p, signer, idx);
         }
@@ -763,7 +765,8 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
         rc = xmss_wots_sign(&hc, i, tree, leaf, node, &sig[off]);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             if(use_bds != 0U) {
-                rc = xmss_bds_get(&hc, signer->traversal, i, idx, auth, node);
+                rc = xmss_bds_get(&hc, signer->traversal, signer->traversal_len, signer->bds_k,
+                                  i, idx, auth, node);
             } else {
                 xmss_capture_t cap;
 
@@ -776,7 +779,7 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
         off += ((uint32_t)p->len + th) * n;
     }
     if((rc == NOXTLS_RETURN_SUCCESS) && (use_bds != 0U)) {
-        rc = xmss_bds_advance(&hc, signer->traversal, idx);
+        rc = xmss_bds_advance(&hc, signer->traversal, signer->traversal_len, signer->bds_k, idx);
     }
 #if NOXTLS_XMSS_SIGN_SELF_CHECK
     /*

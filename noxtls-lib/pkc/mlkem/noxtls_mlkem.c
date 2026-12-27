@@ -49,9 +49,15 @@
 #define MLKEM_MONT_R2 1353
 #define MLKEM_INV_N_MONT 1441
 
+#ifndef NOXTLS_ENABLE_TEST_HOOKS
+#define NOXTLS_ENABLE_TEST_HOOKS 0
+#endif
+
+#if NOXTLS_ENABLE_TEST_HOOKS
 static const uint8_t *g_mlkem_test_random_seq = NULL;
 static uint32_t g_mlkem_test_random_seq_len = 0U;
 static uint32_t g_mlkem_test_random_seq_off = 0U;
+#endif
 
 /** Zetas in Montgomery form, bit-reversed order (FIPS 203 Appendix A). */
 /**
@@ -881,12 +887,14 @@ static noxtls_return_t mlkem_gen_random32(uint8_t *out)
     drbg_state_t drbg;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
+#if NOXTLS_ENABLE_TEST_HOOKS
     if((g_mlkem_test_random_seq != NULL) &&
        ((g_mlkem_test_random_seq_off + MLKEM_SYM_BYTES) <= g_mlkem_test_random_seq_len)) {
         noxtls_copy_u8(out, MLKEM_SYM_BYTES, &g_mlkem_test_random_seq[g_mlkem_test_random_seq_off], MLKEM_SYM_BYTES);
         g_mlkem_test_random_seq_off += MLKEM_SYM_BYTES;
         return NOXTLS_RETURN_SUCCESS;
     }
+#endif
     rc = drbg_instantiate(&drbg, DRBG_AES256, NULL, 0U, NULL, 0U, NULL, 0U);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = drbg_generate(&drbg, out, MLKEM_SYM_BYTES * 8U, NULL, 0U);
@@ -955,9 +963,15 @@ static noxtls_return_t mlkem_check_dk(const mlkem_params_t *p, const uint8_t *dk
  */
 void noxtls_mlkem_set_test_random_sequence(const uint8_t *bytes, uint32_t byte_len)
 {
+#if NOXTLS_ENABLE_TEST_HOOKS
     g_mlkem_test_random_seq = bytes;
     g_mlkem_test_random_seq_len = byte_len;
     g_mlkem_test_random_seq_off = 0U;
+#else
+    /* Neutered in production builds (NX-B44); use *_derand APIs for KATs. */
+    (void)bytes;
+    (void)byte_len;
+#endif
 }
 
 /**

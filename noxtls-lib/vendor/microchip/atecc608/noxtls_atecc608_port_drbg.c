@@ -31,6 +31,7 @@
 
 #if NOXTLS_FEATURE_ATECC608_ENTROPY
 
+#include "common/noxtls_ct.h"
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_atecc608.h"
 
@@ -51,8 +52,12 @@ noxtls_return_t noxtls_drbg_entropy_accel_port(uint8_t *entropy_buffer, uint32_t
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
-    return (g_entropy_backend->random(g_entropy_backend->device, entropy_buffer, entropy_len) == 0) ? NOXTLS_RETURN_SUCCESS
-                                                                                                        : NOXTLS_RETURN_FAILED;
+    if (g_entropy_backend->random(g_entropy_backend->device, entropy_buffer, entropy_len) != 0) {
+        noxtls_secure_zero(entropy_buffer, (size_t)entropy_len);
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 #endif

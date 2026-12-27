@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Generated from noxtls_config_catalog.xml — do not edit by hand.
-# Generator: noxtls/tools/kconfig_gen/generate_kconfig.py (2026-12-17T20:31:45Z)
+# Generator: noxtls/tools/kconfig_gen/generate_kconfig.py (2026-12-20T14:08:50Z)
 
 function(noxtls_esp_idf_write_config_features_header out_file)
   if(NOT out_file)
@@ -54,6 +54,12 @@ if(CONFIG_NOXTLS_CFG_TLS13_PREFER_SECP256R1_OVER_X25519)
   string(APPEND _noxtls_hdr "#define NOXTLS_CFG_TLS13_PREFER_SECP256R1_OVER_X25519 1\n")
 else()
   string(APPEND _noxtls_hdr "#define NOXTLS_CFG_TLS13_PREFER_SECP256R1_OVER_X25519 0\n")
+endif()
+
+if(CONFIG_NOXTLS_CNSA2_TLS13)
+  string(APPEND _noxtls_hdr "#define NOXTLS_CNSA2_TLS13 1\n")
+else()
+  string(APPEND _noxtls_hdr "#define NOXTLS_CNSA2_TLS13 0\n")
 endif()
 
 if(CONFIG_NOXTLS_CONFIG_STATIC_MEMORY)
@@ -444,6 +450,12 @@ else()
   string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_HMAC 0\n")
 endif()
 
+if(NOXTLS_CFG_FEATURE_HQC)
+  string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_HQC 1\n")
+else()
+  string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_HQC 0\n")
+endif()
+
 if(CONFIG_NOXTLS_FEATURE_KEYLOG)
   string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_KEYLOG 1\n")
 else()
@@ -672,11 +684,7 @@ else()
   string(APPEND _noxtls_hdr "#define NOXTLS_FEATURE_XMSS 0\n")
 endif()
 
-if(CONFIG_NOXTLS_GCM_TABLE_BITS)
-  string(APPEND _noxtls_hdr "#define NOXTLS_GCM_TABLE_BITS 1\n")
-else()
-  string(APPEND _noxtls_hdr "#define NOXTLS_GCM_TABLE_BITS 0\n")
-endif()
+string(APPEND _noxtls_hdr "#define NOXTLS_GCM_TABLE_BITS ${CONFIG_NOXTLS_GCM_TABLE_BITS}\n")
 
 if(NOXTLS_CFG_HAVE_CERT_WRITE)
   string(APPEND _noxtls_hdr "#define NOXTLS_HAVE_CERT_WRITE 1\n")

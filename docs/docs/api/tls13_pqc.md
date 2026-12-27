@@ -29,11 +29,11 @@ Related dependencies:
 
 Defined in `noxtls_tls_common.h`:
 
-- `TLS_NAMED_GROUP_MLKEM512` (`0xFE30`)
-- `TLS_NAMED_GROUP_MLKEM768` (`0xFE31`)
-- `TLS_NAMED_GROUP_MLKEM1024` (`0xFE32`)
+- `TLS_NAMED_GROUP_MLKEM512` (`0x0200`)
+- `TLS_NAMED_GROUP_MLKEM768` (`0x0201`)
+- `TLS_NAMED_GROUP_MLKEM1024` (`0x0202`)
 - `TLS_NAMED_GROUP_X25519_MLKEM512` (`0xFE40`)
-- `TLS_NAMED_GROUP_X25519_MLKEM768` (`0xFE41`)
+- `TLS_NAMED_GROUP_X25519_MLKEM768` (`0x11EC`, with `0xFE41` as the legacy ID)
 - `TLS_NAMED_GROUP_X25519_MLKEM1024` (`0xFE42`)
 
 Pure ML-KEM groups provide PQ KEM-only key exchange; hybrid groups combine X25519 and ML-KEM key material.
@@ -42,15 +42,17 @@ Pure ML-KEM groups provide PQ KEM-only key exchange; hybrid groups combine X2551
 
 Defined in `noxtls_tls_common.h`:
 
-- `TLS_SIGSCHEME_MLDSA44` (`0xFEA0`)
-- `TLS_SIGSCHEME_MLDSA65` (`0xFEA1`)
-- `TLS_SIGSCHEME_MLDSA87` (`0xFEA2`)
+- `TLS_SIGSCHEME_MLDSA44` (`0x0904`)
+- `TLS_SIGSCHEME_MLDSA65` (`0x0905`)
+- `TLS_SIGSCHEME_MLDSA87` (`0x0906`)
 - `TLS_SIGSCHEME_RSA_PSS_SHA256_MLDSA44` (`0xFEB0`)
 - `TLS_SIGSCHEME_RSA_PSS_SHA256_MLDSA65` (`0xFEB1`)
 - `TLS_SIGSCHEME_RSA_PSS_SHA384_MLDSA87` (`0xFEB2`)
 - `TLS_SIGSCHEME_SLHDSA_SHA2_128S` (`0xFEC0`) through `TLS_SIGSCHEME_SLHDSA_SHAKE_256F` (`0xFECB`)
 
-These IDs are currently private-use values for prototyping/interoperability while standards-track assignments finalize.
+The standalone ML-KEM and pure ML-DSA code points come from the [IANA TLS registry](https://www.iana.org/assignments/tls-parameters). The listed RSA composites and SLH-DSA values are experimental private-use code points.
+
+When upgrading a deployment that used the prototype standalone ML-KEM or pure ML-DSA code points, upgrade both endpoints together. Those older peers use different wire identifiers for the same algorithms.
 
 SLH-DSA CertificateVerify dispatch is wired for the private-use signature schemes. Production use
 still needs official vector validation and interoperability coverage because the largest signatures
@@ -106,7 +108,7 @@ noxtls_return_t tls13_set_client_cert_slhdsa(tls13_context_t *ctx,
 
 - Enable PQC flags in build configuration.
 - Run unit and conformance tests from PQ-enabled test builds (`ctest --output-on-failure`).
-- Use strict-vector mode as needed: `-DNOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON`.
+- Select `NOXTLS_PROFILE=cnsa2_tls13` for the strict CNSA 2.0 TLS profile. The full official ML-KEM-1024 and ML-DSA-87 vector suites require `NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON` and a local verified vector corpus.
 
 See also:
 

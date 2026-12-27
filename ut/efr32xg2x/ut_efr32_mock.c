@@ -960,9 +960,17 @@ void ut_setup(void)
     hw.cmu = (uintptr_t)g_ut.cmu;
     (void)noxtls_efr32_io_set(&s_ut_io);
     (void)noxtls_efr32_hw_set(&hw);
-    /* Window: the whole 4 GiB region of the test image (stack buffers fall outside and are bounced). */
-    noxtls_efr32_set_dma_window((uintptr_t)&g_ut & ~(uintptr_t)UINT32_MAX, (uintptr_t)UINT32_MAX,
-                                (uintptr_t)&g_ut & ~(uintptr_t)UINT32_MAX, (uintptr_t)UINT32_MAX, 1U);
+    /* Window: 128 MiB around the test image BSS (stack buffers fall outside on both Linux and macOS arm64). */
+    {
+        uintptr_t base4g = (uintptr_t)&g_ut & ~(uintptr_t)UINT32_MAX;
+        uintptr_t off = (uintptr_t)&g_ut - base4g;
+        uintptr_t win_base = (off > (uintptr_t)0x04000000U) ? ((uintptr_t)&g_ut - (uintptr_t)0x04000000U) : base4g;
+        uintptr_t win_size = (uintptr_t)0x08000000U;
+        if (win_base + win_size > base4g + (uintptr_t)UINT32_MAX) {
+            win_size = (base4g + (uintptr_t)UINT32_MAX) - win_base;
+        }
+        noxtls_efr32_set_dma_window(win_base, win_size, win_base, win_size, 1U);
+    }
     noxtls_efr32_set_enabled(NOXTLS_EFR32_UNIT_ALL, 1U);
     noxtls_efr32_set_ops_disabled(0U);
     noxtls_efr32_se_set_hung(0U);

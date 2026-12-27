@@ -111,10 +111,10 @@ static noxtls_return_t noxtls_efr32_port_block(const uint8_t *key, const uint8_t
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
 
-    if ((NOXTLS_EFR32_CONFIG_AES_BLOCK_HOOK != 0) && (key != NULL) && (data != NULL) && (output != NULL) &&
-        (noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_ECB, decrypt, key, noxtls_efr32_port_key_len(type), NULL, data, output,
-                                NOXTLS_EFR32_AES_BLOCK) == NOXTLS_RETURN_SUCCESS)) {
-        rc = NOXTLS_RETURN_SUCCESS;
+    if ((NOXTLS_EFR32_CONFIG_AES_BLOCK_HOOK != 0) && (key != NULL) && (data != NULL) && (output != NULL)) {
+        rc = noxtls_efr32_port_map(noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_ECB, decrypt, key,
+                                                          noxtls_efr32_port_key_len(type), NULL, data, output,
+                                                          NOXTLS_EFR32_AES_BLOCK));
     }
     return rc;
 }

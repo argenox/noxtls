@@ -37,7 +37,9 @@
 
 #define NOXTLS_NOXV_AES_CTRL_START      (1u << 1U)
 #define NOXTLS_NOXV_AES_CTRL_CLEAR      (1u << 2U)
+#define NOXTLS_NOXV_AES_STATUS_BUSY     (1u << 0U)
 #define NOXTLS_NOXV_AES_STATUS_DONE     (1u << 1U)
+#define NOXTLS_NOXV_AES_STATUS_DENIED   (1u << 4U)
 
 #if defined(__GNUC__) || defined(__clang__)
 #define NOXTLS_NOXV_WEAK __attribute__((weak))
@@ -100,6 +102,19 @@ static void noxtls_noxv_unpack_be32(uint32_t word, uint8_t *bytes)
     bytes[3] = (uint8_t)word;
 }
 
+static void noxtls_noxv_aes_clear_regs(void)
+{
+    uint32_t word;
+
+    /* Zero key and input block registers and clear engine state before releasing the lock. */
+    for(word = 0U; word < 4U; word += 1U) {
+        noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_KEY_OFF + (word * 4U), 0U);
+        noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_BLOCK_IN_OFF + (word * 4U), 0U);
+    }
+    noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_CTRL_OFF,
+                               NOXTLS_NOXV_AES_CTRL_CLEAR);
+}
+
 static noxtls_return_t noxtls_noxv_aes_encrypt_128(const uint8_t *key,
                                                     const uint8_t *data,
                                                     uint8_t *output)
@@ -107,8 +122,24 @@ static noxtls_return_t noxtls_noxv_aes_encrypt_128(const uint8_t *key,
     uintptr_t irq_state;
     uint32_t word;
     uint32_t spins;
+    noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT;
 
     irq_state = noxtls_noxv_aes_irq_save();
+
+    /* The engine is shared with AAR, which can own it even while CPU IRQs are
+     * masked. Wait for idle before touching any register so an operation in
+     * flight is never overwritten; fail closed if it stays busy. */
+    for(spins = 0U; spins < NOXTLS_NOXV_AES_TIMEOUT_SPINS; spins += 1U) {
+        if((noxtls_noxv_aes_mmio_read(NOXTLS_NOXV_AES_STATUS_OFF) &
+            NOXTLS_NOXV_AES_STATUS_BUSY) == 0U) {
+            break;
+        }
+    }
+    if(spins == NOXTLS_NOXV_AES_TIMEOUT_SPINS) {
+        noxtls_noxv_aes_irq_restore(irq_state);
+        return NOXTLS_RETURN_TIMEOUT;
+    }
+
     noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_CTRL_OFF,
                                NOXTLS_NOXV_AES_CTRL_CLEAR);
 
@@ -122,21 +153,27 @@ static noxtls_return_t noxtls_noxv_aes_encrypt_128(const uint8_t *key,
     noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_CTRL_OFF,
                                NOXTLS_NOXV_AES_CTRL_START);
     for(spins = 0U; spins < NOXTLS_NOXV_AES_TIMEOUT_SPINS; spins += 1U) {
-        if((noxtls_noxv_aes_mmio_read(NOXTLS_NOXV_AES_STATUS_OFF) &
-            NOXTLS_NOXV_AES_STATUS_DONE) != 0U) {
+        uint32_t status = noxtls_noxv_aes_mmio_read(NOXTLS_NOXV_AES_STATUS_OFF);
+        if((status & NOXTLS_NOXV_AES_STATUS_DENIED) != 0U) {
+            /* START denied (AAR owns the engine): never consume a stale DONE. */
+            rc = NOXTLS_RETURN_FAILED;
+            break;
+        }
+        if((status & NOXTLS_NOXV_AES_STATUS_DONE) != 0U) {
             for(word = 0U; word < 4U; word += 1U) {
                 noxtls_noxv_unpack_be32(
                     noxtls_noxv_aes_mmio_read(NOXTLS_NOXV_AES_BLOCK_OUT_OFF +
                                               (word * 4U)),
                     &output[(word * 4U)]);
             }
-            (void)noxtls_noxv_aes_irq_restore(irq_state);
-            return NOXTLS_RETURN_SUCCESS;
+            rc = NOXTLS_RETURN_SUCCESS;
+            break;
         }
     }
 
+    noxtls_noxv_aes_clear_regs();
     (void)noxtls_noxv_aes_irq_restore(irq_state);
-    return NOXTLS_RETURN_TIMEOUT;
+    return rc;
 }
 
 noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
@@ -180,9 +217,12 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
     if(key == NULL || input == NULL || output == NULL) {
         return NOXTLS_RETURN_NULL;
     }
+    if(block_count > (UINT32_MAX / 16U)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     for(i = 0U; i < block_count; i += 1U) {
         noxtls_return_t result = noxtls_aes_accel_port_encrypt_block(
-            key, &input[(i * 16U)], &output[(i * 16U)], type);
+            key, &input[((size_t)i * 16U)], &output[((size_t)i * 16U)], type);
         if(result != NOXTLS_RETURN_SUCCESS) {
             return result;
         }
@@ -295,7 +335,8 @@ static noxtls_return_t noxv_ccm_short(const uint8_t *key,
 {
     noxv_ccm_block_t mac, block, counter_template;
     uint8_t plain[16];
-    uint8_t diff = 0u;
+    uint8_t expected_tag[4];
+    uint8_t regs_loaded = 0u;
     uint32_t i, offset, spins;
     uintptr_t irq = noxtls_noxv_aes_irq_save();
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT;
@@ -310,6 +351,7 @@ static noxtls_return_t noxv_ccm_short(const uint8_t *key,
     for(i = 0u; i < 4u; ++i)
         noxtls_noxv_aes_mmio_write(NOXTLS_NOXV_AES_KEY_OFF + 4u*i,
             noxtls_noxv_pack_be32(key + 4u*i));
+    regs_loaded = 1u;
     if(decrypt != 0u) {
         for(offset = 0u; offset < length; offset += 16u) {
             uint32_t take = length - offset;
@@ -325,8 +367,11 @@ static noxtls_return_t noxv_ccm_short(const uint8_t *key,
     rc = noxv_ccm_counter_locked(&counter_template, 0u, &block);
     if(rc != NOXTLS_RETURN_SUCCESS) goto done;
     if(decrypt != 0u) {
-        for(i = 0u; i < 4u; ++i) diff |= tag_in[i] ^ mac.byte[i] ^ block.byte[i];
-        if(diff != 0u) { rc = NOXTLS_RETURN_BAD_DATA; goto done; }
+        for(i = 0u; i < 4u; ++i) expected_tag[i] = (uint8_t)(mac.byte[i] ^ block.byte[i]);
+        if(noxtls_ct_memcmp(tag_in, expected_tag, sizeof(expected_tag)) != 0) {
+            rc = NOXTLS_RETURN_BAD_DATA;
+            goto done;
+        }
         memcpy(output, plain, length); /* Publish only authenticated plaintext. */
     } else {
         for(i = 0u; i < 4u; ++i) tag_out[i] = mac.byte[i] ^ block.byte[i];
@@ -340,11 +385,15 @@ static noxtls_return_t noxv_ccm_short(const uint8_t *key,
     }
     rc = NOXTLS_RETURN_SUCCESS;
 done:
+    if(regs_loaded != 0u) {
+        noxtls_noxv_aes_clear_regs();
+    }
     noxtls_noxv_aes_irq_restore(irq);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(output, length);
         if(decrypt == 0u) noxtls_secure_zero(tag_out, 4u);
     }
+    noxtls_secure_zero(expected_tag, sizeof(expected_tag));
     noxtls_secure_zero(&mac, sizeof(mac));
     noxtls_secure_zero(&block, sizeof(block));
     noxtls_secure_zero(&counter_template, sizeof(counter_template));

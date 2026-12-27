@@ -73,10 +73,10 @@ static uint8_t camellia_rotl8(uint8_t v, uint32_t n)
  * NOXTLS_LEGACY_CIPHER_CONSTANT_TIME): every lookup reads the whole table and
  * keeps the wanted entry with a mask, so no address depends on key or data. */
 #ifndef NOXTLS_LEGACY_CIPHER_CONSTANT_TIME
-#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
-#define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 1
-#else
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
 #define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 0
+#else
+#define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 1
 #endif
 #endif
 

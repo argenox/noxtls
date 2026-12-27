@@ -16,6 +16,12 @@ if(NOXTLS_CFG_FEATURE_TLS12)
   set_tests_properties(noxtls_tls12_legacy_record_policy_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(NOXTLS_CFG_FEATURE_TLS13)
+  add_executable(noxtls_tls13_psk_parser_regression tls13_psk_parser_regression.c)
+  target_link_libraries(noxtls_tls13_psk_parser_regression PRIVATE noxtls_tls)
+  add_test(NAME noxtls_tls13_psk_parser_regression COMMAND noxtls_tls13_psk_parser_regression)
+endif()
+
 if(NOXTLS_CFG_FEATURE_ECC)
   # Exercise the real NoxV adapter without accessing host physical memory.
   add_executable(noxtls_noxv_ecc_adapter_test

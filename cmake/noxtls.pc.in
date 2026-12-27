@@ -7,4 +7,4 @@ Name: NoxTLS
 Description: Lightweight TLS and cryptography library
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} @NOXTLS_PKGCONFIG_LIBS@
-Cflags: -I${includedir} -I${includedir}/utility -I${includedir}/noxtls-lib -I${includedir}/noxtls-lib/common -I${includedir}/noxtls-lib/mdigest -I${includedir}/noxtls-lib/mac -I${includedir}/noxtls-lib/kdf -I${includedir}/noxtls-lib/encryption -I${includedir}/noxtls-lib/encryption/aes -I${includedir}/noxtls-lib/certs -I${includedir}/noxtls-lib/pkc -I${includedir}/noxtls-lib/drbg -I${includedir}/noxtls-lib/tls
+Cflags: -I${includedir} -I${includedir}/utility -I${includedir}/noxtls-lib -I${includedir}/noxtls-lib/common -I${includedir}/noxtls-lib/mdigest -I${includedir}/noxtls-lib/mac -I${includedir}/noxtls-lib/kdf -I${includedir}/noxtls-lib/encryption -I${includedir}/noxtls-lib/encryption/aes -I${includedir}/noxtls-lib/certs -I${includedir}/noxtls-lib/pkc -I${includedir}/noxtls-lib/drbg -I${includedir}/noxtls-lib/tls@NOXTLS_PKGCONFIG_CFLAGS@

@@ -640,17 +640,29 @@ noxtls_return_t noxtls_dsa_verify(const dsa_key_t *key, const uint8_t *noxtls_me
     uint32_t p_len = 0U;
     uint32_t q_len = 0U;
 
-    if ((key == NULL) || (key->y == NULL) || (noxtls_message == NULL) || (signature == NULL)) {
+    if ((key == NULL) || (key->p == NULL) || (key->q == NULL) || (key->g == NULL) || (key->y == NULL) ||
+        (noxtls_message == NULL) || (signature == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
     p_len = key->p_len;
     q_len = key->q_len;
-    if ((signature->q_len != q_len) || (q_len > DSA_MAX_Q_BYTES) || (p_len > DSA_MAX_P_BYTES)) {
+    if ((p_len == 0U) || (q_len == 0U) || (q_len > p_len) ||
+        (signature->q_len != q_len) || (q_len > DSA_MAX_Q_BYTES) || (p_len > DSA_MAX_P_BYTES)) {
         return NOXTLS_RETURN_FAILED;
     }
     if ((q_len > (uint32_t)(UINT32_MAX / 2U)) ||
        (p_len > (uint32_t)(UINT32_MAX / 2U)) ||
        (q_len == UINT32_MAX)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    /* Domain parameters p, q must be odd and > 1; g and public key y must lie in [2, p - 1]. */
+    if (((key->p[p_len - 1U] & 1U) == 0U) || ((key->q[q_len - 1U] & 1U) == 0U) ||
+        (noxtls_bn_is_zero(key->p, p_len) != 0) || (noxtls_bn_is_one(key->p, p_len) != 0) ||
+        (noxtls_bn_is_zero(key->q, q_len) != 0) || (noxtls_bn_is_one(key->q, q_len) != 0) ||
+        (noxtls_bn_is_zero(key->g, p_len) != 0) || (noxtls_bn_is_one(key->g, p_len) != 0) ||
+        (noxtls_bn_cmp(key->g, key->p, p_len) >= 0) ||
+        (noxtls_bn_is_zero(key->y, p_len) != 0) || (noxtls_bn_is_one(key->y, p_len) != 0) ||
+        (noxtls_bn_cmp(key->y, key->p, p_len) >= 0)) {
         return NOXTLS_RETURN_FAILED;
     }
 

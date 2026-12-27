@@ -85,6 +85,9 @@ typedef uint32_t tls13_server_handshake_step_t;
 #include "noxtls_tls13.h"
 #include "noxtls_tls13_config.h"
 #include "noxtls_tls13_psk.h"
+#if NOXTLS_FEATURE_HQC
+#include "noxtls_tls13_hqc.h"
+#endif
 #include "noxtls_dtls13_epoch_policy.h"
 #include "noxtls_dtls13_stateless.h"
 #include "drbg/noxtls_drbg.h"
@@ -137,6 +140,18 @@ static const uint8_t s_tls13_label_finished[] = "finished";
 
 #define TLS13_DTLS_HRR_COOKIE_MAX_LEN (TLS_CLIENT_HELLO_DEFAULT_SIZE - 512U)
 
+static int tls13_is_dtls(const tls13_context_t *ctx);
+
+static uint16_t tls13_configured_hqc_group(const tls13_context_t *ctx)
+{
+#if NOXTLS_FEATURE_HQC
+    return ctx->hqc_group;
+#else
+    (void)ctx;
+    return 0U;
+#endif
+}
+
 /** RFC 8449 section 4: smallest record_size_limit a peer may advertise. */
 #define TLS13_RECORD_SIZE_LIMIT_MIN (64U)
 
@@ -164,6 +179,42 @@ static NOXTLS_UNUSED_ATTR int tls13_cert_allows_handshake_signature(const x509_c
     }
     return allowed;
 }
+
+#if NOXTLS_FEATURE_ML_DSA
+static noxtls_return_t tls13_cnsa2_check_local_chain(const uint8_t *der, uint32_t der_len,
+                                                     const uint8_t **chain_der, const uint32_t *chain_lens,
+                                                     uint32_t chain_count, uint32_t required_eku)
+{
+    x509_certificate_t cert;
+    x509_certificate_chain_t chain;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((der == NULL) || (der_len == 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    (void)noxtls_x509_certificate_init(&cert);
+    (void)noxtls_x509_certificate_chain_init(&chain);
+    rc = noxtls_x509_certificate_parse_der_nocopy(&cert, der, der_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if((chain_count > 0U) && ((chain_der == NULL) || (chain_lens == NULL))) {
+            rc = NOXTLS_RETURN_INVALID_PARAM;
+        }
+        for(uint32_t i = 0U; (rc == NOXTLS_RETURN_SUCCESS) && (i < chain_count); i += 1U) {
+            if((chain_der[i] == NULL) || (chain_lens[i] == 0U)) {
+                rc = NOXTLS_RETURN_INVALID_PARAM;
+            } else {
+                rc = noxtls_x509_certificate_chain_add_der_nocopy(&chain, chain_der[i], chain_lens[i]);
+            }
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_x509_cnsa2_tls_auth_chain_is_compliant(&cert, &chain, required_eku);
+        }
+    }
+    (void)noxtls_x509_certificate_chain_free(&chain);
+    (void)noxtls_x509_certificate_free(&cert);
+    return rc;
+}
+#endif
 
 /**
  * @brief Free the parsed peer certificate view (server_cert_parsed or client_cert_parsed).
@@ -213,12 +264,11 @@ static void tls13_keep_selected_psk_identity(tls13_context_t *ctx, const uint8_t
 }
 
 #if NOXTLS_FEATURE_TLS_CLIENT
-#if NOXTLS_FEATURE_DTLS
-static noxtls_return_t tls13_dtls_store_hrr_cookie(tls13_context_t *ctx, const uint8_t *cookie, uint16_t cookie_len)
+static noxtls_return_t tls13_store_hrr_cookie(tls13_context_t *ctx, const uint8_t *cookie, uint16_t cookie_len)
 {
     uint8_t *copy = NULL;
 
-    if((ctx == NULL) || (cookie == NULL) || (cookie_len == 0U)) {
+    if((ctx == NULL) || (ctx->hs == NULL) || (cookie == NULL) || (cookie_len == 0U)) {
         return NOXTLS_RETURN_NULL;
     }
     if((uint32_t)cookie_len > TLS13_DTLS_HRR_COOKIE_MAX_LEN) {
@@ -231,14 +281,27 @@ static noxtls_return_t tls13_dtls_store_hrr_cookie(tls13_context_t *ctx, const u
     }
     noxtls_copy_u8(copy, (size_t)cookie_len, cookie, (size_t)cookie_len);
 
-    if(ctx->base.hrr_cookie != NULL) {
-        (void)noxtls_free(ctx->base.hrr_cookie);
+    if(ctx->hs->hrr_cookie != NULL) {
+        (void)noxtls_free(ctx->hs->hrr_cookie);
     }
-    ctx->base.hrr_cookie = copy;
-    ctx->base.hrr_cookie_len = cookie_len;
+    ctx->hs->hrr_cookie = copy;
+    ctx->hs->hrr_cookie_len = cookie_len;
+#if NOXTLS_FEATURE_DTLS
+    if(tls13_is_dtls(ctx) != 0) {
+        uint8_t *dcopy = (uint8_t*)NOXTLS_MALLOC(cookie_len);
+        if(dcopy == NULL) {
+            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        }
+        noxtls_copy_u8(dcopy, (size_t)cookie_len, cookie, (size_t)cookie_len);
+        if(ctx->base.hrr_cookie != NULL) {
+            (void)noxtls_free(ctx->base.hrr_cookie);
+        }
+        ctx->base.hrr_cookie = dcopy;
+        ctx->base.hrr_cookie_len = cookie_len;
+    }
+#endif
     return NOXTLS_RETURN_SUCCESS;
 }
-#endif /* NOXTLS_FEATURE_DTLS */
 #endif /* NOXTLS_FEATURE_TLS_CLIENT */
 
 static uint8_t s_tls13_last_accept_fail_step[48];
@@ -248,6 +311,147 @@ static noxtls_tls13_handshake_diag_t s_tls13_handshake_diag;
 #if NOXTLS_FEATURE_KEYLOG && NOXTLS_HAVE_FILE_IO
 static uint8_t tls13_keylog_path[512] = {0};
 #endif
+
+static int tls13_cnsa2_enabled(const tls13_context_t *ctx)
+{
+    return (((ctx != NULL) &&
+             ((ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_PREFER) ||
+              (ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT))) ? 1 : 0);
+}
+
+static int tls13_cnsa2_strict(const tls13_context_t *ctx)
+{
+    return (((ctx != NULL) && (ctx->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT)) ? 1 : 0);
+}
+
+static int tls13_cnsa2_crypto_available(void)
+{
+    return (((NOXTLS_FEATURE_ML_KEM != 0) && (NOXTLS_FEATURE_ML_DSA != 0) &&
+             (NOXTLS_FEATURE_AES_GCM != 0) && (NOXTLS_FEATURE_AES_256 != 0) &&
+             (NOXTLS_FEATURE_SHA384 != 0) && (NOXTLS_FEATURE_SHA3 != 0) &&
+             (NOXTLS_HAVE_TIME != 0) && (NOXTLS_TLS13_PEER_CERTIFICATES != 0)) ? 1 : 0);
+}
+
+static int tls13_cnsa2_signature_algorithms_cert_first(const tls_extensions_t *extensions)
+{
+    uint32_t i = 0U;
+    int compliant = 1;
+    if((extensions == NULL) || (extensions->extensions == NULL)) {
+        return 1;
+    }
+    for(i = 0U; i < extensions->count; i += 1U) {
+        const tls_extension_t *ext = &extensions->extensions[i];
+        if(ext->type == TLS_EXTENSION_SIGNATURE_ALGORITHMS_CERT) {
+            if((ext->data == NULL) || (ext->length < 4U) ||
+               ((((uint16_t)ext->data[0U] << 8U) | (uint16_t)ext->data[1U]) != (ext->length - 2U)) ||
+               ((((uint16_t)ext->data[2U] << 8U) | (uint16_t)ext->data[3U]) != TLS_SIGSCHEME_MLDSA87)) {
+                compliant = 0;
+            }
+            break;
+        }
+    }
+    return compliant;
+}
+
+static noxtls_return_t tls13_cnsa2_verify_peer_policy(const x509_certificate_t *leaf,
+                                                      const x509_certificate_chain_t *chain,
+                                                      const noxtls_x509_verify_policy_t *policy,
+                                                      const noxtls_x509_crl_t *fallback_crl,
+                                                      uint32_t required_eku)
+{
+    noxtls_x509_verify_policy_t effective;
+    if((leaf == NULL) || (chain == NULL) || (policy == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    effective = *policy;
+    if((effective.required_eku != 0U) && (effective.required_eku != required_eku)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((fallback_crl != NULL) && (effective.crl != NULL) && (fallback_crl != effective.crl)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(effective.crl == NULL) {
+        effective.crl = fallback_crl;
+    }
+    effective.required_eku = required_eku;
+    return noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(leaf, chain, &effective, NULL);
+}
+
+static NOXTLS_UNUSED_ATTR int tls13_cnsa2_clienthello_offer_valid(const tls13_context_t *ctx, uint16_t first_suite)
+{
+    const tls_extensions_t *extensions = NULL;
+    uint16_t want_version = TLS_VERSION_1_3;
+    uint32_t i = 0U;
+    uint8_t early_data_seen = 0U;
+    uint8_t psk_seen = 0U;
+    if((ctx == NULL) || (ctx->hs == NULL)) {
+        return 0;
+    }
+    extensions = &ctx->hs->client_extensions;
+#if NOXTLS_FEATURE_DTLS
+    if(tls13_is_dtls(ctx) != 0) {
+        want_version = DTLS_VERSION_1_3;
+    }
+#endif
+    if((first_suite != TLS_CIPHER_SUITE_AES_256_GCM_SHA384) ||
+       (extensions->supported_versions == NULL) || (extensions->supported_versions->count == 0U) ||
+       (extensions->supported_versions->versions == NULL) ||
+       (extensions->supported_versions->versions[0U] != want_version) ||
+       (extensions->supported_groups == NULL) || (extensions->supported_groups->count == 0U) ||
+       (extensions->supported_groups->groups == NULL) ||
+       (extensions->supported_groups->groups[0U] != TLS_NAMED_GROUP_MLKEM1024) ||
+       (extensions->key_share == NULL) || (extensions->key_share->count == 0U) ||
+       (extensions->key_share->entries == NULL) ||
+       (extensions->key_share->entries[0U].group != TLS_NAMED_GROUP_MLKEM1024) ||
+       (extensions->signature_algorithms == NULL) || (extensions->signature_algorithms->count == 0U) ||
+       (extensions->signature_algorithms->algorithms == NULL) ||
+       (extensions->signature_algorithms->algorithms[0U] != TLS_SIGSCHEME_MLDSA87) ||
+       (tls13_cnsa2_signature_algorithms_cert_first(extensions) == 0)) {
+        return 0;
+    }
+    for(i = 0U; (extensions->extensions != NULL) && (i < extensions->count); i += 1U) {
+        if(extensions->extensions[i].type == TLS_EXTENSION_EARLY_DATA) {
+            early_data_seen = 1U;
+        } else if(extensions->extensions[i].type == TLS_EXTENSION_PRE_SHARED_KEY) {
+            psk_seen = 1U;
+        }
+    }
+    if((early_data_seen != 0U) || (psk_seen != 0U)) {
+        return 0;
+    }
+    return 1;
+}
+
+static void tls13_cnsa2_mark_handshake_result(tls13_context_t *ctx)
+{
+    uint8_t auth_complete = 0U;
+
+    if(ctx == NULL) {
+        return;
+    }
+    ctx->cnsa2_established = 0U;
+    if((tls13_cnsa2_enabled(ctx) == 0) ||
+       (ctx->cnsa2_offer_valid == 0U) ||
+       (ctx->cipher_suite != TLS_CIPHER_SUITE_AES_256_GCM_SHA384) ||
+       (ctx->selected_kex_group != TLS_NAMED_GROUP_MLKEM1024) ||
+       (ctx->selected_kex_is_hybrid != 0U) ||
+       (ctx->psk_in_use != 0U) || (ctx->early_data_accepted != 0U) ||
+       (ctx->early_data_sent != 0U)) {
+        return;
+    }
+    if(ctx->base.base.role == TLS_ROLE_CLIENT) {
+        auth_complete = ((ctx->cnsa2_peer_cert_valid != 0U) && (ctx->cnsa2_peer_cv_valid != 0U) &&
+                         ((ctx->client_auth_requested == 0U) ||
+                          ((ctx->cnsa2_local_cert_valid != 0U) && (ctx->cnsa2_local_cv_valid != 0U)))) ? 1U : 0U;
+    } else if(ctx->base.base.role == TLS_ROLE_SERVER) {
+        auth_complete = ((ctx->cnsa2_local_cert_valid != 0U) && (ctx->cnsa2_local_cv_valid != 0U) &&
+                         (((ctx->request_client_auth == 0U) && (ctx->require_client_auth == 0U)) ||
+                          ((ctx->cnsa2_peer_cert_valid != 0U) && (ctx->cnsa2_peer_cv_valid != 0U)))) ? 1U : 0U;
+    } else {
+        auth_complete = 0U;
+    }
+    ctx->cnsa2_established = auth_complete;
+}
 
 /* Forward declarations for local helpers used before definition */
 static noxtls_return_t tls13_hash_messages(noxtls_hash_algos_t hash_algo,
@@ -391,7 +595,7 @@ static int tls13_group_is_ffdhe(uint16_t group);
 #endif /* NOXTLS_FEATURE_TLS_SERVER */
 
 static noxtls_return_t tls13_send_middlebox_compat_ccs(tls13_context_t *ctx);
-static void tls13_try_store_nst_from_handshake(tls13_context_t *ctx, const uint8_t *decrypted, uint32_t decrypted_len);
+static noxtls_return_t tls13_try_store_nst_from_handshake(tls13_context_t *ctx, const uint8_t *decrypted, uint32_t decrypted_len);
 #if NOXTLS_FEATURE_TLS_SERVER
 static int tls13_client_supports_signature_scheme(const tls13_context_t *ctx, uint16_t sig_scheme);
 #endif /* NOXTLS_FEATURE_TLS_SERVER */
@@ -834,6 +1038,15 @@ static NOXTLS_UNUSED_ATTR int tls13_client_offered_signature_scheme(const tls13_
     uint32_t i = 0U;
     int found = 0;
 
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        if(sig_scheme == TLS_SIGSCHEME_MLDSA87) {
+            return tls13_cnsa2_crypto_available();
+        }
+        if(tls13_cnsa2_strict(ctx) != 0) {
+            return 0;
+        }
+    }
+
 #if NOXTLS_TLS_ALGORITHM_FILTER
     if(noxtls_tls_signature_scheme_is_available(sig_scheme) == 0) {
         return 0;
@@ -1081,6 +1294,14 @@ static noxtls_return_t tls13_validate_client_key_share(const tls_key_share_exten
     if(entry == NULL) {
         return NOXTLS_RETURN_NULL;
     }
+#if NOXTLS_FEATURE_HQC
+    const tls13_hqc_group_t *hqc = tls13_hqc_group(entry->group);
+    if(hqc != NULL) {
+        return ((entry->key_exchange != NULL) &&
+                (entry->key_exchange_len == tls13_hqc_client_share_len(hqc))) ?
+                NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+    }
+#endif
     if(entry->group == TLS_NAMED_GROUP_X25519) {
         if((entry->key_exchange_len != NOXTLS_X25519_KEY_SIZE) || (entry->key_exchange == NULL)) {
             return NOXTLS_RETURN_INVALID_PARAM;
@@ -1208,6 +1429,18 @@ static uint16_t tls13_select_server_group(const tls13_context_t *ctx)
         TLS_NAMED_GROUP_FFDHE8192
     };
     uint32_t i = 0U;
+#if NOXTLS_FEATURE_HQC
+    const uint16_t hqc_group = tls13_configured_hqc_group(ctx);
+    if(hqc_group != 0U) {
+        return ((tls13_client_supports_group(ctx, hqc_group) != 0) &&
+                (tls13_client_has_key_share_for_group(ctx, hqc_group) != 0)) ? hqc_group : 0U;
+    }
+#endif
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return ((tls13_client_supports_group(ctx, TLS_NAMED_GROUP_MLKEM1024) != 0) &&
+                (tls13_client_has_key_share_for_group(ctx, TLS_NAMED_GROUP_MLKEM1024) != 0)) ?
+                TLS_NAMED_GROUP_MLKEM1024 : 0U;
+    }
     for(i = 0U; i < (uint32_t)(sizeof(preferred_groups) / sizeof(preferred_groups[0])); i += 1U) {
         uint16_t g = preferred_groups[i];
 #if NOXTLS_TLS_ALGORITHM_FILTER
@@ -1254,10 +1487,22 @@ static uint16_t tls13_select_server_group(const tls13_context_t *ctx)
 static uint16_t tls13_select_hrr_group(const tls13_context_t *ctx)
 {
     uint32_t i = 0U;
-    if((ctx == NULL) || (ctx->hs->client_extensions.supported_groups == NULL) ||
+    if((ctx == NULL) || (ctx->hs == NULL) || (ctx->hs->client_extensions.supported_groups == NULL) ||
        (ctx->hs->client_extensions.supported_groups->groups == NULL)) {
         return 0U;
     }
+    /* SECURITY (NX-B43): CNSA 2.0 strict mode permits only pure ML-KEM-1024. */
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return ((tls13_server_supports_group(TLS_NAMED_GROUP_MLKEM1024) != 0) &&
+                (tls13_client_supports_group(ctx, TLS_NAMED_GROUP_MLKEM1024) != 0)) ?
+               TLS_NAMED_GROUP_MLKEM1024 : 0U;
+    }
+#if NOXTLS_FEATURE_HQC
+    const uint16_t hqc_group = tls13_configured_hqc_group(ctx);
+    if(hqc_group != 0U) {
+        return (tls13_client_supports_group(ctx, hqc_group) != 0) ? hqc_group : 0U;
+    }
+#endif
     /*
      * For HRR, select the first server-supported group from the client's
      * supported_groups list so behavior follows client-advertised preference.
@@ -1304,8 +1549,14 @@ static int tls13_group_is_classical_ecdhe(uint16_t group)
 static int tls13_client_can_generate_share(uint16_t group)
 {
     int ok = tls13_group_is_classical_ecdhe(group);
+#if NOXTLS_FEATURE_HQC
+    if(tls13_hqc_group(group) != NULL) {
+        return 1;
+    }
+#endif
 #if NOXTLS_FEATURE_ML_KEM
-    if((group == TLS_NAMED_GROUP_MLKEM768) || (group == TLS_NAMED_GROUP_X25519_MLKEM768)) {
+    if((group == TLS_NAMED_GROUP_MLKEM768) || (group == TLS_NAMED_GROUP_MLKEM1024) ||
+       (group == TLS_NAMED_GROUP_X25519_MLKEM768)) {
         ok = 1;
     }
 #endif
@@ -1330,6 +1581,17 @@ static int tls13_client_offers_group(const tls13_context_t *ctx, uint16_t group)
     if(ctx == NULL) {
         return 0;
     }
+    if(tls13_configured_hqc_group(ctx) != 0U) {
+        return (tls13_configured_hqc_group(ctx) == group) ? 1 : 0;
+    }
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        if(group == TLS_NAMED_GROUP_MLKEM1024) {
+            return tls13_cnsa2_crypto_available();
+        }
+        if(tls13_cnsa2_strict(ctx) != 0) {
+            return 0;
+        }
+    }
     if((ctx->client_supported_groups != NULL) && (ctx->client_supported_groups_count > 0U)) {
         list = ctx->client_supported_groups;
         count = ctx->client_supported_groups_count;
@@ -1352,7 +1614,7 @@ static int tls13_client_offers_group(const tls13_context_t *ctx, uint16_t group)
 }
 #endif /* NOXTLS_FEATURE_TLS_CLIENT */
 
-#if NOXTLS_FEATURE_DTLS || NOXTLS_FEATURE_TLS_SERVER
+#if NOXTLS_FEATURE_DTLS || NOXTLS_FEATURE_TLS_SERVER || NOXTLS_FEATURE_TLS_CLIENT
 /**
  * @brief Write a uint16 to a buffer
  *
@@ -1364,7 +1626,7 @@ static void tls13_write_uint16(uint8_t *buf, uint16_t u16_val)
     buf[0] = (uint8_t)(((uint32_t)(uint32_t)u16_val >> 8U) & 0xFFU);
     buf[1] = (uint8_t)(u16_val & 0xFFU);
 }
-#endif /* NOXTLS_FEATURE_DTLS || NOXTLS_FEATURE_TLS_SERVER */
+#endif /* NOXTLS_FEATURE_DTLS || NOXTLS_FEATURE_TLS_SERVER || NOXTLS_FEATURE_TLS_CLIENT */
 
 #if NOXTLS_FEATURE_DTLS
 /**
@@ -2525,6 +2787,31 @@ static void tls13_dtls_handle_ack(tls13_context_t *ctx, const uint8_t *msg, uint
         return;
     }
 
+    /* Merge incoming ACK ranges with any existing ranges for the same epoch so
+     * partial/disjoint ACKs across multiple packets accumulate accurately (NX-B45). */
+    if((ctx->base.last_ack_valid != 0U) && (ctx->base.last_ack_epoch == epoch) &&
+       (ctx->base.last_ack_ranges_min != NULL) && (ctx->base.last_ack_ranges_max != NULL) &&
+       (ctx->base.last_ack_range_count > 0U)) {
+        for(uint8_t prev = 0U; prev < ctx->base.last_ack_range_count; prev += 1U) {
+            uint64_t pmin = ctx->base.last_ack_ranges_min[prev];
+            uint64_t pmax = ctx->base.last_ack_ranges_max[prev];
+            uint8_t dup = 0U;
+            for(uint16_t cur = 0U; cur < stored_ranges; cur += 1U) {
+                if((pmin >= ranges_min_stack[cur]) && (pmax <= ranges_max_stack[cur])) {
+                    dup = 1U;
+                    break;
+                }
+            }
+            if((dup == 0U) && (stored_ranges < DTLS_MAX_ACK_RANGES)) {
+                ranges_min_stack[stored_ranges] = pmin;
+                ranges_max_stack[stored_ranges] = pmax;
+                stored_ranges += 1U;
+                if(pmin < min_seq) { min_seq = pmin; }
+                if(pmax > max_seq) { max_seq = pmax; }
+            }
+        }
+    }
+
     ctx->base.last_ack_epoch = epoch;
     ctx->base.last_ack_valid = 1U;
     ctx->base.last_ack_seq = max_seq;
@@ -2567,10 +2854,8 @@ static void tls13_dtls_handle_ack(tls13_context_t *ctx, const uint8_t *msg, uint
             ctx->base.last_ack_range_count = 0U;
         }
     }
-    if((ctx->base.flight_has_range != 0U) &&
-       (ctx->base.flight_epoch == epoch) &&
-       (min_seq <= ctx->base.flight_min_seq) &&
-       (max_seq >= ctx->base.flight_max_seq)) {
+    /* SECURITY (NX-B45): only retire the flight when EVERY buffered record is ACKed. */
+    if(noxtls_dtls_flight_acked(&ctx->base) != 0U) {
         tls13_dtls_note_flight_acked(&ctx->base);
         ctx->base.flight_buffer_len = 0U;
         ctx->base.flight_has_range = 0U;
@@ -2603,7 +2888,7 @@ static noxtls_return_t tls13_process_client_key_share_internal(tls13_context_t *
     {
         int is_mlkem = tls13_group_is_mlkem(ctx->selected_kex_group);
         int is_hybrid = tls13_group_is_hybrid(ctx->selected_kex_group);
-        if((is_mlkem != 0) || (is_hybrid != 0)) {
+        if((is_mlkem != 0) || (is_hybrid != 0) || (tls13_configured_hqc_group(ctx) != 0U)) {
             if(ctx->hs->hybrid_shared_secret_len == 0U) {
                 return NOXTLS_RETURN_FAILED;
             }
@@ -2876,6 +3161,43 @@ static void tls13_release_handshake_cert_buffer(tls13_context_t *ctx, uint8_t *c
         return;
     }
     NOXTLS_SECURE_FREE(buf, TLS_HANDSHAKE_WORKSPACE_SIZE);
+}
+
+static void tls13_release_handshake_buffer_sized(tls13_context_t *ctx, uint8_t *certificate, uint32_t capacity)
+{
+    if((ctx != NULL) && (certificate == ctx->handshake_workspace)) {
+        noxtls_secure_zero(ctx->handshake_workspace, (size_t)TLS_HANDSHAKE_WORKSPACE_SIZE);
+    } else if(certificate != NULL) {
+        NOXTLS_SECURE_FREE(certificate, capacity);
+    } else {
+        /* MISRA 15.7: no buffer to release. */
+    }
+}
+
+static noxtls_return_t tls13_reserve_handshake_cert_buffer(tls13_context_t *ctx,
+                                                           uint8_t **certificate,
+                                                           uint32_t *capacity,
+                                                           uint32_t required)
+{
+    uint8_t *new_certificate = NULL;
+    if((ctx == NULL) || (certificate == NULL) || (capacity == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(required <= *capacity) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    if(*certificate != ctx->handshake_workspace) {
+        tls13_release_handshake_buffer_sized(ctx, *certificate, *capacity);
+    }
+    new_certificate = (uint8_t *)NOXTLS_MALLOC(required);
+    if(new_certificate == NULL) {
+        *certificate = (ctx->handshake_workspace != NULL) ? ctx->handshake_workspace : NULL;
+        *capacity = (ctx->handshake_workspace != NULL) ? (uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE : 0U;
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    *certificate = new_certificate;
+    *capacity = required;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
@@ -4221,6 +4543,10 @@ static void tls13_free_client_key_shares(tls13_context_t *ctx)
     if((ctx == NULL) || (ctx->hs == NULL) || (ctx->hs->client_key_shares == NULL)) {
         return;
     }
+#if NOXTLS_FEATURE_HQC
+    noxtls_secure_zero(ctx->hs->hqc_client_secret_key, sizeof(ctx->hs->hqc_client_secret_key));
+    noxtls_secure_zero(ctx->hs->hqc_client_ecdh_private, sizeof(ctx->hs->hqc_client_ecdh_private));
+#endif
 
     if(ctx->hs->client_key_shares != &ctx->hs->client_key_share_inline) {
         for(uint32_t i = 0U; i < ctx->hs->client_key_shares_count; i += 1U) {
@@ -4637,8 +4963,8 @@ static noxtls_return_t tls13_derive_handshake_keys_from_secret(tls13_context_t *
     NOXTLS_NS_EVENT(ctx, NOXTLS_NS_MOD_KEYSCHED, NOXSIGHT_SEVERITY_DEBUG,
                     NOXTLS_EVT_KEY_SCHEDULE_STAGE, 2U, hash_len);
 
-    /* Server: derive 0-RTT read keys only when a PSK was accepted (RFC 8446 0-RTT requires PSK). */
-    if((ctx->base.base.role == TLS_ROLE_SERVER) && (ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U) &&
+    /* Server: derive 0-RTT read keys only when 0-RTT was explicitly accepted (NX-B01). */
+    if((ctx->base.base.role == TLS_ROLE_SERVER) && (ctx->early_data_accepted != 0U) &&
        (ctx->hs->transcript_hashing == 0U) &&
        (ctx->hs->handshake_messages != NULL) && (ctx->handshake_messages_len >= 4U)) {
         uint32_t ch_len = (uint32_t)(4U + ((uint32_t)ctx->hs->handshake_messages[1U] << 16U) + ((uint32_t)ctx->hs->handshake_messages[2U] << 8U) + ctx->hs->handshake_messages[3U]);
@@ -5518,8 +5844,11 @@ static noxtls_return_t tls13_handle_post_handshake_message(tls13_context_t *ctx,
     }
 
     if(msg[0] == TLS_HANDSHAKE_NEW_SESSION_TICKET) {
-        tls13_try_store_nst_from_handshake(ctx, msg, msg_len);
-        return NOXTLS_RETURN_SUCCESS;
+        /* SECURITY (NX-B12): RFC 8446 Section 4.6.1 — only clients may receive NewSessionTicket. */
+        if(ctx->base.base.role != TLS_ROLE_CLIENT) {
+            return NOXTLS_RETURN_TLS_ERROR;
+        }
+        return tls13_try_store_nst_from_handshake(ctx, msg, msg_len);
     }
 
 #if NOXTLS_FEATURE_DTLS
@@ -5757,133 +6086,79 @@ static noxtls_return_t tls13_handshake_buffer_get(tls13_context_t *ctx, uint8_t 
 
 #if NOXTLS_FEATURE_DTLS
 /**
- * RFC 9147: DTLS 1.3 DTLSInnerPlaintext for handshake carries DTLS handshake fragments
- * (same layout as DTLS 1.2), not bare TLS 1.3 handshake messages.
- * msg is TLS wire encoding: type (1) + length (3) + body (length bytes).
+ * Send one logical handshake message as MTU-sized DTLS 1.3 records.
+ * Each fragment has the same message_seq, and the record layer retains each
+ * fragment independently so loss recovery can send it again.
  */
- /**
-  * @brief Convert a TLS handshake message to a DTLS inner plaintext
-  *
-  * @param[in] ctx The context to convert the TLS handshake message to a DTLS inner plaintext from
-  * @param[in] msg The TLS handshake message
-  * @param[in] msg_len The length of the TLS handshake message
-  * @param[out] inner The output DTLS inner plaintext
-  * @param[in] inner_len_io The length of the output DTLS inner plaintext
-  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the context is NULL, 
-  *         NOXTLS_RETURN_BAD_DATA if the TLS handshake message is invalid, or 
-  *         NOXTLS_RETURN_NOT_ENOUGH_MEMORY if the output DTLS inner plaintext is too long, or 
-  *         NOXTLS_RETURN_FAILED if the DTLS inner plaintext cannot be converted
-  */
-static noxtls_return_t tls13_dtls_inner_plaintext_from_tls_handshake(const tls13_context_t *ctx,
-                                                                      const uint8_t *msg,
-                                                                      uint32_t msg_len,
-                                                                      uint8_t *inner,
-                                                                      uint32_t *inner_len_io)
+static noxtls_return_t tls13_send_dtls_handshake_fragments(tls13_context_t *ctx,
+                                                         const uint8_t *msg,
+                                                         uint32_t msg_len)
 {
-    uint32_t cap = (uint32_t)(*inner_len_io);
-    uint32_t body_len = 0U;
-    uint8_t msg_type = 0U;
-    uint32_t max_fragment = 0U;
+    const uint32_t inner_overhead = DTLS_HANDSHAKE_HEADER_SIZE + 1U;
+    /* A unified header without length uses at most 3 bytes plus the CID.
+     * Reserve 16 bytes for the AEAD tag. */
+    const uint32_t record_overhead = 3U + (uint32_t)ctx->peer_connection_id_len + 16U;
+    const uint32_t mtu = (uint32_t)ctx->base.mtu;
+    const uint16_t message_seq = ctx->base.send_message_seq;
+    const int32_t use_hs_keys = (ctx->base.epoch < (uint16_t)DTLS13_EPOCH_APPLICATION) ? 1 : 0;
+    uint32_t body_len;
     uint32_t offset = 0U;
-    uint32_t pos = 0U;
-    uint16_t message_seq = 0U;
+    uint32_t limit;
+    uint8_t *inner;
+    noxtls_return_t rc;
 
     if(msg_len < 4U) {
-        return NOXTLS_RETURN_FAILED;
+        return NOXTLS_RETURN_BAD_DATA;
     }
     body_len = ((uint32_t)msg[1] << 16U) | ((uint32_t)msg[2] << 8U) | (uint32_t)msg[3];
-    if((4U + body_len) != msg_len) {
-        return NOXTLS_RETURN_FAILED;
+    if((msg_len - 4U != body_len) || (body_len > (uint32_t)TLS_MAX_HANDSHAKE_SIZE)) {
+        return NOXTLS_RETURN_BAD_DATA;
     }
-    msg_type = msg[0];
-    message_seq = ctx->base.send_message_seq;
+    if((mtu <= record_overhead + inner_overhead) ||
+       ((uint32_t)TLS13_RECORD_WORKSPACE_HALF <= inner_overhead)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    limit = mtu - record_overhead - inner_overhead;
+    if(limit > (uint32_t)DTLS_MAX_FRAGMENT_SIZE) {
+        limit = (uint32_t)DTLS_MAX_FRAGMENT_SIZE;
+    }
+    if(limit > (uint32_t)TLS13_RECORD_WORKSPACE_HALF - inner_overhead) {
+        limit = (uint32_t)TLS13_RECORD_WORKSPACE_HALF - inner_overhead;
+    }
+    inner = tls13_dtls_record_workspace(ctx);
+    if(inner == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    noxtls_copy_u8(inner, (size_t)TLS13_RECORD_WORKSPACE_HALF, msg, 4U);
+    inner[4] = (uint8_t)(message_seq >> 8U);
+    inner[5] = (uint8_t)message_seq;
 
-    max_fragment = DTLS_MAX_FRAGMENT_SIZE;
-    if(ctx->base.max_fragment > 0U) {
-        max_fragment = ctx->base.max_fragment;
-    }
-    if(max_fragment < DTLS_MIN_FRAGMENT_SIZE) {
-        max_fragment = DTLS_MIN_FRAGMENT_SIZE;
-    }
-    if(max_fragment > DTLS_MAX_FRAGMENT_SIZE) {
-        max_fragment = DTLS_MAX_FRAGMENT_SIZE;
-    }
-    /* A record budget bounds the record: handshake header and fragment are its content. */
-    if((DTLS_HANDSHAKE_HEADER_SIZE + max_fragment) > noxtls_tls_record_max(&ctx->base.base)) {
-        max_fragment = noxtls_tls_record_max(&ctx->base.base) - DTLS_HANDSHAKE_HEADER_SIZE;
-    }
-
-    if(body_len == 0U) {
-        if((pos + (DTLS_HANDSHAKE_HEADER_SIZE + 1U)) > cap) {
-            return NOXTLS_RETURN_FAILED;
+    do {
+        uint32_t chunk = body_len - offset;
+        if(chunk > limit) {
+            chunk = limit;
         }
-        inner[pos] = msg_type;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = (uint8_t)((((uint32_t)(message_seq) >> 8U)) & 0xFFU);
-        pos += 1U;
-        inner[pos] = (uint8_t)(message_seq & 0xFFU);
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-        inner[pos] = 0;
-        pos += 1U;
-    } else {
-        while(offset < body_len) {
-            uint32_t chunk = (uint32_t)(body_len - offset);
-            if(chunk > max_fragment) {
-                chunk = max_fragment;
-            }
-            if((pos + DTLS_HANDSHAKE_HEADER_SIZE + (chunk + 1U)) > cap) {
-                return NOXTLS_RETURN_FAILED;
-            }
-            inner[pos] = msg_type;
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)body_len) >> 16U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)(body_len) >> 8U)) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)(body_len & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)message_seq) >> 8U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)(message_seq & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)offset) >> 16U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)offset) >> 8U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)(offset & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)chunk) >> 16U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)((((uint32_t)chunk) >> 8U) & 0xFFU);
-            pos += 1U;
-            inner[pos] = (uint8_t)(chunk & 0xFFU);
-            pos += 1U;
-            noxtls_copy_u8(&inner[pos], (size_t)chunk, &msg[4U + offset], (size_t)chunk);
-            pos += chunk;
-            offset += chunk;
+        inner[6] = (uint8_t)(offset >> 16U);
+        inner[7] = (uint8_t)(offset >> 8U);
+        inner[8] = (uint8_t)offset;
+        inner[9] = (uint8_t)(chunk >> 16U);
+        inner[10] = (uint8_t)(chunk >> 8U);
+        inner[11] = (uint8_t)chunk;
+        if(chunk != 0U) {
+            noxtls_copy_u8(&inner[DTLS_HANDSHAKE_HEADER_SIZE],
+                           (size_t)limit, &msg[4U + offset], (size_t)chunk);
         }
-    }
+        inner[DTLS_HANDSHAKE_HEADER_SIZE + chunk] = TLS_RECORD_HANDSHAKE;
+        rc = noxtls_tls13_send_dtls13_encrypted_record(ctx, use_hs_keys, TLS_RECORD_HANDSHAKE,
+                                                       inner, inner_overhead + chunk, 1);
+        offset += chunk;
+    } while((rc == NOXTLS_RETURN_SUCCESS) && (offset < body_len));
 
-    inner[pos] = TLS_RECORD_HANDSHAKE;
-    pos += 1U;
-    *inner_len_io = pos;
-    return NOXTLS_RETURN_SUCCESS;
+    noxtls_secure_zero(inner, (size_t)TLS13_RECORD_WORKSPACE_HALF);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ctx->base.send_message_seq += 1U;
+    }
+    return rc;
 }
 
 /**
@@ -6061,30 +6336,7 @@ static noxtls_return_t tls13_send_encrypted_handshake(tls13_context_t *ctx, cons
 
 #if NOXTLS_FEATURE_DTLS
     if(tls13_is_dtls(ctx) != 0) {
-        uint32_t inner_len = 0U;
-        uint8_t *inner = tls13_dtls_record_workspace(ctx);
-        if(inner == NULL) {
-            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-        }
-        inner_len = tls13_record_workspace_half(ctx);
-        rc = tls13_dtls_inner_plaintext_from_tls_handshake(ctx, msg, msg_len, inner, &inner_len);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-        /*
-         * RFC 9147 6.1: handshake messages use the handshake keys (epoch 2) only during the
-         * handshake; post-handshake messages (KeyUpdate, NewSessionTicket, NewConnectionId,
-         * RequestConnectionId) are protected with the current application epoch (>= 3).
-         */
-        {
-            int32_t use_hs_keys = (ctx->base.epoch < (uint16_t)DTLS13_EPOCH_APPLICATION) ? 1 : 0;
-            rc = noxtls_tls13_send_dtls13_encrypted_record(ctx, use_hs_keys, TLS_RECORD_HANDSHAKE, inner, inner_len, 1);
-        }
-        noxtls_secure_zero(inner, (size_t)TLS13_RECORD_WORKSPACE_HALF);
-        if(rc == NOXTLS_RETURN_SUCCESS) {
-            ctx->base.send_message_seq += 1U;
-        }
-        return rc;
+        return tls13_send_dtls_handshake_fragments(ctx, msg, msg_len);
     }
 #endif
 
@@ -6177,6 +6429,24 @@ static NOXTLS_UNUSED_ATTR void tls13_server_ticket_binding(const tls13_context_t
     (void)noxtls_sha256_update(&sha_ctx, hdr, 2U);
     if((ctx->negotiated_alpn_len > 0U) && (ctx->negotiated_alpn_len <= (uint16_t)NOXTLS_TLS_ALPN_MAX_PROTOCOL_LEN)) {
         (void)noxtls_sha256_update(&sha_ctx, ctx->negotiated_alpn, (uint32_t)ctx->negotiated_alpn_len);
+    }
+    /* SECURITY (NX-B13): bind server client-auth policy and verification mode into tickets so
+     * a non-mTLS ticket cannot resume on an mTLS server (or bypass client-cert verification). */
+    {
+        uint8_t auth_bind[4];
+        auth_bind[0] = (ctx->require_client_auth != 0U) ? 2U :
+                       ((ctx->request_client_auth != 0U) ? 1U : 0U);
+        /* When issuing a ticket on an optional-mTLS server where the client sent no cert,
+         * use tag 3 so it cannot resume as an authenticated client-cert session. */
+        if((ctx->base.base.state == TLS_STATE_CONNECTED) &&
+           (ctx->request_client_auth != 0U) && (ctx->require_client_auth == 0U) &&
+           ((ctx->client_cert == NULL) || (ctx->client_cert_len == 0U))) {
+            auth_bind[0] = 3U;
+        }
+        auth_bind[1] = (ctx->client_chain_verify_disabled != 0U) ? 1U : 0U;
+        auth_bind[2] = (uint8_t)(ctx->cnsa2_mode & 0xFFU);
+        auth_bind[3] = 0U;
+        (void)noxtls_sha256_update(&sha_ctx, auth_bind, (uint32_t)sizeof(auth_bind));
     }
     (void)noxtls_sha256_finish(&sha_ctx, out);
 }
@@ -6305,38 +6575,51 @@ static noxtls_return_t tls13_send_new_session_ticket(tls13_context_t *ctx)
         return rc;
     }
 
-    /* NST payload: lifetime(4) | age_add(4) | nonce_len(1) | nonce(16) | ticket_len(2) | ticket(16) | extensions_len(2) */
-    payload_len = 4U + 4U + 1U + 16U + 2U + 16U + 2U;
-    msg_len = 4U + payload_len;
-    msg = (uint8_t*)NOXTLS_MALLOC(msg_len);
-    if(msg == NULL) {
-        noxtls_secure_zero((resumption_psk), sizeof(resumption_psk));
-        return NOXTLS_RETURN_FAILED;
-    }
-    msg[0] = TLS_HANDSHAKE_NEW_SESSION_TICKET;
-    msg[1] = (uint8_t)(((uint32_t)payload_len) >> 16U);
-    msg[2] = (uint8_t)(((uint32_t)payload_len) >> 8U);
-    msg[3] = (uint8_t)payload_len;
-    /* ticket_lifetime: 86400 seconds (1 day), also enforced by the ticket store */
+    /* NST payload: lifetime(4) | age_add(4) | nonce_len(1) | nonce(16) | ticket_len(2) | ticket(16) | extensions_len(2) [| early_data(8)] */
     {
-        uint32_t ticket_lifetime = TLS13_TICKET_LIFETIME_S;
-        msg[4] = (uint8_t)((((uint32_t)ticket_lifetime) >> 24U) & 0xFFU);
-        msg[5] = (uint8_t)((((uint32_t)ticket_lifetime) >> 16U) & 0xFFU);
-        msg[6] = (uint8_t)((((uint32_t)ticket_lifetime) >> 8U) & 0xFFU);
-        msg[7] = (uint8_t)(ticket_lifetime & 0xFFU);
+        uint32_t nst_ext_len = (ctx->max_early_data_size > 0U) ? 8U : 0U;
+        payload_len = 4U + 4U + 1U + 16U + 2U + 16U + 2U + nst_ext_len;
+        msg_len = 4U + payload_len;
+        msg = (uint8_t*)NOXTLS_MALLOC(msg_len);
+        if(msg == NULL) {
+            noxtls_secure_zero((resumption_psk), sizeof(resumption_psk));
+            return NOXTLS_RETURN_FAILED;
+        }
+        msg[0] = TLS_HANDSHAKE_NEW_SESSION_TICKET;
+        msg[1] = (uint8_t)(((uint32_t)payload_len) >> 16U);
+        msg[2] = (uint8_t)(((uint32_t)payload_len) >> 8U);
+        msg[3] = (uint8_t)payload_len;
+        /* ticket_lifetime: 86400 seconds (1 day), also enforced by the ticket store */
+        {
+            uint32_t ticket_lifetime = TLS13_TICKET_LIFETIME_S;
+            msg[4] = (uint8_t)((((uint32_t)ticket_lifetime) >> 24U) & 0xFFU);
+            msg[5] = (uint8_t)((((uint32_t)ticket_lifetime) >> 16U) & 0xFFU);
+            msg[6] = (uint8_t)((((uint32_t)ticket_lifetime) >> 8U) & 0xFFU);
+            msg[7] = (uint8_t)(ticket_lifetime & 0xFFU);
+        }
+        msg[8] = (uint8_t)(((uint32_t)ticket_age_add) >> 24U);
+        msg[9] = (uint8_t)(((uint32_t)ticket_age_add) >> 16U);
+        msg[10] = (uint8_t)(((uint32_t)ticket_age_add) >> 8U);
+        msg[11] = (uint8_t)ticket_age_add;
+        msg[12] = 16U;
+        noxtls_copy_u8(&msg[13], (size_t)msg_len - (size_t)(13), ticket_nonce, (size_t)(16));
+        msg[29] = 0U;
+        msg[30] = 16U;
+        noxtls_copy_u8(&msg[31], (size_t)msg_len - (size_t)(31), ticket_id, (size_t)(16));
+        msg[47] = (uint8_t)((nst_ext_len >> 8U) & 0xFFU);
+        msg[48] = (uint8_t)(nst_ext_len & 0xFFU);
+        if(nst_ext_len == 8U) {
+            /* RFC 8446 Section 4.2.10: early_data(42) carries uint32 max_early_data_size in NST. */
+            msg[49] = (uint8_t)(((uint32_t)TLS_EXTENSION_EARLY_DATA >> 8U) & 0xFFU);
+            msg[50] = (uint8_t)(TLS_EXTENSION_EARLY_DATA & 0xFFU);
+            msg[51] = 0x00U;
+            msg[52] = 0x04U;
+            msg[53] = (uint8_t)((ctx->max_early_data_size >> 24U) & 0xFFU);
+            msg[54] = (uint8_t)((ctx->max_early_data_size >> 16U) & 0xFFU);
+            msg[55] = (uint8_t)((ctx->max_early_data_size >> 8U) & 0xFFU);
+            msg[56] = (uint8_t)(ctx->max_early_data_size & 0xFFU);
+        }
     }
-    msg[8] = (uint8_t)(((uint32_t)ticket_age_add) >> 24U);
-    msg[9] = (uint8_t)(((uint32_t)ticket_age_add) >> 16U);
-    msg[10] = (uint8_t)(((uint32_t)ticket_age_add) >> 8U);
-    msg[11] = (uint8_t)ticket_age_add;
-    msg[12] = 16U;
-    noxtls_copy_u8(&msg[13], (size_t)msg_len - (size_t)(13), ticket_nonce, (size_t)(16));
-    msg[29] = 0U;
-    msg[30] = 16U;
-    noxtls_copy_u8(&msg[31], (size_t)msg_len - (size_t)(31), ticket_id, (size_t)(16));
-    /* No per-ticket extensions for now. */
-    msg[47] = 0;
-    msg[48] = 0;
 
     rc = tls13_send_encrypted_handshake(ctx, msg, msg_len);
     noxtls_secure_zero((resumption_psk), sizeof(resumption_psk));
@@ -6353,7 +6636,7 @@ static noxtls_return_t tls13_send_new_session_ticket(tls13_context_t *ctx)
  * @param[in] decrypted The decrypted handshake message
  * @param[in] decrypted_len The length of the decrypted handshake message
  */
-static void tls13_try_store_nst_from_handshake(tls13_context_t *ctx, const uint8_t *decrypted, uint32_t decrypted_len)
+static noxtls_return_t tls13_try_store_nst_from_handshake(tls13_context_t *ctx, const uint8_t *decrypted, uint32_t decrypted_len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     noxtls_hash_algos_t hash_algo = NOXTLS_HASH_SHA_256;
@@ -6361,66 +6644,142 @@ static void tls13_try_store_nst_from_handshake(tls13_context_t *ctx, const uint8
     uint32_t key_len = 0U;
     const uint8_t *payload = NULL;
     uint32_t payload_len = 0U;
+    uint32_t ticket_lifetime = 0U;
+    uint32_t ticket_age_add = 0U;
     uint32_t off = 0U;
     uint8_t nonce_len = 0U;
+    uint32_t nonce_off = 0U;
     uint16_t ticket_len = 0U;
+    uint32_t ticket_off = 0U;
+    uint16_t ext_len = 0U;
+    uint32_t nst_max_early_data = 0U;
+    uint8_t has_nst_early_data = 0U;
+    uint8_t temp_psk[TLS13_SECRET_MAX];
 
     if((ctx == NULL) || (decrypted == NULL) || (decrypted_len < 4U)) {
-        return;
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if(ctx->base.base.role != TLS_ROLE_CLIENT) {
+        return NOXTLS_RETURN_TLS_ERROR;
     }
     if(decrypted[0] != TLS_HANDSHAKE_NEW_SESSION_TICKET) {
-        return;
+        return NOXTLS_RETURN_TLS_ERROR;
     }
     payload_len = ((uint32_t)decrypted[1] << 16U) | ((uint32_t)decrypted[2] << 8U) | (uint32_t)decrypted[3];
     payload = &decrypted[4];
-    if((payload_len < 13U) || (((uint32_t)4U + payload_len) > decrypted_len)) {
-        return;
+    /* RFC 8446 Section 4.6.1: exact message length, minimum 4+4+1+2+1+2 = 14 bytes (ticket<1..2^16-1>). */
+    if((payload_len < 14U) || ((4U + payload_len) != decrypted_len)) {
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
     }
-    rc = tls13_get_cipher_params(ctx->cipher_suite, &hash_algo, &hash_len, &key_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return;
+    ticket_lifetime = ((uint32_t)payload[0] << 24U) | ((uint32_t)payload[1] << 16U) |
+                      ((uint32_t)payload[2] << 8U) | (uint32_t)payload[3];
+    /* RFC 8446 Section 4.6.1: ticket_lifetime MUST NOT exceed 604800 seconds (7 days). */
+    if(ticket_lifetime > TLS13_PSK_TICKET_LIFETIME_MAX) {
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
     }
-    off = 9U;
+    ticket_age_add = ((uint32_t)payload[4] << 24U) | ((uint32_t)payload[5] << 16U) |
+                     ((uint32_t)payload[6] << 8U) | (uint32_t)payload[7];
     nonce_len = payload[8];
-    if((nonce_len > 32U) || ((off + nonce_len + 2U) > payload_len)) {
-        return;
+    off = 9U;
+    if((off + (uint32_t)nonce_len + 2U) > payload_len) {
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
     }
-    off += nonce_len;
-    ticket_len = ((uint16_t)payload[off] << 8U) | (uint16_t)payload[off + 1U];
+    nonce_off = off;
+    off += (uint32_t)nonce_len;
+    ticket_len = (uint16_t)(((uint16_t)payload[off] << 8U) | (uint16_t)payload[off + 1U]);
     off += 2U;
-    if((ticket_len > 32U) || ((off + ticket_len + 2U) > payload_len)) {
-        return;
+    /* RFC 8446 Section 4.6.1: opaque ticket<1..2^16-1>. */
+    if((ticket_len == 0U) || ((off + (uint32_t)ticket_len + 2U) > payload_len)) {
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
     }
-    ctx->ticket_age_add = ((uint32_t)payload[4] << 24U) | ((uint32_t)payload[5] << 16U) |
-                         ((uint32_t)payload[6] << 8U) | (uint32_t)payload[7];
-    noxtls_copy_u8(ctx->ticket_nonce, sizeof(ctx->ticket_nonce), &payload[9], (size_t)(nonce_len));
-    ctx->ticket_nonce_len = nonce_len;
-    noxtls_copy_u8(ctx->ticket_identity, sizeof(ctx->ticket_identity), &payload[9U + nonce_len +2U], (size_t)(ticket_len));
-    ctx->ticket_identity_len = ticket_len;
-    off += ticket_len;
+    ticket_off = off;
+    off += (uint32_t)ticket_len;
+    ext_len = (uint16_t)(((uint16_t)payload[off] << 8U) | (uint16_t)payload[off + 1U]);
+    off += 2U;
+    if((off + (uint32_t)ext_len) != payload_len) {
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+    }
+    /* Validate NST extensions vector framing strictly and check for duplicates / early_data. */
     {
-        uint16_t ext_len = (uint16_t)(((uint16_t)payload[off] << 8U) | (uint16_t)payload[off + 1U]);
-        off += 2U;
-        if((off + ext_len) > payload_len) {
-            return;
+        uint32_t ep = off;
+        uint32_t eend = off + (uint32_t)ext_len;
+        uint16_t seen_types[32];
+        uint32_t seen_cnt = 0U;
+        while(ep < eend) {
+            uint16_t etype;
+            uint16_t elen;
+            if((ep + 4U) > eend) {
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
+            etype = (uint16_t)(((uint16_t)payload[ep] << 8U) | (uint16_t)payload[ep + 1U]);
+            elen = (uint16_t)(((uint16_t)payload[ep + 2U] << 8U) | (uint16_t)payload[ep + 3U]);
+            ep += 4U;
+            if((ep + (uint32_t)elen) > eend) {
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
+            for(uint32_t si = 0U; si < seen_cnt; si += 1U) {
+                if(seen_types[si] == etype) {
+                    return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+                }
+            }
+            if(seen_cnt < 32U) {
+                seen_types[seen_cnt] = etype;
+                seen_cnt += 1U;
+            }
+            if(etype == TLS_EXTENSION_EARLY_DATA) {
+                if(elen != 4U) {
+                    return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+                }
+                nst_max_early_data = ((uint32_t)payload[ep] << 24U) | ((uint32_t)payload[ep + 1U] << 16U) |
+                                     ((uint32_t)payload[ep + 2U] << 8U) | (uint32_t)payload[ep + 3U];
+                has_nst_early_data = 1U;
+            }
+            ep += (uint32_t)elen;
         }
     }
-    if((size_t)(hash_len) > sizeof(ctx->resumption_psk)) {
-        return;
+    /* RFC 8446 Section 4.6.1: ticket_lifetime == 0 means discard immediately (valid message). */
+    /* SECURITY (NX-B23): CNSA 2.0 strict mode prohibits session resumption; do not store NST. */
+    if((ticket_lifetime == 0U) || (tls13_cnsa2_strict(ctx) != 0)) {
+        return NOXTLS_RETURN_SUCCESS;
     }
-    noxtls_secure_zero((ctx->resumption_psk), sizeof(ctx->resumption_psk));
-    if(ctx->resumption_master_secret_len != (uint8_t)hash_len) {
-        return;
+    /* Tickets larger than our fixed 32-byte client slot are valid on the wire; skip storing cleanly. */
+    if((nonce_len > (uint8_t)sizeof(ctx->ticket_nonce)) || (ticket_len > (uint16_t)sizeof(ctx->ticket_identity))) {
+        return NOXTLS_RETURN_SUCCESS;
     }
-    rc = tls13_psk_derive_resumption_psk_from_rms(hash_algo, TLS13_LABEL_DTLS(ctx), hash_len, ctx->resumption_master_secret,
-                                                  ctx->ticket_nonce, ctx->ticket_nonce_len,
-                                                  ctx->resumption_psk);
+    rc = tls13_get_cipher_params(ctx->cipher_suite, &hash_algo, &hash_len, &key_len);
+    if((rc != NOXTLS_RETURN_SUCCESS) || ((size_t)hash_len > sizeof(temp_psk)) ||
+       (ctx->resumption_master_secret_len != (uint8_t)hash_len)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    noxtls_secure_zero(temp_psk, sizeof(temp_psk));
+    rc = tls13_psk_derive_resumption_psk_from_rms(hash_algo, TLS13_LABEL_DTLS(ctx), hash_len,
+                                                  ctx->resumption_master_secret,
+                                                  &payload[nonce_off], nonce_len,
+                                                  temp_psk);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        return;
+        noxtls_secure_zero(temp_psk, sizeof(temp_psk));
+        return NOXTLS_RETURN_SUCCESS;
     }
+    /* Commit atomically only after full validation and derivation succeed (NX-B12). */
+    ctx->ticket_age_add = ticket_age_add;
+    noxtls_secure_zero(ctx->ticket_nonce, sizeof(ctx->ticket_nonce));
+    if(nonce_len > 0U) {
+        noxtls_copy_u8(ctx->ticket_nonce, sizeof(ctx->ticket_nonce), &payload[nonce_off], (size_t)nonce_len);
+    }
+    ctx->ticket_nonce_len = nonce_len;
+    noxtls_secure_zero(ctx->ticket_identity, sizeof(ctx->ticket_identity));
+    noxtls_copy_u8(ctx->ticket_identity, sizeof(ctx->ticket_identity), &payload[ticket_off], (size_t)ticket_len);
+    ctx->ticket_identity_len = ticket_len;
+    noxtls_secure_zero(ctx->resumption_psk, sizeof(ctx->resumption_psk));
+    noxtls_copy_u8(ctx->resumption_psk, sizeof(ctx->resumption_psk), temp_psk, (size_t)hash_len);
+    noxtls_secure_zero(temp_psk, sizeof(temp_psk));
     ctx->resumption_psk_len = (uint8_t)hash_len;
     ctx->ticket_cipher_suite = ctx->cipher_suite;
+    if(has_nst_early_data != 0U) {
+        ctx->max_early_data_size = nst_max_early_data;
+    }
     ctx->ticket_stored = 1U;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
@@ -6469,7 +6828,7 @@ static NOXTLS_UNUSED_ATTR void tls13_try_recv_nst(tls13_context_t *ctx)
         return;
     }
     if(content_type == TLS_RECORD_HANDSHAKE) {
-        tls13_try_store_nst_from_handshake(ctx, decrypted, decrypted_len);
+        (void)tls13_try_store_nst_from_handshake(ctx, decrypted, decrypted_len);
     }
     noxtls_secure_zero(record.data, (size_t)record.length);
     (void)noxtls_free(record.data);
@@ -6551,6 +6910,15 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
             continue;
         }
         if(record.type == TLS_RECORD_ALERT) {
+            /* SECURITY (NX-B11): reject plaintext outer alerts once handshake encryption
+             * is active, and require exact 2-byte alert length. */
+            if((ctx->handshake_encrypted != 0U) || (record.length != TLS_ALERT_MESSAGE_LEN)) {
+                (void)noxtls_free(record.data);
+                tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
+                ctx->peer_alert_received = 1U;
+                ctx->base.base.state = TLS_STATE_CLOSED;
+                return NOXTLS_RETURN_TLS_ERROR;
+            }
             tls13_note_peer_alert(ctx, record.data, record.length);
             (void)noxtls_free(record.data);
             ctx->peer_alert_received = 1U;
@@ -6558,10 +6926,12 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
             return NOXTLS_RETURN_FAILED;
         }
 
-        /* RFC 9147: ACK can be received as record content type 26 in DTLS 1.3 */
+        /* RFC 9147: plaintext ACK (content type 26) is only valid for epoch 0 before encryption (NX-B07). */
 #if NOXTLS_FEATURE_DTLS
         if((tls13_is_dtls(ctx) != 0) && (record.type == TLS_RECORD_ACK)) {
-            if((record.length > 0U) && (record.data != NULL)) {
+            if((ctx->base.read_connection_epoch == DTLS13_EPOCH_INITIAL) &&
+               (ctx->base.epoch == DTLS13_EPOCH_INITIAL) &&
+               (record.length > 0U) && (record.data != NULL)) {
                 tls13_dtls_handle_ack(ctx, record.data, record.length);
             }
             (void)noxtls_free(record.data);
@@ -6702,15 +7072,17 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
                         }
                         (void)noxtls_free(inner_buf);
                     } else if(inner_type == TLS_RECORD_APPLICATION_DATA) {
-                        (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_handshake_message: decrypted inner app-data len=%u\n", inner_len);
+                        /* SECURITY (NX-B06): application data must never be accepted under handshake keys. */
+                        (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_handshake_message: rejecting inner app-data under handshake keys len=%u\n", inner_len);
+                        noxtls_secure_zero(inner_buf, (size_t)inner_len);
+                        (void)noxtls_free(inner_buf);
                         (void)noxtls_free(record.data);
-                        *out_msg = inner_buf;
-                        *out_len = inner_len;
-                        return NOXTLS_RETURN_SUCCESS;
+                        tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
+                        ctx->base.base.state = TLS_STATE_CLOSED;
+                        return NOXTLS_RETURN_TLS_ERROR;
                     } else if(inner_type == TLS_RECORD_ALERT) {
-                        /* RFC 8446 6: an authenticated alert during the handshake ends it; a
-                         * message too short to be an alert is unexpected_message. */
-                        uint8_t alert_ok = (inner_len >= TLS_ALERT_MESSAGE_LEN) ? 1U : 0U;
+                        /* RFC 8446 6 / NX-B11: exact 2-byte alert length required. */
+                        uint8_t alert_ok = (inner_len == TLS_ALERT_MESSAGE_LEN) ? 1U : 0U;
                         tls13_note_peer_alert(ctx, inner_buf, inner_len);
                         (void)noxtls_free(inner_buf);
                         (void)noxtls_free(record.data);
@@ -6799,7 +7171,7 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
              * client_early_traffic_secret (early data records followed by EndOfEarlyData).
              * Never mix early keys and handshake keys on the same record. */
             uint8_t expect_early = ((ctx->base.base.role == TLS_ROLE_SERVER) &&
-                                    (ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U) &&
+                                    (ctx->early_data_accepted != 0U) &&
                                     (ctx->end_of_early_data_seen == 0U)) ? 1U : 0U;
             if(record.data == NULL) {
                 return NOXTLS_RETURN_BAD_DATA;
@@ -6833,7 +7205,7 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
                  */
                 if((rc == NOXTLS_RETURN_BAD_DATA) &&
                    (ctx->base.base.role == TLS_ROLE_SERVER) &&
-                   (ctx->psk_in_use == 0U) && (ctx->client_offered_early_data != 0U) && (ctx->end_of_early_data_seen == 0U) &&
+                   (ctx->early_data_accepted == 0U) && (ctx->client_offered_early_data != 0U) && (ctx->end_of_early_data_seen == 0U) &&
                    (ctx->sent_hrr == 0U)) {
                     uint32_t hs_pending = 0U;
                     if(ctx->handshake_buffer_len >= ctx->handshake_buffer_pos) {
@@ -6875,8 +7247,12 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
             /* Server: only allow 0-RTT app data when actually decrypted under early traffic keys.
              * Every early-data record is kept (in order) for noxtls_tls13_recv(). */
             if((content_type == TLS_RECORD_APPLICATION_DATA) && (decrypted_with_early != 0U)) {
-                if((decrypted_len > (uint32_t)NOXTLS_TLS13_SERVER_MAX_EARLY_DATA) ||
-                   (ctx->pending_app_data_len > ((uint32_t)NOXTLS_TLS13_SERVER_MAX_EARLY_DATA - decrypted_len))) {
+                uint32_t early_cap = (uint32_t)NOXTLS_TLS13_SERVER_MAX_EARLY_DATA;
+                if((ctx->max_early_data_size > 0U) && (ctx->max_early_data_size < early_cap)) {
+                    early_cap = ctx->max_early_data_size;
+                }
+                if((decrypted_len > early_cap) ||
+                   (ctx->pending_app_data_len > (early_cap - decrypted_len))) {
                     /* RFC 8446 4.2.10: more 0-RTT data than the server accepts. */
                     noxtls_secure_zero(decrypted, (size_t)inner_plaintext_len);
                     (void)noxtls_free(decrypted);
@@ -6891,7 +7267,8 @@ static noxtls_return_t tls13_recv_handshake_message(tls13_context_t *ctx, uint8_
                 continue;
             }
             if(content_type == TLS_RECORD_ALERT) {
-                if(decrypted_len < 2U) {
+                /* SECURITY (NX-B11): require exact 2-byte alert length (no coalesced alerts). */
+                if(decrypted_len != 2U) {
                     (void)noxtls_free(decrypted);
                     tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
                     ctx->peer_alert_received = 1U;
@@ -7015,7 +7392,7 @@ static noxtls_return_t tls13_retransmit_handshake(dtls_context_t *base, uint16_t
             epoch == DTLS13_EPOCH_HANDSHAKE, 0U, inner, length, 1);
     }
 
-    if(epoch != DTLS13_EPOCH_HANDSHAKE || base->epoch != DTLS13_EPOCH_APPLICATION) {
+    if((epoch != DTLS13_EPOCH_HANDSHAKE) || (base->epoch != DTLS13_EPOCH_APPLICATION) || (ctx->hs == NULL)) {
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
@@ -7154,6 +7531,16 @@ static noxtls_return_t tls13_context_init_internal(tls13_context_t *ctx,
     noxtls_secure_zero((ctx->hs->client_legacy_session_id), sizeof(ctx->hs->client_legacy_session_id));
     ctx->hs->client_legacy_session_id_len = 0U;
     ctx->cipher_suite = 0U;
+#if NOXTLS_CNSA2_TLS13
+    ctx->cnsa2_mode = NOXTLS_TLS13_CNSA2_STRICT;
+#else
+    ctx->cnsa2_mode = NOXTLS_TLS13_CNSA2_DISABLED;
+#endif
+    ctx->cnsa2_established = 0U;
+    ctx->cnsa2_peer_cert_valid = 0U;
+    ctx->cnsa2_local_cert_valid = 0U;
+    ctx->cnsa2_peer_cv_valid = 0U;
+    ctx->cnsa2_local_cv_valid = 0U;
     noxtls_secure_zero((ctx->hs->early_secret), sizeof(ctx->hs->early_secret));
     noxtls_secure_zero((ctx->hs->handshake_secret), sizeof(ctx->hs->handshake_secret));
     noxtls_secure_zero((ctx->hs->master_secret), sizeof(ctx->hs->master_secret));
@@ -7177,6 +7564,7 @@ static noxtls_return_t tls13_context_init_internal(tls13_context_t *ctx,
     ctx->hs->awaiting_hrr_client_hello = 0U;
     ctx->sent_hrr = 0U;
     ctx->received_hrr = 0U;
+
     ctx->hs->hrr_selected_group = 0U;
     ctx->hs->hrr_cipher_suite = 0U;
     ctx->hs->hrr_first_clienthello_ext_order = NULL;
@@ -7235,6 +7623,9 @@ static noxtls_return_t tls13_context_init_internal(tls13_context_t *ctx,
     ctx->hs->cert_request_context_len = 0U;
     ctx->client_cert = NULL;
     ctx->client_cert_len = 0U;
+    ctx->client_cert_chain = NULL;
+    ctx->client_cert_chain_len = NULL;
+    ctx->client_cert_chain_count = 0U;
     ctx->client_cert_parsed = NULL;
     ctx->client_private_rsa = NULL;
     ctx->client_private_ecdsa = NULL;
@@ -7294,10 +7685,12 @@ static noxtls_return_t tls13_context_init_internal(tls13_context_t *ctx,
     ctx->client_offered_early_data = 0U;
     ctx->end_of_early_data_seen = 0U;
     ctx->end_of_early_data_appended = 0U;
-    ctx->max_early_data_size = 0xFFFFFFFFU;
+    /* SECURITY (NX-B01): 0-RTT early data is opt-in only on servers (default 0). */
+    ctx->max_early_data_size = (role == TLS_ROLE_SERVER) ? 0U : 0xFFFFFFFFU;
 #if NOXTLS_FEATURE_DTLS
     ctx->peer_connection_id_len = 0U;
     ctx->own_connection_id_len = 0U;
+    ctx->base.own_connection_id_len = 0U;
     tls13_dtls_peer_cid_pool_clear(ctx);
     tls13_dtls_own_cid_pool_clear(ctx);
     ctx->cid_request_outstanding = 0U;
@@ -7614,6 +8007,77 @@ void noxtls_tls13_set_record_size_limit(tls13_context_t *ctx, uint16_t limit)
     if(ctx != NULL) {
         ctx->record_size_limit_recv = limit;
     }
+}
+
+noxtls_return_t noxtls_tls13_set_cnsa2_mode(tls13_context_t *ctx, noxtls_tls13_cnsa2_mode_t mode)
+{
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(ctx->hs == NULL) {
+        return NOXTLS_RETURN_NOT_INITIALIZED;
+    }
+    if((tls13_configured_hqc_group(ctx) != 0U) && (mode != NOXTLS_TLS13_CNSA2_DISABLED)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((ctx->base.base.state != TLS_STATE_INIT) && (ctx->base.base.state != TLS_STATE_CLOSED)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+#if NOXTLS_CNSA2_TLS13
+    if(mode != NOXTLS_TLS13_CNSA2_STRICT) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(tls13_cnsa2_crypto_available() == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    ctx->cnsa2_mode = NOXTLS_TLS13_CNSA2_STRICT;
+#else
+    if((mode == NOXTLS_TLS13_CNSA2_DISABLED) ||
+       (mode == NOXTLS_TLS13_CNSA2_PREFER) ||
+       (mode == NOXTLS_TLS13_CNSA2_STRICT)) {
+        if((mode != NOXTLS_TLS13_CNSA2_DISABLED) && (tls13_cnsa2_crypto_available() == 0)) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        ctx->cnsa2_mode = mode;
+    } else {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+#endif
+    ctx->cnsa2_established = 0U;
+    ctx->cnsa2_peer_cert_valid = 0U;
+    ctx->cnsa2_local_cert_valid = 0U;
+    ctx->cnsa2_peer_cv_valid = 0U;
+    ctx->cnsa2_local_cv_valid = 0U;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+#if NOXTLS_FEATURE_HQC
+noxtls_return_t noxtls_tls13_set_hqc_group(tls13_context_t *ctx, uint16_t group)
+{
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(ctx->hs == NULL) {
+        return NOXTLS_RETURN_NOT_INITIALIZED;
+    }
+    if(ctx->base.base.state != TLS_STATE_INIT) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((group != 0U) && (tls13_cnsa2_enabled(ctx) != 0)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((group != 0U) && (tls13_hqc_group(group) == NULL)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    ctx->hqc_group = group;
+    return NOXTLS_RETURN_SUCCESS;
+}
+#endif
+
+int noxtls_tls13_is_cnsa2(const tls13_context_t *ctx)
+{
+    return (((ctx != NULL) && (ctx->base.base.state == TLS_STATE_CONNECTED) &&
+             (ctx->cnsa2_established != 0U)) ? 1 : 0);
 }
 
 void noxtls_tls13_set_prefer_chacha20(tls13_context_t *ctx, int prefer_chacha20)
@@ -7959,6 +8423,31 @@ void noxtls_tls13_set_server_certificate_chain(tls13_context_t *ctx,
     ctx->server_cert_chain = certs;
     ctx->server_cert_chain_len = cert_lens;
     ctx->server_cert_chain_count = ((certs != NULL) && (cert_lens != NULL)) ? cert_count : 0U;
+}
+
+noxtls_return_t noxtls_tls13_set_client_certificate_chain(tls13_context_t *ctx,
+                                                          const uint8_t **certs,
+                                                          const uint32_t *cert_lens,
+                                                          uint32_t cert_count)
+{
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((ctx->hs == NULL) || ((ctx->base.base.state != TLS_STATE_INIT) && (ctx->base.base.state != TLS_STATE_CLOSED))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((cert_count > 0U) && ((certs == NULL) || (cert_lens == NULL))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    for(uint32_t i = 0U; i < cert_count; i += 1U) {
+        if((certs[i] == NULL) || (cert_lens[i] == 0U) || (cert_lens[i] > 0xFFFFFFU)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+    }
+    ctx->client_cert_chain = certs;
+    ctx->client_cert_chain_len = cert_lens;
+    ctx->client_cert_chain_count = cert_count;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
@@ -8737,6 +9226,11 @@ static void tls13_hs_state_release(tls13_context_t *ctx)
         (void)noxtls_free(hs->hrr_first_clienthello_ext_order);
         hs->hrr_first_clienthello_ext_order = NULL;
     }
+    if(hs->hrr_cookie != NULL) {
+        (void)noxtls_free(hs->hrr_cookie);
+        hs->hrr_cookie = NULL;
+        hs->hrr_cookie_len = 0U;
+    }
     noxtls_secure_zero(hs, sizeof(*hs));
     (void)noxtls_free(hs);
     ctx->hs = NULL;
@@ -8870,14 +9364,29 @@ static noxtls_return_t tls13_context_free_body(tls13_context_t *ctx)
  */
 noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
 {
+    uint8_t cnsa2_prefer_first = 0U;
     if(ctx == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    /* The ClientHello is bounded by TLS_CLIENT_HELLO_DEFAULT_SIZE: build it in the
-     * handshake workspace only when the workspace is at least that large. */
-    uint8_t *client_hello = TLS13_WORKSPACE_FOR(ctx, TLS_CLIENT_HELLO_DEFAULT_SIZE);
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        if(tls13_cnsa2_crypto_available() == 0) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+#if !NOXTLS_TLS13_PEER_CERTIFICATES
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    }
+    uint32_t client_hello_capacity = TLS_CLIENT_HELLO_DEFAULT_SIZE;
+#if NOXTLS_FEATURE_HQC
+    const tls13_hqc_group_t *hqc = tls13_hqc_group(ctx->hqc_group);
+    if(hqc != NULL) {
+        client_hello_capacity += tls13_hqc_client_share_len(hqc);
+    }
+#endif
+    /* Reuse the handshake workspace when it holds the full message. */
+    uint8_t *client_hello = TLS13_WORKSPACE_FOR(ctx, client_hello_capacity);
     if(client_hello == NULL) {
-        client_hello = (uint8_t*)NOXTLS_MALLOC(TLS_CLIENT_HELLO_DEFAULT_SIZE);
+        client_hello = (uint8_t*)NOXTLS_MALLOC(client_hello_capacity);
         if(client_hello == NULL) {
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
@@ -8919,6 +9428,8 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     };
     uint16_t supported_groups[12];
     uint16_t signature_algorithms[16];
+    uint16_t cnsa2_supported_groups[13];
+    uint16_t cnsa2_signature_algorithms[17];
     const uint16_t *supported_groups_list = supported_groups;
     const uint16_t *signature_algorithms_list = signature_algorithms;
     uint32_t supported_groups_count = 0U;
@@ -8931,6 +9442,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     uint8_t offer_external_psk = 0U;
     uint8_t include_key_share = 1U;
     uint8_t resend_after_hrr = 0U;
+    uint8_t preserve_key_shares = 0U;
     noxtls_hash_algos_t psk_hash_algo = NOXTLS_HASH_SHA_256;
     uint32_t psk_hash_len = 0U;
     uint32_t psk_key_len = 0U;
@@ -8939,10 +9451,8 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     uint32_t resumption_binder_offset = 0U;
     uint32_t external_binder_offset = 0U;
     uint16_t psk_binder_len = 0U;
-#if NOXTLS_FEATURE_DTLS
     const uint8_t *dtls_hrr_cookie = NULL;
     uint32_t dtls_hrr_cookie_len = 0U;
-#endif
     
     ctx->psk_in_use = 0U;
     ctx->psk_use_ecdhe = 0U;
@@ -8955,17 +9465,62 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     }
     offer_external_psk = (((ctx->psk_configured != 0U) && (ctx->hs->psk_identity_len > 0U) && (ctx->hs->psk_key_len > 0U)) ? 1U : 0U);
     offer_psk = ((offer_resumption != 0U) || (offer_external_psk != 0U)) ? 1U : 0U;
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        offer_resumption = 0U;
+        offer_external_psk = 0U;
+        offer_psk = 0U;
+    }
     if((ctx->client_supported_groups != NULL) && (ctx->client_supported_groups_count > 0U)) {
         supported_groups_list = ctx->client_supported_groups;
         supported_groups_count = ctx->client_supported_groups_count;
     } else {
         supported_groups_count = tls13_build_supported_groups(supported_groups, 12U);
     }
+#if NOXTLS_FEATURE_HQC
+    if(hqc != NULL) {
+        supported_groups_list = &ctx->hqc_group;
+        supported_groups_count = 1U;
+    }
+#endif
     if((ctx->client_signature_algorithms != NULL) && (ctx->client_signature_algorithms_count > 0U)) {
         signature_algorithms_list = ctx->client_signature_algorithms;
         signature_algorithms_count = ctx->client_signature_algorithms_count;
     } else {
         signature_algorithms_count = tls13_build_signature_algorithms(signature_algorithms, 16U);
+    }
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        cnsa2_supported_groups[0] = TLS_NAMED_GROUP_MLKEM1024;
+        cnsa2_signature_algorithms[0] = TLS_SIGSCHEME_MLDSA87;
+        supported_groups_list = cnsa2_supported_groups;
+        supported_groups_count = 1U;
+        signature_algorithms_list = cnsa2_signature_algorithms;
+        signature_algorithms_count = 1U;
+        cnsa2_prefer_first = 1U;
+    } else if((tls13_cnsa2_enabled(ctx) != 0) &&
+              (tls13_cnsa2_crypto_available() != 0)) {
+        uint32_t write_index = 0U;
+        cnsa2_supported_groups[write_index] = TLS_NAMED_GROUP_MLKEM1024;
+        write_index += 1U;
+        for(uint32_t i = 0U; (i < supported_groups_count) && (write_index < 13U); i += 1U) {
+            if(supported_groups_list[i] != TLS_NAMED_GROUP_MLKEM1024) {
+                cnsa2_supported_groups[write_index] = supported_groups_list[i];
+                write_index += 1U;
+            }
+        }
+        supported_groups_list = cnsa2_supported_groups;
+        supported_groups_count = write_index;
+        write_index = 0U;
+        cnsa2_signature_algorithms[write_index] = TLS_SIGSCHEME_MLDSA87;
+        write_index += 1U;
+        for(uint32_t i = 0U; (i < signature_algorithms_count) && (write_index < 17U); i += 1U) {
+            if(signature_algorithms_list[i] != TLS_SIGSCHEME_MLDSA87) {
+                cnsa2_signature_algorithms[write_index] = signature_algorithms_list[i];
+                write_index += 1U;
+            }
+        }
+        signature_algorithms_list = cnsa2_signature_algorithms;
+        signature_algorithms_count = write_index;
+        cnsa2_prefer_first = (tls13_cnsa2_crypto_available() != 0) ? 1U : 0U;
     }
     if(offer_psk != 0U) {
         uint16_t cs = (uint16_t)((offer_resumption != 0U) ? ctx->ticket_cipher_suite : cipher_suites[0U]);
@@ -8982,7 +9537,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
 #endif
         if(tls13_get_cipher_params(cs, &psk_hash_algo, &psk_hash_len, &psk_key_len) != NOXTLS_RETURN_SUCCESS) {
             tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'g', (uint8_t)'e', (uint8_t)'t', (uint8_t)'_', (uint8_t)'c', (uint8_t)'i', (uint8_t)'p', (uint8_t)'h', (uint8_t)'e', (uint8_t)'r', (uint8_t)'_', (uint8_t)'p', (uint8_t)'a', (uint8_t)'r', (uint8_t)'a', (uint8_t)'m', (uint8_t)'s', 0 }, NOXTLS_RETURN_FAILED);
-            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                      else {
                          /* MISRA 15.7: no remaining alternative */
                      }
@@ -8996,29 +9551,47 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         resend_after_hrr = 1U;
         binder_transcript_prefix = ctx->hs->handshake_messages;
         binder_transcript_prefix_len = ctx->handshake_messages_len;
-    }
+    } else {
+        if(ctx->hs->hrr_cookie != NULL) {
+            (void)noxtls_free(ctx->hs->hrr_cookie);
+            ctx->hs->hrr_cookie = NULL;
+            ctx->hs->hrr_cookie_len = 0U;
+        }
 #if NOXTLS_FEATURE_DTLS
-    else if((tls13_is_dtls(ctx) != 0) && (ctx->base.hrr_cookie != NULL)) {
-        (void)noxtls_free(ctx->base.hrr_cookie);
-        ctx->base.hrr_cookie = NULL;
-        ctx->base.hrr_cookie_len = 0U;
-    }
+        if((tls13_is_dtls(ctx) != 0) && (ctx->base.hrr_cookie != NULL)) {
+            (void)noxtls_free(ctx->base.hrr_cookie);
+            ctx->base.hrr_cookie = NULL;
+            ctx->base.hrr_cookie_len = 0U;
+        }
 #endif
-     else {
-         /* MISRA 15.7: no remaining alternative */
-     }
+    }
+    if((resend_after_hrr != 0U) && (ctx->hs->hrr_cookie != NULL) && (ctx->hs->hrr_cookie_len > 0U)) {
+        dtls_hrr_cookie = ctx->hs->hrr_cookie;
+        dtls_hrr_cookie_len = ctx->hs->hrr_cookie_len;
+    }
 #if NOXTLS_FEATURE_DTLS
-    if((tls13_is_dtls(ctx) != 0) && (resend_after_hrr != 0U) && (ctx->base.hrr_cookie != NULL) && (ctx->base.hrr_cookie_len > 0U)) {
+    else if((tls13_is_dtls(ctx) != 0) && (resend_after_hrr != 0U) && (ctx->base.hrr_cookie != NULL) && (ctx->base.hrr_cookie_len > 0U)) {
         dtls_hrr_cookie = ctx->base.hrr_cookie;
         dtls_hrr_cookie_len = ctx->base.hrr_cookie_len;
     }
 #endif
-    include_key_share = (((offer_psk == 0U) || (ctx->psk_preferred_mode == (uint8_t)TLS13_PSK_KE_MODE_PSK_DHE_KE)) ? 1U : 0U);
+    if((resend_after_hrr != 0U) && (ctx->hs->hrr_selected_group == 0U) &&
+       (ctx->hs->client_key_shares != NULL) && (ctx->hs->client_key_shares_count > 0U) &&
+       (((cnsa2_prefer_first != 0U) &&
+         (ctx->hs->client_key_shares[0U].group == TLS_NAMED_GROUP_MLKEM1024)) ||
+        ((tls13_configured_hqc_group(ctx) != 0U) &&
+         (ctx->hs->client_key_shares[0U].group == tls13_configured_hqc_group(ctx))))) {
+        /* A cookie-only DTLS HRR does not ask for a new group; preserve the original key pair. */
+        preserve_key_shares = 1U;
+    }
+    include_key_share = (((offer_psk == 0U) || (ctx->psk_preferred_mode == (uint8_t)TLS13_PSK_KE_MODE_PSK_DHE_KE) ||
+                          (tls13_cnsa2_enabled(ctx) != 0) ||
+                          (tls13_configured_hqc_group(ctx) != 0U)) ? 1U : 0U);
     
     /* Generate ClientHello.random once and reuse it across HRR retries. */
     if(drbg_instantiate(&drbg_state, DRBG_AES256, NULL, 0, NULL, 0, NULL, 0U) != NOXTLS_RETURN_SUCCESS) {
         tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'d', (uint8_t)'r', (uint8_t)'b', (uint8_t)'g', (uint8_t)'_', (uint8_t)'i', (uint8_t)'n', (uint8_t)'s', (uint8_t)'t', (uint8_t)'a', (uint8_t)'n', (uint8_t)'t', (uint8_t)'i', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', 0 }, NOXTLS_RETURN_FAILED);
-        if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+        if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                  else {
                      /* MISRA 15.7: no remaining alternative */
                  }
@@ -9028,7 +9601,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         if(drbg_generate(&drbg_state, ctx->hs->client_random, sizeof(ctx->hs->client_random) * 8U, NULL, 0U) != NOXTLS_RETURN_SUCCESS) {
             (void)noxtls_drbg_uninstantiate(&drbg_state);
             tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'d', (uint8_t)'r', (uint8_t)'b', (uint8_t)'g', (uint8_t)'_', (uint8_t)'g', (uint8_t)'e', (uint8_t)'n', (uint8_t)'e', (uint8_t)'r', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'d', (uint8_t)'o', (uint8_t)'m', 0 }, NOXTLS_RETURN_FAILED);
-            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                      else {
                          /* MISRA 15.7: no remaining alternative */
                      }
@@ -9073,7 +9646,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     }
     
     /* Random (32 bytes) */
-    noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ctx->hs->client_random, (size_t)(TLS_RANDOM_SIZE));
+    noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ctx->hs->client_random, (size_t)(TLS_RANDOM_SIZE));
     offset += TLS_RANDOM_SIZE;
     
     /* Legacy session ID length (1 byte). DTLS 1.3 clients use an empty legacy_session_id by default. */
@@ -9086,14 +9659,14 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         /* Reuse the first ClientHello session id across HRR (RFC 8446). */
         client_hello[offset] = ctx->hs->client_legacy_session_id_len;
         offset += 1U;
-        noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
+        noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
         offset += ctx->hs->client_legacy_session_id_len;
     } else {
         uint8_t session_id[TLS_SESSION_ID_MAX_LEN];
         if(drbg_generate(&drbg_state, session_id, sizeof(session_id) * 8U, NULL, 0U) != NOXTLS_RETURN_SUCCESS) {
             (void)noxtls_drbg_uninstantiate(&drbg_state);
             tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'d', (uint8_t)'r', (uint8_t)'b', (uint8_t)'g', (uint8_t)'_', (uint8_t)'g', (uint8_t)'e', (uint8_t)'n', (uint8_t)'e', (uint8_t)'r', (uint8_t)'a', (uint8_t)'t', (uint8_t)'e', (uint8_t)'_', (uint8_t)'s', (uint8_t)'e', (uint8_t)'s', (uint8_t)'s', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'i', (uint8_t)'d', 0 }, NOXTLS_RETURN_FAILED);
-            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                      else {
                          /* MISRA 15.7: no remaining alternative */
                      }
@@ -9103,23 +9676,25 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         noxtls_copy_u8((uint8_t *)(ctx->hs->client_legacy_session_id), sizeof(session_id), (const uint8_t *)(session_id), sizeof(session_id));
         client_hello[offset] = ctx->hs->client_legacy_session_id_len;
         offset += 1U;
-        noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
+        noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
         offset += ctx->hs->client_legacy_session_id_len;
     }
     /* ClientHello.random and legacy_session_id are drawn; wipe the throw-away DRBG (SP 800-90A 9.4). */
     (void)noxtls_drbg_uninstantiate(&drbg_state);
     
     /* Cipher suites length (2 bytes) */
-    uint16_t cipher_suites_len = (uint16_t)sizeof(cipher_suites);
+    uint16_t cipher_suites_len = (tls13_cnsa2_strict(ctx) != 0) ? 2U : (uint16_t)sizeof(cipher_suites);
 #if NOXTLS_TLS_ALGORITHM_FILTER
-    cipher_suites_len = 0U;
-    for(uint32_t i = 0U; i < (sizeof(cipher_suites) / sizeof(cipher_suites[0])); i += 1U) {
-        if(noxtls_tls_cipher_suite_is_available(cipher_suites[i]) != 0) {
-            cipher_suites_len = (uint16_t)(cipher_suites_len + 2U);
+    if(tls13_cnsa2_strict(ctx) == 0) {
+        cipher_suites_len = 0U;
+        for(uint32_t i = 0U; i < (sizeof(cipher_suites) / sizeof(cipher_suites[0])); i += 1U) {
+            if(noxtls_tls_cipher_suite_is_available(cipher_suites[i]) != 0) {
+                cipher_suites_len = (uint16_t)(cipher_suites_len + 2U);
+            }
         }
     }
 #endif
-    if(ctx->client_send_fallback_scsv != 0U) {
+    if((ctx->client_send_fallback_scsv != 0U) && (tls13_cnsa2_strict(ctx) == 0)) {
         cipher_suites_len = (uint16_t)(cipher_suites_len + 2U);
     }
     client_hello[offset] = (uint8_t)(((uint32_t)(cipher_suites_len) >> 8U) & 0xFFU);
@@ -9128,7 +9703,17 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     offset += 1U;
     
     /* Cipher suites (network byte order) */
+    if(cnsa2_prefer_first != 0U) {
+        client_hello[offset] = (uint8_t)(((uint32_t)TLS_CIPHER_SUITE_AES_256_GCM_SHA384) >> 8U);
+        offset += 1U;
+        client_hello[offset] = (uint8_t)TLS_CIPHER_SUITE_AES_256_GCM_SHA384;
+        offset += 1U;
+    }
     for(uint32_t i = 0U; i < (sizeof(cipher_suites) / sizeof(cipher_suites[0])); i += 1U) {
+        if((cnsa2_prefer_first != 0U) &&
+           ((tls13_cnsa2_strict(ctx) != 0) || (cipher_suites[i] == TLS_CIPHER_SUITE_AES_256_GCM_SHA384))) {
+            continue;
+        }
 #if NOXTLS_TLS_ALGORITHM_FILTER
         if(noxtls_tls_cipher_suite_is_available(cipher_suites[i]) == 0) {
             continue;
@@ -9139,7 +9724,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         client_hello[offset] = (uint8_t)(cipher_suites[i] & 0xFFU);
         offset += 1U;
     }
-    if(ctx->client_send_fallback_scsv != 0U) {
+    if((ctx->client_send_fallback_scsv != 0U) && (tls13_cnsa2_strict(ctx) == 0)) {
         client_hello[offset] = (uint8_t)((uint32_t)(uint32_t)TLS_CIPHER_SUITE_FALLBACK_SCSV >> 8U);
         offset += 1U;
         client_hello[offset] = (uint8_t)(TLS_CIPHER_SUITE_FALLBACK_SCSV & 0xFFU);
@@ -9159,17 +9744,33 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     client_hello[offset] = 0x00U;
     offset += 1U;
     
-    tls13_free_client_key_shares(ctx);
+    if(preserve_key_shares == 0U) {
+        tls13_free_client_key_shares(ctx);
+    }
+#if NOXTLS_FEATURE_HQC
+    if(hqc != NULL) {
+        if(preserve_key_shares == 0U) {
+            noxtls_return_t hqc_rc = tls13_hqc_make_client_share(ctx);
+            if(hqc_rc != NOXTLS_RETURN_SUCCESS) {
+                tls13_release_handshake_buffer_sized(ctx, client_hello, client_hello_capacity);
+                return hqc_rc;
+            }
+        }
+        key_share_entries_len = 4U + ctx->hs->client_key_shares[0U].key_exchange_len;
+    } else
+#endif
     if(include_key_share != 0U) {
         uint8_t encoded_entry[TLS13_CLIENT_KEY_SHARE_ENCODED_CAPACITY];
         uint32_t encoded_entry_len = (uint32_t)sizeof(encoded_entry);
 #if NOXTLS_FEATURE_ML_KEM
         uint32_t shares_capacity = 3U;
-        tls13_key_share_entry_t *shares = (tls13_key_share_entry_t*)NOXTLS_CALLOC(shares_capacity, sizeof(tls13_key_share_entry_t));
+        tls13_key_share_entry_t *shares = (preserve_key_shares != 0U) ?
+                                          ctx->hs->client_key_shares :
+                                          (tls13_key_share_entry_t*)NOXTLS_CALLOC(shares_capacity, sizeof(tls13_key_share_entry_t));
         if(shares == NULL) {
             tls13_connect_log_fail(ctx, (const uint8_t *)"send_client_hello/alloc_client_shares", NOXTLS_RETURN_NOT_ENOUGH_MEMORY);
             if(client_hello != ctx->handshake_workspace) {
-                NOXTLS_SECURE_FREE(client_hello, 1024U + 256U);
+                NOXTLS_SECURE_FREE(client_hello, client_hello_capacity);
             } else if(ctx->handshake_workspace != NULL) {
                 noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
             }
@@ -9196,9 +9797,34 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
             uint32_t gi = 0U;
 #if NOXTLS_FEATURE_ML_KEM
             uint8_t emit_mlkem768 = 0U;
+            uint8_t emit_mlkem1024 = 0U;
             uint8_t emit_hybrid768 = 0U;
 #endif
 
+            if(preserve_key_shares != 0U) {
+                uint32_t si = 0U;
+                for(si = 0U; si < ctx->hs->client_key_shares_count; si += 1U) {
+                    const tls13_key_share_entry_t *entry = &shares[si];
+                    uint32_t entry_len = 4U + (uint32_t)entry->key_exchange_len;
+                    if((entry->key_exchange == NULL) || (entry->key_exchange_len == 0U) ||
+                       (entry_len > (sizeof(key_share_entries) - key_share_entries_len))) {
+                        if(client_hello != ctx->handshake_workspace) {
+                            NOXTLS_SECURE_FREE(client_hello, client_hello_capacity);
+                        } else if(ctx->handshake_workspace != NULL) {
+                            noxtls_secure_zero(ctx->handshake_workspace, (size_t)TLS_HANDSHAKE_WORKSPACE_SIZE);
+                        } else {
+                            /* MISRA 15.7: no remaining alternative */
+                        }
+                        return NOXTLS_RETURN_FAILED;
+                    }
+                    tls13_write_uint16(&key_share_entries[key_share_entries_len], entry->group);
+                    tls13_write_uint16(&key_share_entries[key_share_entries_len + 2U], entry->key_exchange_len);
+                    noxtls_copy_u8(&key_share_entries[key_share_entries_len + 4U],
+                                   sizeof(key_share_entries) - (size_t)(key_share_entries_len + 4U),
+                                   entry->key_exchange, entry->key_exchange_len);
+                    key_share_entries_len += entry_len;
+                }
+            } else {
             ctx->hs->client_key_shares_count = 0U;
             if((resend_after_hrr != 0U) && (ctx->hs->hrr_selected_group != 0U)) {
                 if(tls13_group_is_classical_ecdhe(ctx->hs->hrr_selected_group) != 0) {
@@ -9208,6 +9834,9 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
 #if NOXTLS_FEATURE_ML_KEM
                 if(ctx->hs->hrr_selected_group == TLS_NAMED_GROUP_MLKEM768) {
                     emit_mlkem768 = 1U;
+                }
+                if(ctx->hs->hrr_selected_group == TLS_NAMED_GROUP_MLKEM1024) {
+                    emit_mlkem1024 = 1U;
                 }
                 if(ctx->hs->hrr_selected_group == TLS_NAMED_GROUP_X25519_MLKEM768) {
                     ecdhe_group = TLS_NAMED_GROUP_X25519;
@@ -9227,6 +9856,9 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                     if(supported_groups_list[gi] == TLS_NAMED_GROUP_MLKEM768) {
                         emit_mlkem768 = 1U;
                     }
+                    if((cnsa2_prefer_first != 0U) && (supported_groups_list[gi] == TLS_NAMED_GROUP_MLKEM1024)) {
+                        emit_mlkem1024 = 1U;
+                    }
                     if((supported_groups_list[gi] == TLS_NAMED_GROUP_X25519_MLKEM768) &&
                        (ecdhe_group == TLS_NAMED_GROUP_X25519)) {
                         emit_hybrid768 = 1U;
@@ -9234,6 +9866,18 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                 }
 #endif
             }
+
+#if NOXTLS_FEATURE_ML_KEM
+            if((resend_after_hrr == 0U) && (cnsa2_prefer_first != 0U)) {
+                /* Put the CNSA standalone ML-KEM-1024 share first (and alone). If a peer
+                 * needs a classic share, its HRR can select one from supported_groups. */
+                ecdhe_group = 0U;
+                emit_ecdhe_share = 0U;
+                emit_mlkem768 = 0U;
+                emit_hybrid768 = 0U;
+                emit_mlkem1024 = 1U;
+            }
+#endif
 
             if(ecdhe_group != 0U) {
                 ecdhe_ctx = (tls_ecdhe_context_t*)ctx->hs->ecdhe_ctx;
@@ -9291,7 +9935,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
 #endif
                 ctx->hs->client_key_shares_count = 0U;
                 if(client_hello != ctx->handshake_workspace) {
-                    NOXTLS_SECURE_FREE(client_hello, 1024U + 256U);
+                    NOXTLS_SECURE_FREE(client_hello, client_hello_capacity);
                 } else if(ctx->handshake_workspace != NULL) {
                     noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                 } else {
@@ -9301,8 +9945,10 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
             }
 
 #if NOXTLS_FEATURE_ML_KEM
-            if((emit_mlkem768 != 0U) || ((emit_hybrid768 != 0U) && (ecdhe_ctx != NULL))) {
-                noxtls_mlkem_param_t mlkem_param = NOXTLS_MLKEM_768;
+            if((emit_mlkem768 != 0U) || (emit_mlkem1024 != 0U) || ((emit_hybrid768 != 0U) && (ecdhe_ctx != NULL))) {
+                noxtls_mlkem_param_t mlkem_param = (emit_mlkem1024 != 0U) ? NOXTLS_MLKEM_1024 : NOXTLS_MLKEM_768;
+                uint16_t standalone_group = (emit_mlkem1024 != 0U) ? TLS_NAMED_GROUP_MLKEM1024 : TLS_NAMED_GROUP_MLKEM768;
+                uint8_t emit_hybrid_share = ((emit_mlkem1024 == 0U) && (emit_hybrid768 != 0U)) ? 1U : 0U;
                 uint32_t mlkem_pk_len = noxtls_mlkem_public_key_len(mlkem_param);
                 uint32_t mlkem_sk_len = noxtls_mlkem_secret_key_len(mlkem_param);
                 if((noxtls_mlkem_keygen(mlkem_param, ctx->hs->mlkem_client_public_key, ctx->hs->mlkem_client_secret_key) == NOXTLS_RETURN_SUCCESS) &&
@@ -9314,14 +9960,14 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                     ctx->hs->mlkem_client_public_key_len = mlkem_pk_len;
                     ctx->hs->mlkem_client_secret_key_len = mlkem_sk_len;
 
-                    if((emit_mlkem768 != 0U) && ((key_share_entries_len + 4U + mlkem_pk_len) <= sizeof(key_share_entries)) &&
+                    if(((emit_mlkem768 != 0U) || (emit_mlkem1024 != 0U)) && ((key_share_entries_len + 4U + mlkem_pk_len) <= sizeof(key_share_entries)) &&
                        (ctx->hs->client_key_shares_count < shares_capacity)) {
-                        tls13_write_uint16(&key_share_entries[key_share_entries_len], TLS_NAMED_GROUP_MLKEM768);
+                        tls13_write_uint16(&key_share_entries[key_share_entries_len], standalone_group);
                         tls13_write_uint16(&key_share_entries[key_share_entries_len + 2U], (uint16_t)mlkem_pk_len);
                         noxtls_copy_u8(&key_share_entries[key_share_entries_len + 4U], sizeof(key_share_entries) - (size_t)(key_share_entries_len + 4U), ctx->hs->mlkem_client_public_key, (size_t)(mlkem_pk_len));
                         key_share_entries_len += 4U + mlkem_pk_len;
 
-                        shares[ctx->hs->client_key_shares_count].group = TLS_NAMED_GROUP_MLKEM768;
+                        shares[ctx->hs->client_key_shares_count].group = standalone_group;
                         shares[ctx->hs->client_key_shares_count].key_exchange_len = (uint16_t)mlkem_pk_len;
                         shares[ctx->hs->client_key_shares_count].key_exchange = (uint8_t*)NOXTLS_MALLOC(mlkem_pk_len);
                         if(shares[ctx->hs->client_key_shares_count].key_exchange == NULL) {
@@ -9332,7 +9978,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                         }
                     }
 
-                    if((pq_alloc_failed == 0U) && (emit_hybrid768 != 0U) && (ecdhe_ctx != NULL) &&
+                    if((pq_alloc_failed == 0U) && (emit_hybrid_share != 0U) && (ecdhe_ctx != NULL) &&
                        ((key_share_entries_len + 4U + hybrid_len) <= sizeof(key_share_entries)) &&
                        (ctx->hs->client_key_shares_count < shares_capacity)) {
                         tls13_write_uint16(&key_share_entries[key_share_entries_len], TLS_NAMED_GROUP_X25519_MLKEM768);
@@ -9367,7 +10013,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                         (void)noxtls_free(shares);
                         ctx->hs->client_key_shares_count = 0U;
                         if(client_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(client_hello, 1024U + 256U);
+                            NOXTLS_SECURE_FREE(client_hello, client_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         } else {
@@ -9379,6 +10025,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
             }
 #endif
         }
+            }
         ctx->hs->client_key_shares = shares;
     }
     
@@ -9420,7 +10067,25 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     offset += 1U;
     client_hello[offset] = (uint8_t)(TLS_EXTENSION_SUPPORTED_VERSIONS & 0xFFU);
     offset += 1U;
-    if(tls13_is_dtls(ctx) != 0) {
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        client_hello[offset] = 0x00U;
+        offset += 1U;
+        client_hello[offset] = 0x03U;
+        offset += 1U;
+        client_hello[offset] = 0x02U;
+        offset += 1U;
+        if(tls13_is_dtls(ctx) != 0) {
+            client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)DTLS_VERSION_1_3 >> 8U) & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(DTLS_VERSION_1_3 & 0xFFU);
+            offset += 1U;
+        } else {
+            client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_VERSION_1_3 >> 8U) & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(TLS_VERSION_1_3 & 0xFFU);
+            offset += 1U;
+        }
+    } else if(tls13_is_dtls(ctx) != 0) {
 #if NOXTLS_FEATURE_TLS12
         /* Offer DTLS 1.3 and 1.2 so peers that only accept 1.2 can negotiate. */
         client_hello[offset] = 0x00U;
@@ -9588,32 +10253,54 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         offset += 1U;
         client_hello[offset] = (uint8_t)(key_share_list_len & 0xFFU);
         offset += 1U;
-        noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), key_share_entries, (size_t)(key_share_entries_len));
+#if NOXTLS_FEATURE_HQC
+        if(hqc != NULL) {
+            const tls13_key_share_entry_t *share = ctx->hs->client_key_shares;
+            tls13_write_uint16(&client_hello[offset], share->group);
+            tls13_write_uint16(&client_hello[offset + 2U], share->key_exchange_len);
+            noxtls_copy_u8(&client_hello[offset + 4U], client_hello_capacity - offset - 4U,
+                           share->key_exchange, share->key_exchange_len);
+        } else
+#endif
+        {
+            noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset),
+                           key_share_entries, (size_t)(key_share_entries_len));
+        }
         offset += key_share_entries_len;
     }
 
-    /* Cookie (DTLS 1.3 HelloRetryRequest) */
+    /* Cookie (TLS 1.3 and DTLS 1.3 HelloRetryRequest, RFC 8446 Section 4.2.2 / NX-B14) */
+    {
+        const uint8_t *cookie_data = NULL;
+        uint16_t cookie_len = 0U;
+        if((dtls_hrr_cookie != NULL) && (dtls_hrr_cookie_len > 0U)) {
+            cookie_data = dtls_hrr_cookie;
+            cookie_len = (uint16_t)dtls_hrr_cookie_len;
+        }
 #if NOXTLS_FEATURE_DTLS
-    if((tls13_is_dtls(ctx) != 0) && ((dtls_hrr_cookie_len > 0U) || (ctx->base.cookie_len > 0U))) {
-        const uint8_t *cookie_data = (dtls_hrr_cookie_len > 0U) ? dtls_hrr_cookie : ctx->base.cookie;
-        uint16_t cookie_len = (uint16_t)((dtls_hrr_cookie_len > 0U) ? dtls_hrr_cookie_len : ctx->base.cookie_len);
-        uint16_t cookie_ext_len = (uint16_t)(2U + cookie_len);
-        client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_COOKIE >> 8U) & 0xFFU);
-        offset += 1U;
-        client_hello[offset] = (uint8_t)(TLS_EXTENSION_COOKIE & 0xFFU);
-        offset += 1U;
-        client_hello[offset] = (uint8_t)(((uint32_t)(cookie_ext_len) >> 8U) & 0xFFU);
-        offset += 1U;
-        client_hello[offset] = (uint8_t)(cookie_ext_len & 0xFFU);
-        offset += 1U;
-        client_hello[offset] = (uint8_t)(((uint32_t)(cookie_len) >> 8U) & 0xFFU);
-        offset += 1U;
-        client_hello[offset] = (uint8_t)(cookie_len & 0xFFU);
-        offset += 1U;
-        noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), cookie_data, (size_t)(cookie_len));
-        offset += cookie_len;
-    }
+        else if((tls13_is_dtls(ctx) != 0) && (ctx->base.cookie_len > 0U)) {
+            cookie_data = ctx->base.cookie;
+            cookie_len = (uint16_t)ctx->base.cookie_len;
+        }
 #endif
+        if((cookie_data != NULL) && (cookie_len > 0U)) {
+            uint16_t cookie_ext_len = (uint16_t)(2U + cookie_len);
+            client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_COOKIE >> 8U) & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(TLS_EXTENSION_COOKIE & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(((uint32_t)(cookie_ext_len) >> 8U) & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(cookie_ext_len & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(((uint32_t)(cookie_len) >> 8U) & 0xFFU);
+            offset += 1U;
+            client_hello[offset] = (uint8_t)(cookie_len & 0xFFU);
+            offset += 1U;
+            noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), cookie_data, (size_t)(cookie_len));
+            offset += cookie_len;
+        }
+    }
 
     /* Connection ID (RFC 9146/9147): DTLS 1.3 only; zero-length = prepared but no CID requested */
     if(tls13_is_dtls(ctx) != 0) {
@@ -9648,7 +10335,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
             offset += 1U;
             client_hello[offset] = (uint8_t)(tlen & 0xFFU);
             offset += 1U;
-            noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ticket_buf, (size_t)(tlen));
+            noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ticket_buf, (size_t)(tlen));
             offset += tlen;
         } else {
             client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_SESSION_TICKET >> 8U) & 0xFFU);
@@ -9664,8 +10351,15 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     }
 #endif
 
+    ctx->hs->client_offered_psk = (offer_psk != 0U) ? 1U : 0U;
+    ctx->hs->client_offered_psk_ke = 0U;
     if(offer_psk != 0U) {
-        uint8_t modes_len = (include_key_share != 0U) ? 2U : 1U;
+        /* SECURITY (NX-B14): only offer psk_ke when explicitly selected as preferred mode
+         * (or when no key share is sent), preserving forward secrecy by default. */
+        uint8_t allow_psk_ke = ((include_key_share == 0U) ||
+                                (ctx->psk_preferred_mode == (uint8_t)TLS13_PSK_KE_MODE_PSK_KE)) ? 1U : 0U;
+        uint8_t modes_len = ((include_key_share != 0U) && (allow_psk_ke != 0U)) ? 2U : 1U;
+        ctx->hs->client_offered_psk_ke = allow_psk_ke;
         client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_PSK_KEY_EXCHANGE_MODES >> 8U) & 0xFFU);
         offset += 1U;
         client_hello[offset] = (uint8_t)(TLS_EXTENSION_PSK_KEY_EXCHANGE_MODES & 0xFFU);
@@ -9679,8 +10373,10 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         if(include_key_share != 0U) {
             client_hello[offset] = TLS13_PSK_KE_MODE_PSK_DHE_KE;
             offset += 1U;
-            client_hello[offset] = TLS13_PSK_KE_MODE_PSK_KE;
-            offset += 1U;
+            if(allow_psk_ke != 0U) {
+                client_hello[offset] = TLS13_PSK_KE_MODE_PSK_KE;
+                offset += 1U;
+            }
         } else {
             client_hello[offset] = TLS13_PSK_KE_MODE_PSK_KE;
             offset += 1U;
@@ -9691,7 +10387,8 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
          * ClientHello sent after a HelloRetryRequest (RFC 8446 4.1.2).
          */
         ctx->hs->client_offered_early_data = 0U;
-        if((offer_resumption != 0U) && (resend_after_hrr == 0U) && (ctx->hs->client_hrr_seen == 0U)) {
+        if((offer_resumption != 0U) && (resend_after_hrr == 0U) && (ctx->hs->client_hrr_seen == 0U) &&
+           (tls13_cnsa2_enabled(ctx) == 0)) {
             ctx->hs->client_offered_early_data = 1U;
             client_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_EARLY_DATA >> 8U) & 0xFFU);
             offset += 1U;
@@ -9738,7 +10435,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                 offset += 1U;
                 client_hello[offset] = (uint8_t)(ctx->ticket_identity_len & 0xFFU);
                 offset += 1U;
-                noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ctx->ticket_identity, (size_t)(ctx->ticket_identity_len));
+                noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ctx->ticket_identity, (size_t)(ctx->ticket_identity_len));
                 offset += ctx->ticket_identity_len;
                 client_hello[offset] = 0x00U;
                 offset += 1U;
@@ -9754,7 +10451,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                 offset += 1U;
                 client_hello[offset] = (uint8_t)(ctx->hs->psk_identity_len & 0xFFU);
                 offset += 1U;
-                noxtls_copy_u8(&client_hello[offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(offset), ctx->hs->psk_identity, (size_t)(ctx->hs->psk_identity_len));
+                noxtls_copy_u8(&client_hello[offset], (size_t)client_hello_capacity - (size_t)(offset), ctx->hs->psk_identity, (size_t)(ctx->hs->psk_identity_len));
                 offset += ctx->hs->psk_identity_len;
                 client_hello[offset] = 0x00U;
                 offset += 1U;
@@ -9808,7 +10505,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
     /* Update extensions length */
     uint32_t extensions_len32 = (uint32_t)(offset - extensions_start - 2U);
     if(extensions_len32 > (uint32_t)UINT16_MAX) {
-        if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+        if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                  else {
                      /* MISRA 15.7: no remaining alternative */
                  }
@@ -9837,13 +10534,13 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                                                          binder_transcript_prefix_len);
             if(psk_rc != NOXTLS_RETURN_SUCCESS) {
                 tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'r', (uint8_t)'e', (uint8_t)'s', (uint8_t)'u', (uint8_t)'m', (uint8_t)'p', (uint8_t)'t', (uint8_t)'i', (uint8_t)'o', (uint8_t)'n', (uint8_t)'_', (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', 0 }, psk_rc);
-                if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                          else {
                              /* MISRA 15.7: no remaining alternative */
                          }
                 return psk_rc;
             }
-            noxtls_copy_u8(&client_hello[resumption_binder_offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(resumption_binder_offset), binder, (size_t)(psk_binder_len));
+            noxtls_copy_u8(&client_hello[resumption_binder_offset], (size_t)client_hello_capacity - (size_t)(resumption_binder_offset), binder, (size_t)(psk_binder_len));
         }
         if((offer_external_psk != 0U) && (external_binder_offset > 0U)) {
             const uint8_t *psk_fail_step = NULL;
@@ -9857,7 +10554,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                                                        &psk_fail_step);
             if(psk_rc != NOXTLS_RETURN_SUCCESS) {
                 tls13_connect_log_fail_detail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'e', (uint8_t)'x', (uint8_t)'t', (uint8_t)'e', (uint8_t)'r', (uint8_t)'n', (uint8_t)'a', (uint8_t)'l', (uint8_t)'_', (uint8_t)'b', (uint8_t)'i', (uint8_t)'n', (uint8_t)'d', (uint8_t)'e', (uint8_t)'r', 0 }, psk_fail_step, psk_rc);
-                if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                          else {
                              /* MISRA 15.7: no remaining alternative */
                          }
@@ -9883,7 +10580,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
                                         binder[3]);
                 }
             }
-            noxtls_copy_u8(&client_hello[external_binder_offset], (size_t)TLS_CLIENT_HELLO_DEFAULT_SIZE - (size_t)(external_binder_offset), binder, (size_t)(psk_binder_len));
+            noxtls_copy_u8(&client_hello[external_binder_offset], (size_t)client_hello_capacity - (size_t)(external_binder_offset), binder, (size_t)(psk_binder_len));
         }
     }
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] client_hello: len=%u\n", handshake_len + 4U);
@@ -9893,7 +10590,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         noxtls_return_t append_rc = tls13_append_handshake_message(ctx, client_hello, offset);
         if(append_rc != NOXTLS_RETURN_SUCCESS) {
             tls13_connect_log_fail(ctx, (const uint8_t[]){ (uint8_t)'s', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'c', (uint8_t)'l', (uint8_t)'i', (uint8_t)'e', (uint8_t)'n', (uint8_t)'t', (uint8_t)'_', (uint8_t)'h', (uint8_t)'e', (uint8_t)'l', (uint8_t)'l', (uint8_t)'o', (uint8_t)'/', (uint8_t)'a', (uint8_t)'p', (uint8_t)'p', (uint8_t)'e', (uint8_t)'n', (uint8_t)'d', (uint8_t)'_', (uint8_t)'t', (uint8_t)'r', (uint8_t)'a', (uint8_t)'n', (uint8_t)'s', (uint8_t)'c', (uint8_t)'r', (uint8_t)'i', (uint8_t)'p', (uint8_t)'t', 0 }, append_rc);
-            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, 1024U + 256U); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(client_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(client_hello, client_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                      else {
                          /* MISRA 15.7: no remaining alternative */
                      }
@@ -9923,7 +10620,7 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
         send_rc = noxtls_tls_send_record(&ctx->base.base, TLS_RECORD_HANDSHAKE, client_hello, offset);
         ctx->base.base.version = saved_ver;
         if(client_hello != ctx->handshake_workspace) {
-            NOXTLS_SECURE_FREE(client_hello, 1024U + 256U);
+            NOXTLS_SECURE_FREE(client_hello, client_hello_capacity);
         } else if(ctx->handshake_workspace != NULL) {
             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
         }
@@ -9931,6 +10628,15 @@ noxtls_return_t noxtls_tls13_send_client_hello(tls13_context_t *ctx)
              /* MISRA 15.7: no remaining alternative */
          }
         if(send_rc == NOXTLS_RETURN_SUCCESS) {
+            if(resend_after_hrr == 0U) {
+                /* SECURITY (NX-B43): CNSA 2.0 prohibits PSK/resumption, so require offer_psk == 0U. */
+                ctx->cnsa2_offer_valid = ((cnsa2_prefer_first != 0U) &&
+                                          (offer_psk == 0U) &&
+                                          (ctx->hs->client_key_shares != NULL) &&
+                                          (ctx->hs->client_key_shares_count > 0U) &&
+                                          (ctx->hs->client_key_shares[0U].group == TLS_NAMED_GROUP_MLKEM1024) &&
+                                          (ctx->hs->client_offered_early_data == 0U)) ? 1U : 0U;
+            }
             NOXTLS_NS_EVENT(ctx, NOXTLS_NS_MOD_HANDSHAKE, NOXSIGHT_SEVERITY_INFO,
                             NOXTLS_EVT_CLIENT_HELLO_SENT, offset, 0U);
         } else {
@@ -9978,7 +10684,9 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         }
 #if NOXTLS_FEATURE_DTLS
         if((tls13_is_dtls(ctx) != 0) && (record.type == TLS_RECORD_ACK)) {
-            if(record.length > 0U) {
+            if((ctx->base.read_connection_epoch == DTLS13_EPOCH_INITIAL) &&
+               (ctx->base.epoch == DTLS13_EPOCH_INITIAL) &&
+               (record.length > 0U)) {
                 tls13_dtls_handle_ack(ctx, record.data, record.length);
             }
             (void)noxtls_free(record.data);
@@ -9986,6 +10694,13 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         }
 #endif
         if(record.type == TLS_RECORD_ALERT) {
+            if((ctx->handshake_encrypted != 0U) || (record.length != TLS_ALERT_MESSAGE_LEN)) {
+                (void)noxtls_free(record.data);
+                tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
+                ctx->peer_alert_received = 1U;
+                ctx->base.base.state = TLS_STATE_CLOSED;
+                return NOXTLS_RETURN_TLS_ERROR;
+            }
             tls13_note_peer_alert(ctx, record.data, record.length);
             (void)noxtls_free(record.data);
             ctx->peer_alert_received = 1U;
@@ -10004,6 +10719,14 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         (void)noxtls_free(record.data);
         return NOXTLS_RETURN_FAILED;
     }
+    /* SECURITY (NX-B14): ServerHello must consume its record exactly (no coalesced/truncated bytes). */
+    {
+        uint32_t sh_hs_len = ((uint32_t)record.data[1] << 16U) | ((uint32_t)record.data[2] << 8U) | (uint32_t)record.data[3];
+        if((4U + sh_hs_len) != record.length) {
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+        }
+    }
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: hs_len=%u\n",
                           ((uint32_t)record.data[1] << 16U) | ((uint32_t)record.data[2] << 8U) | (uint32_t)record.data[3]);
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] server_hello hex:\n");
@@ -10019,10 +10742,12 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
 
     /* Parse Server Hello */
     uint32_t offset = 4U; /* Skip handshake header */
+    uint16_t sh_legacy_version = 0U;
     if((offset + 2U + (TLS_RANDOM_SIZE + 1U)) > record.length) {
         (void)noxtls_free(record.data);
         return NOXTLS_RETURN_FAILED;
     }
+    sh_legacy_version = (uint16_t)(((uint16_t)record.data[offset] << 8U) | (uint16_t)record.data[offset + 1U]);
     offset += 2U; /* legacy_version */
     noxtls_copy_u8(ctx->hs->server_random, sizeof(ctx->hs->server_random), &record.data[offset], (size_t)(TLS_RANDOM_SIZE));
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: server_random[0..3]=%02X%02X%02X%02X\n",
@@ -10068,6 +10793,11 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
     offset += session_id_len;
 
     ctx->cipher_suite = (uint16_t)(((uint16_t)record.data[offset] << 8U) | (uint16_t)record.data[offset + 1U]);
+    if((tls13_cnsa2_strict(ctx) != 0) &&
+       (ctx->cipher_suite != TLS_CIPHER_SUITE_AES_256_GCM_SHA384)) {
+        (void)noxtls_free(record.data);
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+    }
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: cipher_suite=0x%04X\n", ctx->cipher_suite);
     NOXTLS_NS_EVENT(ctx, NOXTLS_NS_MOD_HANDSHAKE, NOXSIGHT_SEVERITY_INFO,
                     NOXTLS_EVT_SERVER_HELLO_RECV, ctx->cipher_suite, record.length);
@@ -10115,8 +10845,32 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         uint32_t key_len = 0U;
         tls_extension_t *ext_keyshare = NULL;
         tls_extension_t *ext_cookie_check = NULL;
+        tls_extension_t *ext_hrr_sv = NULL;
         uint8_t hrr_causes_change = 0U;
-        /* RFC 8446 4.1.4: HRR MUST echo legacy_session_id and select an offered TLS 1.3 cipher suite. */
+        const uint16_t expected_legacy = (tls13_is_dtls(ctx) != 0) ? DTLS_VERSION_1_2 : TLS_VERSION_1_2;
+        const uint16_t expected_sv = (tls13_is_dtls(ctx) != 0) ? DTLS_VERSION_1_3 : TLS_VERSION_1_3;
+        /* RFC 8446 4.1.4 / NX-B14: HRR MUST carry legacy_version=0x0303 (0xFEFD for DTLS),
+         * supported_versions=TLS/DTLS 1.3, echo legacy_session_id, select an offered TLS 1.3 suite,
+         * and carry ONLY allowed HRR extensions (supported_versions, key_share, cookie). */
+        if(sh_legacy_version != expected_legacy) {
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+        if((noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_SUPPORTED_VERSIONS, &ext_hrr_sv) != NOXTLS_RETURN_SUCCESS) ||
+           (ext_hrr_sv == NULL) || (ext_hrr_sv->data == NULL) || (ext_hrr_sv->length != 2U) ||
+           ((uint16_t)(((uint16_t)ext_hrr_sv->data[0U] << 8U) | (uint16_t)ext_hrr_sv->data[1U]) != expected_sv)) {
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+        for(uint32_t ei = 0U; ei < ctx->hs->server_extensions.count; ei += 1U) {
+            uint16_t et = ctx->hs->server_extensions.extensions[ei].type;
+            if((et != TLS_EXTENSION_SUPPORTED_VERSIONS) &&
+               (et != TLS_EXTENSION_KEY_SHARE) &&
+               (et != TLS_EXTENSION_COOKIE)) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+            }
+        }
         if((session_id_len != ctx->hs->client_legacy_session_id_len) ||
            ((session_id_len > 0U) &&
             (noxtls_ct_equal(session_id_echo, ctx->hs->client_legacy_session_id, (size_t)session_id_len) == 0))) {
@@ -10134,53 +10888,32 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         }
 #endif
         ctx->hs->hrr_cipher_suite = ctx->cipher_suite;
-#if NOXTLS_FEATURE_DTLS
-        if((tls13_is_dtls(ctx) != 0) && ((offset + 2U) <= record.length)) {
-            uint32_t ext_scan = (uint32_t)(offset + 2U);
-            uint32_t ext_end = (uint32_t)(ext_scan + (((uint32_t)record.data[offset] << 8U) | (uint32_t)record.data[offset + 1U]));
-
-            if(ext_end <= record.length) {
-                uint8_t cookie_scan_done = 0U;
-                while(((ext_scan + 4U) <= ext_end) && (cookie_scan_done == 0U)) {
-                    uint16_t ext_type = (uint16_t)(((uint16_t)record.data[ext_scan] << 8U) |
-                                                   (uint16_t)record.data[ext_scan + 1U]);
-                    uint16_t ext_len = (uint16_t)(((uint16_t)record.data[ext_scan + 2U] << 8U) |
-                                                  (uint16_t)record.data[ext_scan + 3U]);
-                    ext_scan = ext_scan + 4U;
-                    if((ext_scan + ext_len) > ext_end) {
-                        cookie_scan_done = 1U;
-                    } else if((ext_type == TLS_EXTENSION_COOKIE) && (ext_len >= 2U)) {
-                        uint16_t ext_cookie_len = (uint16_t)(((uint16_t)record.data[ext_scan] << 8U) |
-                                                             (uint16_t)record.data[ext_scan + 1U]);
-                        if(ext_cookie_len == (ext_len - 2U)) {
-                            noxtls_return_t cookie_rc = tls13_dtls_store_hrr_cookie(ctx,
-                                                                                     &record.data[ext_scan + 2U],
-                                                                                     ext_cookie_len);
-                            if(cookie_rc != NOXTLS_RETURN_SUCCESS) {
-                                (void)noxtls_free(record.data);
-                                return cookie_rc;
-                            }
-                            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: stored hrr cookie_len=%u\n",
-                                                (uint32_t)ctx->base.hrr_cookie_len);
-                        }
-                        cookie_scan_done = 1U;
-                    } else {
-                        ext_scan = ext_scan + ext_len;
-                    }
+        /* Store HRR cookie for BOTH TCP TLS 1.3 and DTLS 1.3, requiring cookie_len >= 1 (NX-B14). */
+        if(noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_COOKIE, &ext_cookie_check) == NOXTLS_RETURN_SUCCESS) {
+            uint16_t ext_cookie_len = 0U;
+            if((ext_cookie_check == NULL) || (ext_cookie_check->data == NULL) || (ext_cookie_check->length < 3U)) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
+            ext_cookie_len = (uint16_t)(((uint16_t)ext_cookie_check->data[0U] << 8U) |
+                                        (uint16_t)ext_cookie_check->data[1U]);
+            if((ext_cookie_len == 0U) || (((uint32_t)ext_cookie_len + 2U) != (uint32_t)ext_cookie_check->length)) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
+            {
+                noxtls_return_t cookie_rc = tls13_store_hrr_cookie(ctx, &ext_cookie_check->data[2U], ext_cookie_len);
+                if(cookie_rc != NOXTLS_RETURN_SUCCESS) {
+                    (void)noxtls_free(record.data);
+                    return cookie_rc;
                 }
             }
+            hrr_causes_change = 1U;
         }
-#endif
 #if NOXTLS_FEATURE_DTLS
         if((tls13_is_dtls(ctx) != 0) && (ctx->hrr_observer != NULL)) {
-            /* noxtls_dtls13_set_hrr_observer(): the cookie, before the second ClientHello is sent. */
-            uint8_t hrr_has_cookie = 0U;
-            tls_extension_t *ext_hrr_cookie = NULL;
-            if((noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_COOKIE, &ext_hrr_cookie) ==
-                NOXTLS_RETURN_SUCCESS) && (ext_hrr_cookie != NULL) && (ctx->base.hrr_cookie != NULL) &&
-               (ctx->base.hrr_cookie_len > 0U)) {
-                hrr_has_cookie = 1U;
-            }
+            uint8_t hrr_has_cookie = ((ext_cookie_check != NULL) && (ctx->base.hrr_cookie != NULL) &&
+                                      (ctx->base.hrr_cookie_len > 0U)) ? 1U : 0U;
             ctx->hrr_observer(ctx->hrr_observer_arg, (hrr_has_cookie != 0U) ? ctx->base.hrr_cookie : NULL,
                               (hrr_has_cookie != 0U) ? (uint16_t)ctx->base.hrr_cookie_len : 0U);
         }
@@ -10217,10 +10950,6 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
             ctx->hs->hrr_selected_group = group;
             hrr_causes_change = 1U;
         }
-        if((noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_COOKIE, &ext_cookie_check) == NOXTLS_RETURN_SUCCESS) &&
-           (ext_cookie_check != NULL) && (ext_cookie_check->length >= 2U)) {
-            hrr_causes_change = 1U;
-        }
         if(hrr_causes_change == 0U) {
             /* RFC 8446 4.1.4: an HRR that would not change the ClientHello is illegal_parameter. */
             (void)noxtls_free(record.data);
@@ -10248,6 +10977,14 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
 
     ctx->received_hrr = 0U;
 
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        tls_extension_t *psk_selection = NULL;
+        if(noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_PRE_SHARED_KEY,
+                                     &psk_selection) == NOXTLS_RETURN_SUCCESS) {
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+    }
     tls_extension_t *ext = NULL;
     {
         uint8_t downgrade_to_tls12 = 0U;
@@ -10264,14 +11001,13 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
                 if(((tls13_is_dtls(ctx) != 0) && (negotiated == DTLS_VERSION_1_3)) ||
                    ((tls13_is_dtls(ctx) == 0) && (negotiated == TLS_VERSION_1_3))) {
                     /* continue as TLS 1.3 */
-                } else if((tls13_is_dtls(ctx) == 0) && (negotiated == TLS_VERSION_1_2)) {
-                    downgrade_to_tls12 = 1U;
                 } else {
-                    /* MISRA 15.7: final else path */
+                    /* RFC 8446 Section 4.2.1 / NX-B14: TLS 1.2 servers MUST NOT send
+                     * supported_versions; 0x0303 or any non-1.3 value is illegal_parameter. */
                     (void)noxtls_free(record.data);
                     (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
                     noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
-                    return NOXTLS_RETURN_FAILED;
+                    return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
                 }
             }
         } else {
@@ -10281,6 +11017,12 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         }
 
         if(downgrade_to_tls12 != 0U) {
+            if((tls13_cnsa2_strict(ctx) != 0) || (tls13_configured_hqc_group(ctx) != 0U)) {
+                (void)noxtls_tls_send_alert(&ctx->base.base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+                ctx->peer_alert_received = 1U;
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_FAILED;
+            }
             if((ctx->cipher_suite >= 0x1300U) && (ctx->cipher_suite <= 0x13FFU)) {
                 (void)noxtls_free(record.data);
                 (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
@@ -10301,7 +11043,31 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         }
     }
 
-    /* Confirmed TLS 1.3 ServerHello: enforce RFC 8446 4.1.3/4.1.4 invariants. */
+    /* Confirmed TLS 1.3 ServerHello: enforce RFC 8446 4.1.3/4.1.4/4.2 invariants (NX-B14). */
+    {
+        const uint16_t expected_legacy = (tls13_is_dtls(ctx) != 0) ? DTLS_VERSION_1_2 : TLS_VERSION_1_2;
+        if(sh_legacy_version != expected_legacy) {
+            (void)noxtls_free(record.data);
+            (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
+            noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+        for(uint32_t ei = 0U; ei < ctx->hs->server_extensions.count; ei += 1U) {
+            uint16_t et = ctx->hs->server_extensions.extensions[ei].type;
+            uint8_t allowed = ((et == TLS_EXTENSION_SUPPORTED_VERSIONS) ||
+                               (et == TLS_EXTENSION_KEY_SHARE) ||
+                               ((et == TLS_EXTENSION_PRE_SHARED_KEY) &&
+                                (ctx->hs->client_offered_psk != 0U) &&
+                                (tls13_cnsa2_strict(ctx) == 0)) ||
+                               ((tls13_is_dtls(ctx) != 0) && (et == TLS_EXTENSION_CONNECTION_ID))) ? 1U : 0U;
+            if(allowed == 0U) {
+                (void)noxtls_free(record.data);
+                (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
+                noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
+                return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+            }
+        }
+    }
     if((session_id_len != ctx->hs->client_legacy_session_id_len) ||
        ((session_id_len > 0U) &&
         (noxtls_ct_equal(session_id_echo, ctx->hs->client_legacy_session_id, (size_t)session_id_len) == 0))) {
@@ -10351,7 +11117,11 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         if((cid_find_rc == NOXTLS_RETURN_SUCCESS) &&
            (ext_cid != NULL) && (ext_cid->length >= 1U) && (ext_cid->data != NULL)) {
             uint8_t cid_len = (uint8_t)(ext_cid->data[0U]);
-            if((cid_len > 0U) && (cid_len <= 32U) && (ext_cid->length >= (1U + (uint32_t)cid_len))) {
+            if((cid_len > 32U) || (ext_cid->length != (1U + (uint32_t)cid_len))) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
+            if(cid_len > 0U) {
                 ctx->peer_connection_id_len = cid_len;
                 noxtls_copy_u8(ctx->peer_connection_id, sizeof(ctx->peer_connection_id), &ext_cid->data[1], (size_t)(cid_len));
             }
@@ -10372,9 +11142,13 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
         offered_external_psk = (((ctx->psk_configured != 0U) && (ctx->hs->psk_identity_len > 0U) && (ctx->hs->psk_key_len > 0U)) ? 1U : 0U);
 
         if(noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_PRE_SHARED_KEY, &ext) == NOXTLS_RETURN_SUCCESS) {
+            if((ctx->hs->client_offered_psk == 0U) || (tls13_cnsa2_strict(ctx) != 0)) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+            }
             if((ext == NULL) || (ext->data == NULL) || (ext->length != 2U)) {
                 (void)noxtls_free(record.data);
-                return NOXTLS_RETURN_FAILED;
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
             }
             selected_identity = tls13_read_uint16(ext->data);
             if((offered_resumption != 0U) && (selected_identity == 0U)) {
@@ -10419,15 +11193,34 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
                 return NOXTLS_RETURN_FAILED;
             }
             group = (uint16_t)((uint16_t)(((uint16_t)ext->data[0U] << 8U) | (uint16_t)ext->data[1U]));
+            if((tls13_cnsa2_strict(ctx) != 0) && (group != TLS_NAMED_GROUP_MLKEM1024)) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+            }
             key_len = (uint16_t)((uint16_t)(((uint16_t)ext->data[2U] << 8U) | (uint16_t)ext->data[3U]));
+#if NOXTLS_FEATURE_HQC
+            if(ctx->hqc_group != 0U) {
+                const tls13_hqc_group_t *hqc = tls13_hqc_group(ctx->hqc_group);
+                if((hqc == NULL) || (group != ctx->hqc_group) || (key_len != tls13_hqc_server_share_len(hqc)) ||
+                   (ext->length != 4U + key_len)) {
+                    (void)noxtls_free(record.data);
+                    return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+                }
+                ctx->selected_kex_is_hybrid =
+                    ((hqc->mlkem != NOXTLS_MLKEM_NONE) || (hqc->ecdh_len != 0U)) ? 1U : 0U;
+            } else
+#endif
+            {
+                ctx->selected_kex_is_hybrid = (tls13_group_is_hybrid(group) != 0) ? 1U : 0U;
+            }
             (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: key_share group=0x%04X len=%u\n", group, key_len);
             if(ext->length >= 8U) {
                 (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] server_key_share: key[0..3]=%02X%02X%02X%02X\n",
                                       ext->data[4], ext->data[5], ext->data[6], ext->data[7]);
             }
-            if(((4U + key_len) > ext->length)) {
+            if((key_len == 0U) || ((4U + (uint32_t)key_len) != (uint32_t)ext->length)) {
                 (void)noxtls_free(record.data);
-                return NOXTLS_RETURN_FAILED;
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
             }
             /* RFC 8446 4.2.8: the server's share must be in a group the client sent a share for;
              * otherwise the client's ML-KEM / ECDHE state is for a different parameter set. */
@@ -10469,17 +11262,32 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
             ctx->hs->server_key_share->key_exchange_len = key_len;
             noxtls_copy_u8(ctx->hs->server_key_share->key_exchange, (size_t)key_len, &ext->data[4], (size_t)key_len);
             ctx->selected_kex_group = group;
-            ctx->selected_kex_is_hybrid = (tls13_group_is_hybrid(group) != 0) ? 1U : 0U;
             ctx->hs->selected_mlkem_param = tls13_group_mlkem_param(group);
         }
 
         (void)noxtls_free(record.data);
 
+        if((tls13_configured_hqc_group(ctx) != 0U) && (have_key_share == 0U)) {
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
         if(have_key_share != 0U) {
             tls_ecdhe_context_t *ecdhe_ctx;
             if(ctx->hs->server_key_share == NULL) {
                 return NOXTLS_RETURN_FAILED;
             }
+#if NOXTLS_FEATURE_HQC
+            if(ctx->hqc_group != 0U) {
+                rc = tls13_hqc_client_decaps(ctx, ctx->hs->server_key_share);
+                if(rc != NOXTLS_RETURN_SUCCESS) {
+                    (void)noxtls_tls_send_alert(&ctx->base.base, TLS_ALERT_LEVEL_FATAL,
+                                               (rc == NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER) ?
+                                               TLS_ALERT_ILLEGAL_PARAMETER : TLS_ALERT_INTERNAL_ERROR);
+                    return rc;
+                }
+                shared_secret = ctx->hs->hybrid_shared_secret;
+                shared_secret_len = ctx->hs->hybrid_shared_secret_len;
+            } else
+#endif
             if((tls13_group_is_mlkem(ctx->hs->server_key_share->group) == 0) &&
                (tls13_group_is_hybrid(ctx->hs->server_key_share->group) == 0)) {
                 if(ctx->hs->ecdhe_ctx == NULL) {
@@ -10576,12 +11384,12 @@ noxtls_return_t noxtls_tls13_recv_server_hello(tls13_context_t *ctx)
 #endif
             }
             ctx->psk_use_ecdhe = (server_selected_psk != 0U) ? 1U : 0U;
-        } else if(server_selected_psk != 0U) {
+        } else if((server_selected_psk != 0U) && (ctx->hs->client_offered_psk_ke != 0U)) {
             ctx->psk_use_ecdhe = 0U;
         } else {
-            /* MISRA 15.7: final else path */
-            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: neither key_share nor psk selected\n");
-            return NOXTLS_RETURN_FAILED;
+            /* SECURITY (NX-B14): reject PSK-only if client did not offer psk_ke, or missing both. */
+            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] recv_server_hello: missing key_share or disallowed psk_ke\n");
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
         }
 
         rc = tls13_derive_handshake_keys(ctx, shared_secret, shared_secret_len);
@@ -10643,6 +11451,31 @@ noxtls_return_t noxtls_tls13_recv_encrypted_extensions(tls13_context_t *ctx)
                 }
                 return ext_rc;
             }
+            /* SECURITY (NX-B46): enforce RFC 8446 Section 4.2 EncryptedExtensions allowlist. */
+            for(uint32_t ei = 0U; ei < ctx->hs->server_extensions.count; ei += 1U) {
+                uint16_t et = ctx->hs->server_extensions.extensions[ei].type;
+                uint16_t el = ctx->hs->server_extensions.extensions[ei].length;
+                uint8_t ee_ok = 0U;
+                if(et == TLS_EXTENSION_SERVER_NAME) {
+                    ee_ok = ((ctx->server_name != NULL) && (ctx->server_name_len > 0U) && (el == 0U)) ? 1U : 0U;
+                } else if(et == TLS_EXTENSION_EARLY_DATA) {
+                    ee_ok = 1U; /* validated strictly below */
+                } else if(et == TLS_EXTENSION_RECORD_SIZE_LIMIT) {
+                    ee_ok = ((ctx->record_size_limit_off == 0U) && (ctx->record_size_limit_recv > 0U) && (el == 2U)) ? 1U : 0U;
+                } else if(et == TLS_EXTENSION_SUPPORTED_GROUPS) {
+                    ee_ok = 1U; /* RFC 8446 Section 4.2.7 permits supported_groups in EE */
+                } else if(et == TLS_EXTENSION_APPLICATION_LAYER_PROTOCOL_NEGOTIATION) {
+                    ee_ok = (ctx->hs->client_offered_alpn != 0U) ? 1U : 0U;
+                } else {
+                    ee_ok = 0U;
+                }
+                if(ee_ok == 0U) {
+                    (void)noxtls_free(msg);
+                    (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
+                    noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
+                    return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+                }
+            }
             /* RFC 8446 Section 4.2: a server cannot acknowledge unoffered SNI. */
             {
                 tls_extension_t *server_name_ack = NULL;
@@ -10661,22 +11494,25 @@ noxtls_return_t noxtls_tls13_recv_encrypted_extensions(tls13_context_t *ctx)
                 tls_extension_t *ext_early = NULL;
                 if((noxtls_tls_find_extension(&ctx->hs->server_extensions, TLS_EXTENSION_EARLY_DATA, &ext_early) == NOXTLS_RETURN_SUCCESS) &&
                    (ext_early != NULL)) {
+                    if(tls13_cnsa2_strict(ctx) != 0) {
+                        (void)noxtls_free(msg);
+                        (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
+                        noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
+                        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+                    }
                     /*
-                     * RFC 8446 4.2.10: the server may accept early data only when the ClientHello
-                     * it answered offered it; after a HelloRetryRequest it never did.
+                     * RFC 8446 4.2.10 (NX-B01): early_data in EncryptedExtensions MUST be empty
+                     * (0-byte extension data) and is valid only when offered without HRR on PSK.
                      */
-                    if((ctx->hs->client_offered_early_data == 0U) || (ctx->hs->client_hrr_seen != 0U) ||
-                       (ctx->psk_in_use == 0U)) {
+                    if((ext_early->length != 0U) ||
+                       (ctx->hs->client_offered_early_data == 0U) || (ctx->hs->client_hrr_seen != 0U) ||
+                       (ctx->psk_in_use == 0U) || (ctx->psk_selected_identity != 0U)) {
                         (void)noxtls_free(msg);
                         (void)noxtls_tls_extensions_free(&ctx->hs->server_extensions);
                         noxtls_secure_zero((&ctx->hs->server_extensions), (sizeof(ctx->hs->server_extensions)));
                         return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
                     }
                     ctx->early_data_accepted = 1U;
-                    if((ext_early->length >= 4U) && (ext_early->data != NULL)) {
-                        ctx->max_early_data_size = ((uint32_t)ext_early->data[0] << 24U) | ((uint32_t)ext_early->data[1] << 16U) |
-                                                   ((uint32_t)ext_early->data[2] << 8U) | (uint32_t)ext_early->data[3];
-                    }
                 }
             }
             /* RFC 8449: record_size_limit = max plaintext we may send to server */
@@ -10788,10 +11624,30 @@ noxtls_return_t noxtls_tls13_recv_certificate_request(tls13_context_t *ctx)
         ctx->hs->cert_request_context_len = ctx_len;
         off += (uint32_t)ctx_len;
         ext_len = (uint16_t)(((uint16_t)msg[off] << 8U) | (uint16_t)msg[off + 1U]);
-        off += 2U;
-        if((ext_len < 2U) || ((off + (uint32_t)ext_len) != msg_len)) {
+        if((ext_len < 2U) || ((off + 2U + (uint32_t)ext_len) != msg_len)) {
             (void)noxtls_free(msg);
             return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+        }
+        if(tls13_cnsa2_enabled(ctx) != 0) {
+            tls_extensions_t request_extensions;
+            uint8_t request_profile_valid = 0U;
+            noxtls_secure_zero(&request_extensions, sizeof(request_extensions));
+            rc = noxtls_tls_parse_extensions(&msg[off], (uint32_t)(ext_len + 2U), &request_extensions);
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                const tls_signature_algorithms_extension_t *req_sigalgs = request_extensions.signature_algorithms;
+                request_profile_valid = ((req_sigalgs != NULL) && (req_sigalgs->count > 0U) &&
+                                         (req_sigalgs->algorithms != NULL) &&
+                                         (req_sigalgs->algorithms[0U] == TLS_SIGSCHEME_MLDSA87) &&
+                                         (tls13_cnsa2_signature_algorithms_cert_first(&request_extensions) != 0)) ? 1U : 0U;
+            }
+            (void)noxtls_tls_extensions_free(&request_extensions);
+            if((rc != NOXTLS_RETURN_SUCCESS) || (request_profile_valid == 0U)) {
+                if(tls13_cnsa2_strict(ctx) != 0) {
+                    (void)noxtls_free(msg);
+                    return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+                }
+                ctx->cnsa2_offer_valid = 0U;
+            }
         }
         (void)tls13_append_handshake_message(ctx, msg, msg_len);
         ctx->client_auth_requested = 1U;
@@ -10880,7 +11736,7 @@ noxtls_return_t noxtls_tls13_recv_certificate(tls13_context_t *ctx)
     cert_list_len = (uint32_t)(((uint32_t)msg[offset] << 16U) | ((uint32_t)msg[offset + 1U] << 8U) | (uint32_t)msg[offset + 2U]);
     offset += 3U;
     cert_list_start = offset;
-    if((cert_list_len < 3U) || ((offset + cert_list_len) > msg_len)) {
+    if((cert_list_len < 3U) || ((offset + cert_list_len) != msg_len)) {
         (void)noxtls_free(msg);
         return NOXTLS_RETURN_FAILED;
     }
@@ -10948,7 +11804,8 @@ noxtls_return_t noxtls_tls13_recv_certificate(tls13_context_t *ctx)
                     /* Static memory: leaf + intermediates <= NOXTLS_STATIC_CERT_CHAIN_DEPTH_MAX. */
                     rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
                 } else {
-                    rc = noxtls_x509_certificate_chain_add_der_nocopy(&presented_chain, &msg[offset], issuer_len);
+                    rc = noxtls_x509_certificate_chain_add_presented_der_nocopy(&presented_chain,
+                                                                                &msg[offset], issuer_len);
                 }
                 if(rc == NOXTLS_RETURN_SUCCESS) {
                     offset += issuer_len;
@@ -10974,7 +11831,15 @@ noxtls_return_t noxtls_tls13_recv_certificate(tls13_context_t *ctx)
                 return rc;
             }
 
-            if(ctx->server_verify_policy != NULL) {
+            ctx->cnsa2_peer_cert_valid = 0U;
+            if(tls13_cnsa2_strict(ctx) != 0) {
+                rc = tls13_cnsa2_verify_peer_policy(parsed_cert, &presented_chain,
+                                                    ctx->server_verify_policy, ctx->verify_crl,
+                                                    X509_EKU_SERVER_AUTH);
+                if(rc == NOXTLS_RETURN_SUCCESS) {
+                    ctx->cnsa2_peer_cert_valid = 1U;
+                }
+            } else if(ctx->server_verify_policy != NULL) {
                 noxtls_x509_verify_policy_t effective = *ctx->server_verify_policy;
                 /* A TLS server leaf must allow serverAuth even if the caller
                  * accidentally selects a different or unrestricted purpose. */
@@ -10995,6 +11860,14 @@ noxtls_return_t noxtls_tls13_recv_certificate(tls13_context_t *ctx)
                                                          &presented_chain,
                                                          ctx->verify_crl,
                                                          NULL);
+            }
+            if((rc == NOXTLS_RETURN_SUCCESS) && (tls13_cnsa2_enabled(ctx) != 0) &&
+               (tls13_cnsa2_strict(ctx) == 0) && (ctx->server_verify_policy != NULL)) {
+                if(tls13_cnsa2_verify_peer_policy(parsed_cert, &presented_chain,
+                                                  ctx->server_verify_policy, ctx->verify_crl,
+                                                  X509_EKU_SERVER_AUTH) == NOXTLS_RETURN_SUCCESS) {
+                    ctx->cnsa2_peer_cert_valid = 1U;
+                }
             }
             (void)noxtls_x509_certificate_chain_free(&presented_chain);
             if(ctx->force_cert_verify_fail != 0U) {
@@ -11047,6 +11920,7 @@ noxtls_return_t noxtls_tls13_recv_certificate_verify(tls13_context_t *ctx)
     if(ctx == NULL) {
         return NOXTLS_RETURN_NULL;
     }
+    ctx->cnsa2_peer_cv_valid = 0U;
 
     rc = tls13_recv_handshake_message(ctx, &msg, &msg_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -11087,6 +11961,10 @@ noxtls_return_t noxtls_tls13_recv_certificate_verify(tls13_context_t *ctx)
          * (this also covers algorithms compiled out of the build).
          */
         if(tls13_client_offered_signature_scheme(ctx, sig_scheme) == 0) {
+            (void)noxtls_free(msg);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+        if((tls13_cnsa2_strict(ctx) != 0) && (sig_scheme != TLS_SIGSCHEME_MLDSA87)) {
             (void)noxtls_free(msg);
             return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
         }
@@ -11328,6 +12206,10 @@ noxtls_return_t noxtls_tls13_recv_certificate_verify(tls13_context_t *ctx)
                 return NOXTLS_RETURN_FAILED;
             }
         }
+        if((tls13_cnsa2_enabled(ctx) != 0) && (sig_scheme == TLS_SIGSCHEME_MLDSA87) &&
+           (ctx->cnsa2_peer_cert_valid != 0U)) {
+            ctx->cnsa2_peer_cv_valid = 1U;
+        }
     }
 
     /* Append to transcript after verification */
@@ -11374,6 +12256,12 @@ noxtls_return_t noxtls_tls13_recv_finished(tls13_context_t *ctx)
     if((msg_len < 4U) || (msg[0] != TLS_HANDSHAKE_FINISHED)) {
         (void)noxtls_free(msg);
         return NOXTLS_RETURN_BAD_DATA;
+    }
+    /* SECURITY (NX-B10): RFC 8446 Section 5.1 — Finished triggers a key change and MUST end
+     * at a record boundary (no coalesced handshake bytes may follow in the same record). */
+    if((tls13_is_dtls(ctx) == 0) && (ctx->handshake_buffer_pos < ctx->handshake_buffer_len)) {
+        (void)noxtls_free(msg);
+        return NOXTLS_RETURN_TLS_ERROR;
     }
 
     rc = tls13_get_cipher_params(ctx->cipher_suite, &hash_algo, &hash_len, &key_len);
@@ -11460,6 +12348,9 @@ static noxtls_return_t tls13_send_client_certificate_empty(tls13_context_t *ctx)
     if(ctx->base.base.role != TLS_ROLE_CLIENT) {
         return NOXTLS_RETURN_FAILED;
     }
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+    }
     certificate[offset] = TLS_HANDSHAKE_CERTIFICATE;
     offset += 1U;
     certificate[offset] = 0x00U;
@@ -11510,12 +12401,35 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
     if((ctx->base.base.role != TLS_ROLE_CLIENT) || (ctx->client_cert == NULL) || (ctx->client_cert_len == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
+    ctx->cnsa2_local_cert_valid = 0U;
+#if NOXTLS_FEATURE_ML_DSA
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        if((ctx->client_auth_requested == 0U) || (ctx->client_cert_use_mldsa == 0U) ||
+           (ctx->hs->client_private_mldsa_param != NOXTLS_MLDSA_87)) {
+            if(tls13_cnsa2_strict(ctx) != 0) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+        } else if(tls13_cnsa2_check_local_chain(ctx->client_cert, ctx->client_cert_len,
+                                                ctx->client_cert_chain, ctx->client_cert_chain_len,
+                                                ctx->client_cert_chain_count, X509_EKU_CLIENT_AUTH) == NOXTLS_RETURN_SUCCESS) {
+            ctx->cnsa2_local_cert_valid = 1U;
+        } else if(tls13_cnsa2_strict(ctx) != 0) {
+            return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+        }
+    }
+#else
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
     uint8_t *certificate = ctx->handshake_workspace;
+    uint32_t certificate_capacity = (certificate != NULL) ? (uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE : 0U;
     if(certificate == NULL) {
         certificate = (uint8_t*)NOXTLS_MALLOC(TLS_HANDSHAKE_WORKSPACE_SIZE);
         if(certificate == NULL) {
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
+        certificate_capacity = (uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE;
     }
     uint32_t offset = 0U;
 
@@ -11533,7 +12447,52 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
         noxtls_copy_u8(&certificate[offset], (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE), ctx->hs->cert_request_context, (size_t)(ctx->hs->cert_request_context_len));
         offset += ctx->hs->cert_request_context_len;
     }
+    if(ctx->client_cert_len > (0xFFFFFFU - 5U)) {
+        tls13_release_handshake_cert_buffer(ctx, certificate);
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     uint32_t cert_list_len = (uint32_t)(ctx->client_cert_len + 5U);
+    for(uint32_t i = 0U; i < ctx->client_cert_chain_count; i += 1U) {
+        uint32_t issuer_len = 0U;
+        if((ctx->client_cert_chain == NULL) || (ctx->client_cert_chain_len == NULL)) {
+            tls13_release_handshake_cert_buffer(ctx, certificate);
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        issuer_len = ctx->client_cert_chain_len[i];
+        if((ctx->client_cert_chain[i] == NULL) || (issuer_len == 0U) || (issuer_len > (0xFFFFFFU - 5U)) ||
+           (cert_list_len > (0xFFFFFFU - (issuer_len + 5U)))) {
+            tls13_release_handshake_cert_buffer(ctx, certificate);
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        cert_list_len += issuer_len + 5U;
+    }
+    if(cert_list_len > 0xFFFFFFU) {
+        tls13_release_handshake_cert_buffer(ctx, certificate);
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    {
+        uint8_t *old_certificate = certificate;
+        uint32_t required = offset + 3U + cert_list_len;
+        noxtls_return_t reserve_rc = tls13_reserve_handshake_cert_buffer(ctx, &certificate,
+                                                                         &certificate_capacity, required);
+        if(reserve_rc != NOXTLS_RETURN_SUCCESS) {
+            tls13_release_handshake_buffer_sized(ctx, certificate, certificate_capacity);
+            return reserve_rc;
+        }
+        if(certificate != old_certificate) {
+            offset = 0U;
+            certificate[offset++] = TLS_HANDSHAKE_CERTIFICATE;
+            certificate[offset++] = 0x00U;
+            certificate[offset++] = 0x00U;
+            certificate[offset++] = 0x00U;
+            certificate[offset++] = ctx->hs->cert_request_context_len;
+            if(ctx->hs->cert_request_context_len > 0U) {
+                noxtls_copy_u8(&certificate[offset], (size_t)(certificate_capacity - offset),
+                               ctx->hs->cert_request_context, (size_t)ctx->hs->cert_request_context_len);
+                offset += ctx->hs->cert_request_context_len;
+            }
+        }
+    }
     certificate[offset] = (uint8_t)((((uint32_t)cert_list_len) >> 16U) & 0xFFU);
     offset += 1U;
     certificate[offset] = (uint8_t)((((uint32_t)cert_list_len) >> 8U) & 0xFFU);
@@ -11546,16 +12505,37 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
     offset += 1U;
     certificate[offset] = (uint8_t)(ctx->client_cert_len & 0xFFU);
     offset += 1U;
-    if((offset + ctx->client_cert_len) > TLS_HANDSHAKE_WORKSPACE_SIZE) {
-        tls13_release_handshake_cert_buffer(ctx, certificate);
+    if((offset > certificate_capacity) || (ctx->client_cert_len > (certificate_capacity - offset))) {
+        tls13_release_handshake_buffer_sized(ctx, certificate, certificate_capacity);
         return NOXTLS_RETURN_FAILED;
     }
-    noxtls_copy_u8(&certificate[offset], (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE), ctx->client_cert, (size_t)(ctx->client_cert_len));
+    noxtls_copy_u8(&certificate[offset], (size_t)(certificate_capacity - offset), ctx->client_cert, (size_t)(ctx->client_cert_len));
     offset += ctx->client_cert_len;
     certificate[offset] = 0x00U;
     offset += 1U;
     certificate[offset] = 0x00U;
     offset += 1U;
+
+    for(uint32_t i = 0U; i < ctx->client_cert_chain_count; i += 1U) {
+        uint32_t issuer_len = ctx->client_cert_chain_len[i];
+        if((offset + issuer_len + 5U) > certificate_capacity) {
+            tls13_release_handshake_buffer_sized(ctx, certificate, certificate_capacity);
+            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        }
+        certificate[offset] = (uint8_t)((issuer_len >> 16U) & 0xFFU);
+        offset += 1U;
+        certificate[offset] = (uint8_t)((issuer_len >> 8U) & 0xFFU);
+        offset += 1U;
+        certificate[offset] = (uint8_t)(issuer_len & 0xFFU);
+        offset += 1U;
+        noxtls_copy_u8(&certificate[offset], (size_t)(certificate_capacity - offset),
+                       ctx->client_cert_chain[i], (size_t)issuer_len);
+        offset += issuer_len;
+        certificate[offset] = 0x00U;
+        offset += 1U;
+        certificate[offset] = 0x00U;
+        offset += 1U;
+    }
 
     uint32_t handshake_len = (uint32_t)(offset - 4U);
     certificate[1] = (uint8_t)((((uint32_t)handshake_len) >> 16U) & 0xFFU);
@@ -11564,11 +12544,11 @@ noxtls_return_t noxtls_tls13_send_client_certificate(tls13_context_t *ctx)
 
     noxtls_return_t rc = tls13_send_encrypted_handshake(ctx, certificate, offset);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        tls13_release_handshake_cert_buffer(ctx, certificate);
+        tls13_release_handshake_buffer_sized(ctx, certificate, certificate_capacity);
         return rc;
     }
     (void)tls13_append_handshake_message(ctx, certificate, offset);
-    tls13_release_handshake_cert_buffer(ctx, certificate);
+    tls13_release_handshake_buffer_sized(ctx, certificate, certificate_capacity);
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -11739,6 +12719,10 @@ noxtls_return_t noxtls_tls13_send_client_certificate_verify(tls13_context_t *ctx
         return NOXTLS_RETURN_FAILED;
     }
 
+    if((tls13_cnsa2_strict(ctx) != 0) && (sig_scheme != TLS_SIGSCHEME_MLDSA87)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
     rc = tls13_cv_msg_buf_init(&cv_msg, sig_scheme);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
@@ -11890,6 +12874,10 @@ noxtls_return_t noxtls_tls13_send_client_certificate_verify(tls13_context_t *ctx
             return rc;
     }
     (void)tls13_append_handshake_message(ctx, cv_msg.buf, offset);
+    if((tls13_cnsa2_enabled(ctx) != 0) && (sig_scheme == TLS_SIGSCHEME_MLDSA87) &&
+       (ctx->cnsa2_local_cert_valid != 0U)) {
+        ctx->cnsa2_local_cv_valid = 1U;
+    }
     rc = NOXTLS_RETURN_SUCCESS;
 
     tls13_cv_msg_buf_free(&cv_msg);
@@ -12169,12 +13157,21 @@ static noxtls_return_t tls13_connect_body(tls13_context_t *ctx)
        (ctx->client_handshake_step == (uint8_t)TLS13_CLIENT_HS_STEP_NONE)) {
         return NOXTLS_RETURN_SUCCESS;
     }
+    if(ctx->base.base.state == TLS_STATE_CLOSED) {
+        return NOXTLS_RETURN_FAILED;
+    }
     if(ctx->hs == NULL) {
         /* A completed (then closed) connection cannot run a new handshake. */
         return NOXTLS_RETURN_FAILED;
     }
 
     if((ctx->client_handshake_step == (uint8_t)TLS13_CLIENT_HS_STEP_NONE) || (ctx->base.base.state != TLS_STATE_HANDSHAKING)) {
+        ctx->cnsa2_established = 0U;
+        ctx->cnsa2_offer_valid = 0U;
+        ctx->cnsa2_peer_cert_valid = 0U;
+        ctx->cnsa2_local_cert_valid = 0U;
+        ctx->cnsa2_peer_cv_valid = 0U;
+        ctx->cnsa2_local_cv_valid = 0U;
         s_tls13_last_connect_fail_step[0] = (uint8_t)'\0';
         if(tls13_diag_applies(ctx) != 0U) {
             noxtls_secure_zero(&s_tls13_handshake_diag, sizeof(s_tls13_handshake_diag));
@@ -12401,6 +13398,19 @@ static noxtls_return_t tls13_connect_body(tls13_context_t *ctx)
 
             case (uint8_t)TLS13_CLIENT_HS_STEP_SEND_CLIENT_AUTH:
                 if(ctx->client_auth_requested != 0U) {
+                    /* SECURITY (NX-B23): in CNSA 2.0 strict mode verify server-side CNSA 2.0
+                     * compliance BEFORE exposing our client certificate or signing a transcript. */
+                    if(tls13_cnsa2_strict(ctx) != 0) {
+                        if((ctx->cipher_suite != TLS_CIPHER_SUITE_AES_256_GCM_SHA384) ||
+                           (ctx->selected_kex_group != TLS_NAMED_GROUP_MLKEM1024) ||
+                           (ctx->psk_in_use != 0U) || (ctx->early_data_accepted != 0U) ||
+                           (ctx->cnsa2_peer_cert_valid == 0U) || (ctx->cnsa2_peer_cv_valid == 0U)) {
+                            tls13_send_fatal_alert(ctx, TLS_ALERT_HANDSHAKE_FAILURE);
+                            ctx->peer_alert_received = 1U;
+                            ctx->base.base.state = TLS_STATE_CLOSED;
+                            return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+                        }
+                    }
                     if((ctx->client_cert != NULL) && (ctx->client_cert_len > 0U) &&
                    ((ctx->client_private_rsa != NULL) || (ctx->client_private_ecdsa != NULL) || (ctx->client_cert_use_ed25519 != 0U)
 #if NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3
@@ -12454,6 +13464,13 @@ static noxtls_return_t tls13_connect_body(tls13_context_t *ctx)
 
             case (uint8_t)TLS13_CLIENT_HS_STEP_SEND_FINISHED:
                 (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] noxtls_tls13_connect: send_finished...\n");
+                tls13_cnsa2_mark_handshake_result(ctx);
+                if((tls13_cnsa2_strict(ctx) != 0) && (ctx->cnsa2_established == 0U)) {
+                    tls13_send_fatal_alert(ctx, TLS_ALERT_HANDSHAKE_FAILURE);
+                    ctx->peer_alert_received = 1U;
+                    ctx->base.base.state = TLS_STATE_CLOSED;
+                    return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+                }
                 NOXTLS_STATE_ENTER(ctx, NOXTLS_STATE_SEND_FINISHED);
                 rc = noxtls_tls13_send_finished(ctx);
                 if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -12475,6 +13492,7 @@ static noxtls_return_t tls13_connect_body(tls13_context_t *ctx)
                     return rc;
                 }
                 ctx->base.base.state = TLS_STATE_CONNECTED;
+                tls13_cnsa2_mark_handshake_result(ctx);
                 ctx->client_handshake_step = (uint8_t)TLS13_CLIENT_HS_STEP_NONE;
                 NOXTLS_STATE_ENTER(ctx, NOXTLS_STATE_CONNECTED);
                 tls13_handshake_done_release(ctx);
@@ -12708,6 +13726,7 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
     uint8_t session_id_len = 0U;
     uint16_t cipher_suites_len = 0U;
     uint32_t cipher_suites_offset = 0U;
+    uint16_t client_first_suite = 0U;
     uint8_t compression_methods_len = 0U;
     uint8_t saw_key_share_ext = 0U;
     uint8_t key_share_empty_or_invalid = 0U;
@@ -12759,7 +13778,9 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             }
 #if NOXTLS_FEATURE_DTLS
             if((tls13_is_dtls(ctx) != 0) && (record.type == TLS_RECORD_ACK)) {
-                if((record.length > 0U) && (record.data != NULL)) {
+                if((ctx->base.read_connection_epoch == DTLS13_EPOCH_INITIAL) &&
+                   (ctx->base.epoch == DTLS13_EPOCH_INITIAL) &&
+                   (record.length > 0U) && (record.data != NULL)) {
                     tls13_dtls_handle_ack(ctx, record.data, record.length);
                 }
                 (void)noxtls_free(record.data);
@@ -12767,13 +13788,19 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             }
 #endif
             /*
-             * After HelloRetryRequest, the client may still have bogus 0-RTT ApplicationData
-             * in the TCP buffer (sent immediately after the first ClientHello). Skip those
-             * records until the second ClientHello handshake record arrives.
+             * SECURITY (NX-B15): After HelloRetryRequest, skip 0-RTT ApplicationData ONLY
+             * when the client actually offered early_data in CH1, and bound records + bytes.
              */
-            if((ctx->sent_hrr != 0U) && (record.type == TLS_RECORD_APPLICATION_DATA)) {
-                (void)noxtls_free(record.data);
-                continue;
+            if((ctx->sent_hrr != 0U) && (ctx->client_offered_early_data != 0U) &&
+               (record.type == TLS_RECORD_APPLICATION_DATA)) {
+                if((ctx->hs->post_hrr_skipped_app_records < 64U) &&
+                   (record.length <= (uint32_t)NOXTLS_TLS13_SERVER_MAX_EARLY_DATA) &&
+                   (ctx->hs->post_hrr_skipped_app_bytes <= ((uint32_t)NOXTLS_TLS13_SERVER_MAX_EARLY_DATA - record.length))) {
+                    ctx->hs->post_hrr_skipped_app_records += 1U;
+                    ctx->hs->post_hrr_skipped_app_bytes += record.length;
+                    (void)noxtls_free(record.data);
+                    continue;
+                }
             }
             break;
         }
@@ -12799,12 +13826,20 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
         noxtls_return_t rc = noxtls_tls_recv_record(&ctx->base.base, &next_record);
         uint8_t *new_buf = NULL;
         if(rc != NOXTLS_RETURN_SUCCESS) {
+            /* SECURITY (NX-B15): preserve accumulated ClientHello fragments across WANT_READ/WANT_WRITE. */
+            if((ctx->base.base.io_mode == TLS_IO_MODE_NON_BLOCKING) &&
+               ((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE))) {
+                ctx->base.base.pending_client_hello = record.data;
+                ctx->base.base.pending_client_hello_len = assembled_len;
+                return rc;
+            }
             (void)noxtls_free(record.data);
             return rc;
         }
-        if((next_record.length > 0U) && (next_record.data == NULL)) {
+        if((next_record.length == 0U) || (next_record.data == NULL)) {
+            (void)noxtls_free(next_record.data);
             (void)noxtls_free(record.data);
-            return NOXTLS_RETURN_FAILED;
+            return NOXTLS_RETURN_BAD_DATA;
         }
         if(next_record.type != TLS_RECORD_HANDSHAKE) {
             (void)noxtls_free(next_record.data);
@@ -12823,9 +13858,7 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             return NOXTLS_RETURN_FAILED;
         }
         record.data = new_buf;
-        if((next_record.length > 0U) && (next_record.data != NULL)) {
-            noxtls_copy_u8(&record.data[assembled_len], (size_t)next_record.length, next_record.data, (size_t)next_record.length);
-        }
+        noxtls_copy_u8(&record.data[assembled_len], (size_t)next_record.length, next_record.data, (size_t)next_record.length);
         assembled_len += next_record.length;
         (void)noxtls_free(next_record.data);
     }
@@ -12931,6 +13964,8 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
         (void)noxtls_free(record.data);
         return NOXTLS_RETURN_BAD_DATA;
     }
+    client_first_suite = (uint16_t)(((uint16_t)record.data[cipher_suites_offset] << 8U) |
+                                    (uint16_t)record.data[cipher_suites_offset + 1U]);
     
     /* Parse and select first supported cipher suite from client's list */
     {
@@ -12953,6 +13988,10 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             noxtls_hash_algos_t hash_algo = NOXTLS_HASH_SHA_256;
             uint32_t hash_len = 0U;
             uint32_t key_len = 0U;
+            /* SECURITY (NX-B43): CNSA 2.0 strict server permits only TLS_AES_256_GCM_SHA384. */
+            if((tls13_cnsa2_strict(ctx) != 0) && (candidate != TLS_CIPHER_SUITE_AES_256_GCM_SHA384)) {
+                continue;
+            }
             /* Mixed TLS 1.2/1.3 allowlists must not select TLS 1.2 suites here. */
             if(tls13_get_cipher_params(candidate, &hash_algo, &hash_len, &key_len) != NOXTLS_RETURN_SUCCESS) {
                 continue;
@@ -13164,6 +14203,22 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
         }
     }
 
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        uint8_t current_offer_valid = (uint8_t)tls13_cnsa2_clienthello_offer_valid(ctx, client_first_suite);
+        if(ctx->sent_hrr != 0U) {
+            current_offer_valid = ((ctx->cnsa2_offer_valid != 0U) && (current_offer_valid != 0U)) ? 1U : 0U;
+        }
+        ctx->cnsa2_offer_valid = current_offer_valid;
+        if((tls13_cnsa2_strict(ctx) != 0) && (ctx->cnsa2_offer_valid == 0U)) {
+            (void)noxtls_tls_send_alert(&ctx->base.base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_ILLEGAL_PARAMETER);
+            ctx->peer_alert_received = 1U;
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+    } else {
+        ctx->cnsa2_offer_valid = 0U;
+    }
+
     /*
      * RFC 8446 4.1.4 / 4.2.8: after a HelloRetryRequest that selected a group, the
      * second ClientHello must carry exactly one KeyShareEntry, for that group.
@@ -13188,10 +14243,16 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
     }
 
     ctx->client_offered_early_data = 0U;
+    ctx->early_data_accepted = 0U;
     {
         tls_extension_t *ext_early = NULL;
         if((noxtls_tls_find_extension(&ctx->hs->client_extensions, TLS_EXTENSION_EARLY_DATA, &ext_early) == NOXTLS_RETURN_SUCCESS) && (ext_early != NULL)) {
             tls_extension_t *ext_cookie_ed = NULL;
+            /* RFC 8446 Section 4.2.10 (NX-B01): early_data in ClientHello MUST be empty (length 0). */
+            if(ext_early->length != 0U) {
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+            }
             /* DTLS: a retransmitted first ClientHello (no cookie) is answered with the HRR again. */
             const int is_second_ch = ((ctx->sent_hrr != 0U) &&
                                       ((tls13_is_dtls(ctx) == 0) ||
@@ -13206,6 +14267,12 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             }
             ctx->client_offered_early_data = 1U;
         }
+    }
+    if((tls13_cnsa2_strict(ctx) != 0) && (ctx->client_offered_early_data != 0U)) {
+        (void)noxtls_tls_send_alert(&ctx->base.base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_ILLEGAL_PARAMETER);
+        ctx->peer_alert_received = 1U;
+        (void)noxtls_free(record.data);
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
     }
 
     /* RFC 8449: client's record_size_limit = max plaintext we may send to client */
@@ -13245,25 +14312,31 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
         int have_psk = ((noxtls_tls_find_extension(&ctx->hs->client_extensions, TLS_EXTENSION_PRE_SHARED_KEY, &ext_psk) == NOXTLS_RETURN_SUCCESS) ? 1 : 0);
         int have_modes = (((noxtls_tls_find_extension(&ctx->hs->client_extensions, TLS_EXTENSION_PSK_KEY_EXCHANGE_MODES, &ext_modes) == NOXTLS_RETURN_SUCCESS)) ? 1 : 0);
         if((have_psk != 0) && (have_modes != 0) && (ext_psk != NULL) && (ext_psk->data != NULL) && (ext_modes != NULL) && (ext_modes->data != NULL)) {
+            tls13_psk_clienthello_t parsed_psk;
             uint16_t identity_index = 0U;
             uint8_t identity_buf[256];
             uint16_t id_len = 0U;
             uint32_t binder_offset = 0U;
             uint16_t binder_loc_len = 0U;
-            uint16_t selected_identity = 0U;
+            uint8_t psk_select_done = 0U;
             noxtls_return_t rc_psk = NOXTLS_RETURN_FAILED;
 
-            uint8_t psk_select_done = 0U;
-            for(identity_index = 0U; psk_select_done == 0U; identity_index += 1U) {
-                id_len = (uint16_t)sizeof(identity_buf);
-                rc_psk = tls13_psk_find_clienthello_binder(record.data, record.length,
-                                                           identity_index,
-                                                           &binder_offset, &binder_loc_len, &selected_identity,
-                                                           identity_buf, &id_len);
-                if(rc_psk != NOXTLS_RETURN_SUCCESS) {
-                    psk_select_done = 1U;
+            rc_psk = tls13_psk_parse_clienthello(record.data, record.length, &parsed_psk);
+            if(rc_psk != NOXTLS_RETURN_SUCCESS) {
+                (void)noxtls_free(record.data);
+                return rc_psk;
+            }
+
+            for(identity_index = 0U; (identity_index < parsed_psk.count) && (psk_select_done == 0U); identity_index += 1U) {
+                id_len = parsed_psk.entries[identity_index].identity_len;
+                binder_offset = parsed_psk.entries[identity_index].binder_offset;
+                binder_loc_len = parsed_psk.entries[identity_index].binder_len;
+                if(id_len > (uint16_t)sizeof(identity_buf)) {
                     continue;
                 }
+                noxtls_copy_u8(identity_buf, sizeof(identity_buf),
+                               &record.data[parsed_psk.entries[identity_index].identity_offset],
+                               (size_t)id_len);
                 /* Try session ticket (resumption) first: identity is 16-byte ticket_id */
                 if(id_len == TLS13_PSK_TICKET_ID_LEN) {
                     /*
@@ -13342,8 +14415,18 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
                             ctx->offered_ticket_identity_len = id_len;
                             tls13_keep_selected_psk_identity(ctx, identity_buf, id_len);
                             if(ticket.single_use != 0U) {
-                                /* No clock: the lifetime cannot be enforced, so the ticket is used once. */
+                                /* Single-use ticket: consume immediately after binder verification (NX-B01). */
                                 tls13_psk_ticket_store_remove(identity_buf, (uint32_t)id_len);
+                            }
+                            /* SECURITY (NX-B01): accept 0-RTT ONLY when explicitly opted in
+                             * (max_early_data_size > 0), first PSK identity (== 0), single-use
+                             * resumption ticket consumed, and not in CNSA 2.0 strict mode. */
+                            if((ctx->max_early_data_size > 0U) &&
+                               (ctx->client_offered_early_data != 0U) &&
+                               (ctx->psk_selected_identity == 0U) &&
+                               (ticket.single_use != 0U) &&
+                               (tls13_cnsa2_strict(ctx) == 0)) {
+                                ctx->early_data_accepted = 1U;
                             }
                             psk_select_done = 1U;
                         }
@@ -13453,6 +14536,11 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
      * - Missing key_share -> missing_extension
      * - Present but empty key_share list -> decode_error
      */
+    if((tls13_configured_hqc_group(ctx) != 0U) &&
+       (ctx->psk_in_use != 0U) && (ctx->psk_use_ecdhe == 0U)) {
+        (void)noxtls_free(record.data);
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+    }
     if(key_share_empty_or_invalid != 0U) {
         (void)noxtls_free(record.data);
         return NOXTLS_RETURN_BAD_DATA;
@@ -13569,6 +14657,23 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
             return NOXTLS_RETURN_FAILED;
         }
 
+        if((cookie_valid == 0U) && (ctx->sent_hrr != 0U)) {
+            /* SECURITY (NX-B09): retransmitted CH1 without a valid cookie after HRR was already
+             * sent. NEVER double-hash the transcript or regenerate the cookie; resend the cached
+             * HRR flight up to a bounded retry count. */
+            if(ctx->hs->dtls_hrr_retransmit_count < 6U) {
+                ctx->hs->dtls_hrr_retransmit_count += 1U;
+                if(ctx->base.flight_buffer_len > 0U) {
+                    (void)noxtls_dtls_answer_repeated_flight(&ctx->base);
+                } else if(ctx->base.cookie_len > 0U) {
+                    (void)tls13_send_hello_retry_request_dtls(ctx, ctx->base.cookie, (uint16_t)ctx->base.cookie_len,
+                                                              ctx->hs->hrr_selected_group, hrr_msg, &hrr_len);
+                }
+            }
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_TIMEOUT;
+        }
+
         if(cookie_valid == 0U) {
             if(noxtls_dtls_generate_cookie(&ctx->base, record.data, record.length, cookie, &cookie_len) != NOXTLS_RETURN_SUCCESS) {
                 (void)noxtls_free(record.data);
@@ -13580,6 +14685,11 @@ noxtls_return_t noxtls_tls13_recv_client_hello(tls13_context_t *ctx)
         }
 
         if((cookie_valid == 0U) || ((need_key_share != 0U) && (has_key_share == 0U))) {
+            if(ctx->sent_hrr != 0U) {
+                /* Already sent HRR once; never double-reset transcript or send a second HRR. */
+                (void)noxtls_free(record.data);
+                return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+            }
             if((has_key_share != 0U) || (need_key_share == 0U)) {
                 selected_group = 0U;
             }
@@ -13635,10 +14745,20 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
     if(ctx->base.base.role != TLS_ROLE_SERVER) {
         return NOXTLS_RETURN_FAILED;
     }
-    /* ServerHello is bounded by NOXTLS_TLS13_SERVER_HELLO_ALLOC (see TLS13_WORKSPACE_FOR). */
-    uint8_t *server_hello = TLS13_WORKSPACE_FOR(ctx, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+    uint32_t server_hello_capacity = NOXTLS_TLS13_SERVER_HELLO_ALLOC;
+#if NOXTLS_FEATURE_HQC
+    const tls13_hqc_group_t *hqc = tls13_hqc_group(ctx->hqc_group);
+    if(hqc != NULL) {
+        /* Keep the largest draft share and remaining extensions in one TLS record. */
+        uint32_t hqc_need = 256U + tls13_hqc_server_share_len(hqc);
+        if(hqc_need > server_hello_capacity) {
+            server_hello_capacity = hqc_need;
+        }
+    }
+#endif
+    uint8_t *server_hello = TLS13_WORKSPACE_FOR(ctx, server_hello_capacity);
     if(server_hello == NULL) {
-        server_hello = (uint8_t*)NOXTLS_MALLOC(NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+        server_hello = (uint8_t*)NOXTLS_MALLOC(server_hello_capacity);
         if(server_hello == NULL) {
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
@@ -13648,7 +14768,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
     
     /* Generate server random */
     if(drbg_instantiate(&drbg_state, DRBG_AES256, NULL, 0, NULL, 0, NULL, 0U) != NOXTLS_RETURN_SUCCESS) {
-        if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+        if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                else {
                    /* MISRA 15.7: no remaining alternative */
                }
@@ -13656,7 +14776,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
     }
     if(drbg_generate(&drbg_state, ctx->hs->server_random, sizeof(ctx->hs->server_random) * 8U, NULL, 0U) != NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_drbg_uninstantiate(&drbg_state);
-        if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+        if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                else {
                    /* MISRA 15.7: no remaining alternative */
                }
@@ -13689,14 +14809,14 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
     }
     
     /* Random (32 bytes) */
-    noxtls_copy_u8(&server_hello[offset], (size_t)NOXTLS_TLS13_SERVER_HELLO_ALLOC - (size_t)(offset), ctx->hs->server_random, (size_t)(TLS_RANDOM_SIZE));
+    noxtls_copy_u8(&server_hello[offset], (size_t)server_hello_capacity - (size_t)(offset), ctx->hs->server_random, (size_t)(TLS_RANDOM_SIZE));
     offset += TLS_RANDOM_SIZE;
     
     /* RFC 8446: echo ClientHello legacy_session_id exactly. */
     server_hello[offset] = ctx->hs->client_legacy_session_id_len;
     offset += 1U;
     if(ctx->hs->client_legacy_session_id_len > 0U) {
-        noxtls_copy_u8(&server_hello[offset], (size_t)NOXTLS_TLS13_SERVER_HELLO_ALLOC - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
+        noxtls_copy_u8(&server_hello[offset], (size_t)server_hello_capacity - (size_t)(offset), ctx->hs->client_legacy_session_id, (size_t)(ctx->hs->client_legacy_session_id_len));
         offset += ctx->hs->client_legacy_session_id_len;
     }
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] server_legacy_session_id_echo_len=%u\n", ctx->hs->client_legacy_session_id_len);
@@ -13739,14 +14859,42 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
         offset += 1U;
     }
 
+#if NOXTLS_FEATURE_HQC
+    if(hqc != NULL) {
+        const tls13_key_share_entry_t *client_share = NULL;
+        const uint16_t share_len = (uint16_t)tls13_hqc_server_share_len(hqc);
+        for(uint32_t i = 0U; i < ctx->hs->client_key_shares_count; ++i) {
+            if(ctx->hs->client_key_shares[i].group == hqc->group) {
+                client_share = &ctx->hs->client_key_shares[i];
+                break;
+            }
+        }
+        if(client_share == NULL) {
+            tls13_release_handshake_buffer_sized(ctx, server_hello, server_hello_capacity);
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
+        noxtls_return_t hqc_rc = tls13_hqc_server_encaps(ctx, client_share, &server_hello[offset + 8U]);
+        if(hqc_rc != NOXTLS_RETURN_SUCCESS) {
+            tls13_release_handshake_buffer_sized(ctx, server_hello, server_hello_capacity);
+            return hqc_rc;
+        }
+        tls13_write_uint16(&server_hello[offset], TLS_EXTENSION_KEY_SHARE);
+        tls13_write_uint16(&server_hello[offset + 2U], (uint16_t)(share_len + 4U));
+        tls13_write_uint16(&server_hello[offset + 4U], hqc->group);
+        tls13_write_uint16(&server_hello[offset + 6U], share_len);
+        offset += 8U + share_len;
+        ctx->selected_kex_group = hqc->group;
+        ctx->selected_kex_is_hybrid = ((hqc->mlkem != NOXTLS_MLKEM_NONE) || (hqc->ecdh_len != 0U)) ? 1U : 0U;
+    } else
+#endif
     if((ctx->psk_in_use == 0U) || (ctx->psk_use_ecdhe != 0U)) {
         tls_ecdhe_context_t *ecdhe_ctx = (tls_ecdhe_context_t*)ctx->hs->ecdhe_ctx;
         uint16_t selected_group = tls13_select_server_group(ctx);
         /* The key share entry is staged behind the ServerHello only when the workspace holds
          * both; a smaller NOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE must not be written past. */
         uint8_t key_share_owned = ((server_hello != ctx->handshake_workspace) ||
-            (TLS13_WORKSPACE_FOR(ctx, (uint32_t)NOXTLS_TLS13_SERVER_HELLO_ALLOC + (uint32_t)NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC) == NULL)) ? 1U : 0U;
-        uint8_t *key_share_entry = (key_share_owned == 0U) ? (&ctx->handshake_workspace[NOXTLS_TLS13_SERVER_HELLO_ALLOC]) : (uint8_t*)NOXTLS_MALLOC(NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
+            (TLS13_WORKSPACE_FOR(ctx, (uint32_t)server_hello_capacity + (uint32_t)NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC) == NULL)) ? 1U : 0U;
+        uint8_t *key_share_entry = (key_share_owned == 0U) ? (&ctx->handshake_workspace[server_hello_capacity]) : (uint8_t*)NOXTLS_MALLOC(NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
         uint32_t key_share_entry_len = NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC;
         const tls13_key_share_entry_t *client_share = NULL;
         uint32_t i = 0U;
@@ -13764,7 +14912,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
 
         if((selected_group == 0U) || (key_share_entry == NULL) || (client_share == NULL)) {
             (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] send_server_hello: no compatible client key_share group found\n");
-            if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                    else {
                        /* MISRA 15.7: no remaining alternative */
                    }
@@ -13785,7 +14933,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                     NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                 }
                 if(server_hello != ctx->handshake_workspace) {
-                    NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                    NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                 } else if(ctx->handshake_workspace != NULL) {
                     noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                 }
@@ -13802,7 +14950,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                         NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                     }
                     if(server_hello != ctx->handshake_workspace) {
-                        NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                        NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                     } else if(ctx->handshake_workspace != NULL) {
                         noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                     }
@@ -13832,7 +14980,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                             NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                         }
                         if(server_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                            NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         }
@@ -13851,7 +14999,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                             NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                         }
                         if(server_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                            NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         }
@@ -13866,7 +15014,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                             NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                         }
                         if(server_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                            NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         }
@@ -13882,7 +15030,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                             NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                         }
                         if(server_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                            NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         }
@@ -13900,7 +15048,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                             NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                         }
                         if(server_hello != ctx->handshake_workspace) {
-                            NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                            NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                         } else if(ctx->handshake_workspace != NULL) {
                             noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                         }
@@ -13935,7 +15083,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                         NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                     }
                     if(server_hello != ctx->handshake_workspace) {
-                        NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                        NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                     } else if(ctx->handshake_workspace != NULL) {
                         noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                     }
@@ -13954,7 +15102,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                         NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                     }
                     if(server_hello != ctx->handshake_workspace) {
-                        NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                        NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                     } else if(ctx->handshake_workspace != NULL) {
                         noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                     }
@@ -13973,7 +15121,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                         NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC);
                     }
                     if(server_hello != ctx->handshake_workspace) {
-                        NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC);
+                        NOXTLS_SECURE_FREE(server_hello, server_hello_capacity);
                     } else if(ctx->handshake_workspace != NULL) {
                         noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE));
                     }
@@ -13997,7 +15145,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
             }
 #else
             if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-            if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+            if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                    else {
                        /* MISRA 15.7: no remaining alternative */
                    }
@@ -14024,7 +15172,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                    (p_len == 0U) || (p_len > NOXTLS_FFDHE8192_P_BYTES) ||
                    (client_share->key_exchange_len > p_len)) {
                     if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                            else {
                                /* MISRA 15.7: no remaining alternative */
                            }
@@ -14034,7 +15182,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
             ffdhe_buf = (uint8_t *)NOXTLS_CALLOC(3U, (size_t)p_len);
             if(ffdhe_buf == NULL) {
                 if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                        else {
                            /* MISRA 15.7: no remaining alternative */
                        }
@@ -14056,7 +15204,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                 if((ffdhe_ss_rc != NOXTLS_RETURN_SUCCESS) || ((4U + p_len) > key_share_entry_len)) {
                     NOXTLS_SECURE_FREE(ffdhe_buf, 3U * p_len);
                     if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                            else {
                                /* MISRA 15.7: no remaining alternative */
                            }
@@ -14081,7 +15229,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                 ecdhe_ctx = (tls_ecdhe_context_t*)NOXTLS_MALLOC(sizeof(tls_ecdhe_context_t));
                 if(ecdhe_ctx == NULL) {
                     if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                            else {
                                /* MISRA 15.7: no remaining alternative */
                            }
@@ -14096,7 +15244,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                     (void)noxtls_tls_ecdhe_context_free(ecdhe_ctx);
                     (void)noxtls_free(ecdhe_ctx);
                     if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                            else {
                                /* MISRA 15.7: no remaining alternative */
                            }
@@ -14108,7 +15256,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
             key_share_entry_len = NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC;
             if(noxtls_tls13_key_share_encode(ecdhe_ctx, key_share_entry, &key_share_entry_len) != NOXTLS_RETURN_SUCCESS) {
                 if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
-                if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+                if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
                        else {
                            /* MISRA 15.7: no remaining alternative */
                        }
@@ -14126,7 +15274,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
         offset += 1U;
         server_hello[offset] = (uint8_t)(key_share_entry_len & 0xFFU);
         offset += 1U;
-        noxtls_copy_u8(&server_hello[offset], (size_t)NOXTLS_TLS13_SERVER_HELLO_ALLOC - (size_t)(offset), key_share_entry, (size_t)(key_share_entry_len));
+        noxtls_copy_u8(&server_hello[offset], (size_t)server_hello_capacity - (size_t)(offset), key_share_entry, (size_t)(key_share_entry_len));
         offset += key_share_entry_len;
         if(key_share_owned != 0U) { NOXTLS_SECURE_FREE(key_share_entry, NOXTLS_TLS13_SERVER_KEY_SHARE_ALLOC); }
     }
@@ -14188,6 +15336,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
             } else {
                 /* RFC 9146 3: the client did not offer a CID, so none is negotiated. */
                 ctx->own_connection_id_len = 0U;
+                ctx->base.own_connection_id_len = 0U;
                 ctx->peer_connection_id_len = 0U;
             }
         } else if((cid_find_rc == NOXTLS_RETURN_SUCCESS) &&
@@ -14197,6 +15346,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
                 ctx->peer_connection_id_len = cid_len;
                 noxtls_copy_u8(ctx->peer_connection_id, sizeof(ctx->peer_connection_id), &ext_cid->data[1], (size_t)(cid_len));
                 ctx->own_connection_id_len = cid_len;
+                ctx->base.own_connection_id_len = cid_len;
                 noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id), ctx->peer_connection_id, (size_t)cid_len);  /* echo for simplicity */
             }
             server_hello[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_CONNECTION_ID >> 8U) & 0xFFU);
@@ -14210,7 +15360,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
             server_hello[offset] = ctx->peer_connection_id_len;
             offset += 1U;
             if(ctx->peer_connection_id_len > 0U) {
-                noxtls_copy_u8(&server_hello[offset], (size_t)NOXTLS_TLS13_SERVER_HELLO_ALLOC - (size_t)(offset), ctx->peer_connection_id, (size_t)(ctx->peer_connection_id_len));
+                noxtls_copy_u8(&server_hello[offset], (size_t)server_hello_capacity - (size_t)(offset), ctx->peer_connection_id, (size_t)(ctx->peer_connection_id_len));
                 offset += ctx->peer_connection_id_len;
             }
         } else if(tls13_is_dtls(ctx) != 0) {
@@ -14257,7 +15407,7 @@ noxtls_return_t noxtls_tls13_send_server_hello(tls13_context_t *ctx)
     stage_t0 = tls13_profile_now_us();
     noxtls_return_t rc = noxtls_tls_send_record(&ctx->base.base, TLS_RECORD_HANDSHAKE, server_hello, offset);
     TLS13_ACCEPT_TIMING(ctx, send_server_hello_record_send_us, tls13_profile_elapsed_us(stage_t0));
-    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, NOXTLS_TLS13_SERVER_HELLO_ALLOC); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
+    if(server_hello != ctx->handshake_workspace) { NOXTLS_SECURE_FREE(server_hello, server_hello_capacity); } else if(ctx->handshake_workspace != NULL) { noxtls_secure_zero((ctx->handshake_workspace), (size_t)(TLS_HANDSHAKE_WORKSPACE_SIZE)); }
            else {
                /* MISRA 15.7: no remaining alternative */
            }
@@ -14297,10 +15447,10 @@ noxtls_return_t noxtls_tls13_send_encrypted_extensions(tls13_context_t *ctx)
     encrypted_extensions[offset] = 0x00U;
     offset += 1U;
     
-    /* Extensions: early_data (0-RTT), RFC 8449 record_size_limit (only if offered by client) */
+    /* Extensions: early_data (0-RTT, RFC 8446 Section 4.2.10 0-byte body), RFC 8449 record_size_limit */
     ext_len = 0U;
-    if((ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U)) {
-        ext_len += 8U;  /* type(2) + length(2) + max_early_data_size(4) */
+    if(ctx->early_data_accepted != 0U) {
+        ext_len += 4U;  /* type(2) + length(2) + empty(0) per RFC 8446 Section 4.2.10 (NX-B01) */
     }
     tls_extension_t *ext_rsl_client = NULL;
     if((ctx->record_size_limit_off == 0U) &&
@@ -14316,22 +15466,14 @@ noxtls_return_t noxtls_tls13_send_encrypted_extensions(tls13_context_t *ctx)
     offset += 1U;
     encrypted_extensions[offset] = (uint8_t)(ext_len & 0xFFU);
     offset += 1U;
-    if((ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U)) {
+    if(ctx->early_data_accepted != 0U) {
         encrypted_extensions[offset] = (uint8_t)(((uint32_t)(uint32_t)TLS_EXTENSION_EARLY_DATA >> 8U) & 0xFFU);
         offset += 1U;
         encrypted_extensions[offset] = (uint8_t)(TLS_EXTENSION_EARLY_DATA & 0xFFU);
         offset += 1U;
         encrypted_extensions[offset] = 0x00U;
         offset += 1U;
-        encrypted_extensions[offset] = 0x04U;
-        offset += 1U;
-        encrypted_extensions[offset] = 0xFFU;
-        offset += 1U;
-        encrypted_extensions[offset] = 0xFFU;
-        offset += 1U;
-        encrypted_extensions[offset] = 0xFFU;
-        offset += 1U;
-        encrypted_extensions[offset] = 0xFFU;
+        encrypted_extensions[offset] = 0x00U;
         offset += 1U;
     }
     if((ctx->record_size_limit_off == 0U) && (ext_rsl_client != NULL)) {
@@ -14485,13 +15627,18 @@ noxtls_return_t noxtls_tls13_send_certificate_request(tls13_context_t *ctx)
         return NOXTLS_RETURN_FAILED;
     }
 #if NOXTLS_TLS_ALGORITHM_FILTER
-    sigalgs_len = 0U;
-    for(i = 0U; i < (uint32_t)(sizeof(s_tls13_cert_req_sigalgs) / sizeof(s_tls13_cert_req_sigalgs[0])); i += 1U) {
-        if(noxtls_tls_signature_scheme_is_available(s_tls13_cert_req_sigalgs[i]) != 0) {
-            sigalgs_len += 2U;
+    if(tls13_cnsa2_strict(ctx) == 0) {
+        sigalgs_len = 0U;
+        for(i = 0U; i < (uint32_t)(sizeof(s_tls13_cert_req_sigalgs) / sizeof(s_tls13_cert_req_sigalgs[0])); i += 1U) {
+            if(noxtls_tls_signature_scheme_is_available(s_tls13_cert_req_sigalgs[i]) != 0) {
+                sigalgs_len += 2U;
+            }
         }
     }
 #endif
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        sigalgs_len = 2U;
+    }
     /*
      * RFC 8446 4.3.2:
      * CertificateRequest includes certificate_request_context and extensions.
@@ -14536,6 +15683,12 @@ noxtls_return_t noxtls_tls13_send_certificate_request(tls13_context_t *ctx)
     cert_req[offset] = (uint8_t)(((uint16_t)sigalgs_len) & 0xFFU);
     offset += 1U;
 
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        cert_req[offset] = (uint8_t)(TLS_SIGSCHEME_MLDSA87 >> 8U);
+        offset += 1U;
+        cert_req[offset] = (uint8_t)TLS_SIGSCHEME_MLDSA87;
+        offset += 1U;
+    } else {
     for(i = 0U; i < (uint32_t)(sizeof(s_tls13_cert_req_sigalgs) / sizeof(s_tls13_cert_req_sigalgs[0])); i += 1U) {
 #if NOXTLS_TLS_ALGORITHM_FILTER
         if(noxtls_tls_signature_scheme_is_available(s_tls13_cert_req_sigalgs[i]) == 0) {
@@ -14546,6 +15699,7 @@ noxtls_return_t noxtls_tls13_send_certificate_request(tls13_context_t *ctx)
         offset += 1U;
         cert_req[offset] = (uint8_t)(s_tls13_cert_req_sigalgs[i] & 0xFFU);
         offset += 1U;
+    }
     }
 
     {
@@ -14614,6 +15768,24 @@ noxtls_return_t noxtls_tls13_send_certificate(tls13_context_t *ctx)
        (ctx->server_cert_len > (uint32_t)TLS_MAX_HANDSHAKE_SIZE)) {
         return NOXTLS_RETURN_FAILED;
     }
+    ctx->cnsa2_local_cert_valid = 0U;
+#if NOXTLS_FEATURE_ML_DSA
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        if((ctx->server_cert_use_mldsa != 0U) &&
+           (ctx->hs->server_private_mldsa_param == NOXTLS_MLDSA_87) &&
+           (tls13_cnsa2_check_local_chain(ctx->server_cert, ctx->server_cert_len,
+                                          ctx->server_cert_chain, ctx->server_cert_chain_len,
+                                          ctx->server_cert_chain_count, X509_EKU_SERVER_AUTH) == NOXTLS_RETURN_SUCCESS)) {
+            ctx->cnsa2_local_cert_valid = 1U;
+        } else if(tls13_cnsa2_strict(ctx) != 0) {
+            return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+        }
+    }
+#else
+    if(tls13_cnsa2_strict(ctx) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
     if((ctx->server_cert_chain_count > 0U) &&
        ((ctx->server_cert_chain == NULL) || (ctx->server_cert_chain_len == NULL))) {
         return NOXTLS_RETURN_FAILED;
@@ -14732,6 +15904,9 @@ noxtls_return_t noxtls_tls13_send_certificate_verify(tls13_context_t *ctx)
         }
     }
 
+    if((tls13_cnsa2_strict(ctx) != 0) && (selected_sig_scheme != TLS_SIGSCHEME_MLDSA87)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     rc = tls13_cv_msg_buf_init(&cv_msg, selected_sig_scheme);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
@@ -14921,6 +16096,10 @@ noxtls_return_t noxtls_tls13_send_certificate_verify(tls13_context_t *ctx)
             return rc;
     }
     (void)tls13_append_handshake_message(ctx, cv_msg.buf, offset);
+    if((tls13_cnsa2_enabled(ctx) != 0) && (selected_sig_scheme == TLS_SIGSCHEME_MLDSA87) &&
+       (ctx->cnsa2_local_cert_valid != 0U)) {
+        ctx->cnsa2_local_cv_valid = 1U;
+    }
     rc = NOXTLS_RETURN_SUCCESS;
 
     tls13_cv_msg_buf_free(&cv_msg);
@@ -15021,12 +16200,13 @@ static noxtls_return_t tls13_recv_client_certificate(tls13_context_t *ctx)
     if(ctx->base.base.role != TLS_ROLE_SERVER) {
         return NOXTLS_RETURN_FAILED;
     }
+    ctx->cnsa2_peer_cert_valid = 0U;
     rc = tls13_recv_handshake_message(ctx, &msg, &msg_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
     }
     if((msg_len == 4U) && (msg[0] == TLS_HANDSHAKE_END_OF_EARLY_DATA) &&
-       (ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U) &&
+       (ctx->early_data_accepted != 0U) &&
        (ctx->end_of_early_data_appended == 0U)) {
         (void)tls13_append_handshake_message(ctx, msg, msg_len);
         (void)noxtls_free(msg);
@@ -15054,15 +16234,31 @@ static noxtls_return_t tls13_recv_client_certificate(tls13_context_t *ctx)
         (void)noxtls_free(msg);
         return NOXTLS_RETURN_FAILED;
     }
+    /* RFC 8446 Section 4.4.2 (NX-B46): client Certificate MUST echo certificate_request_context. */
+    if((ctx_len != ctx->hs->cert_request_context_len) ||
+       ((ctx_len > 0U) && (noxtls_ct_equal(&msg[offset], ctx->hs->cert_request_context, (size_t)ctx_len) == 0))) {
+        (void)noxtls_free(msg);
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+    }
     offset += ctx_len;
     cert_list_len = (uint32_t)(((uint32_t)msg[offset] << 16U) | ((uint32_t)msg[offset + 1U] << 8U) | (uint32_t)msg[offset + 2U]);
     offset += 3U;
     cert_list_start = offset;
+    if((offset + cert_list_len) != msg_len) {
+        (void)noxtls_free(msg);
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
+    }
     if(cert_list_len == 0U) {
         (void)noxtls_free(msg);
+        if(tls13_cnsa2_strict(ctx) != 0) {
+            tls13_send_fatal_alert(ctx, TLS_ALERT_CERTIFICATE_REQUIRED);
+            ctx->peer_alert_received = 1U;
+            ctx->base.base.state = TLS_STATE_CLOSED;
+            return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+        }
         return NOXTLS_RETURN_SUCCESS;  /* Client sent no certificate */
     }
-    if((cert_list_len < 3U) || ((offset + cert_list_len) > msg_len)) {
+    if(cert_list_len < 3U) {
         (void)noxtls_free(msg);
         return NOXTLS_RETURN_FAILED;
     }
@@ -15125,7 +16321,8 @@ static noxtls_return_t tls13_recv_client_certificate(tls13_context_t *ctx)
                         /* Static memory: leaf + intermediates <= NOXTLS_STATIC_CERT_CHAIN_DEPTH_MAX. */
                         rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
                     } else {
-                        rc = noxtls_x509_certificate_chain_add_der_nocopy(&presented_chain, &msg[offset], issuer_len);
+                        rc = noxtls_x509_certificate_chain_add_presented_der_nocopy(&presented_chain,
+                                                                                    &msg[offset], issuer_len);
                     }
                     if(rc == NOXTLS_RETURN_SUCCESS) {
                         offset += issuer_len;
@@ -15155,18 +16352,46 @@ static noxtls_return_t tls13_recv_client_certificate(tls13_context_t *ctx)
                  * (an unconfigured or failed trust-store load must not accept any client).
                  * Only an explicit opt-out skips the chain check.
                  */
-                if(ctx->client_chain_verify_disabled != 0U) {
+                if(tls13_cnsa2_strict(ctx) != 0) {
+                    if(ctx->client_chain_verify_disabled != 0U) {
+                        rc = NOXTLS_RETURN_CERT_VERIFY_FAILED;
+                    } else {
+                        rc = tls13_cnsa2_verify_peer_policy(parsed, &presented_chain,
+                                                            ctx->client_verify_policy, ctx->verify_crl,
+                                                            X509_EKU_CLIENT_AUTH);
+                        if(rc == NOXTLS_RETURN_SUCCESS) {
+                            ctx->cnsa2_peer_cert_valid = 1U;
+                        }
+                    }
+                } else if(ctx->client_chain_verify_disabled != 0U) {
                     rc = NOXTLS_RETURN_SUCCESS;
                 } else if(ctx->client_verify_policy != NULL) {
                     noxtls_x509_verify_policy_t effective = *ctx->client_verify_policy;
-                    if(effective.crl == NULL) {
-                        effective.crl = ctx->verify_crl;
+                    if((effective.required_eku != 0U) &&
+                       (effective.required_eku != X509_EKU_CLIENT_AUTH)) {
+                        rc = NOXTLS_RETURN_INVALID_PARAM;
+                    } else {
+                        /* A TLS client identity must permit id-kp-clientAuth. */
+                        effective.required_eku = X509_EKU_CLIENT_AUTH;
+                        if(effective.crl == NULL) {
+                            effective.crl = ctx->verify_crl;
+                        }
+                        rc = noxtls_x509_verify_cert_with_policy(parsed, &presented_chain,
+                                                                 &effective, NULL);
                     }
-                    rc = noxtls_x509_verify_cert_with_policy(parsed, &presented_chain, &effective, NULL);
                 } else {
                     /* Fails closed (NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED class) with no anchors. */
                     rc = noxtls_x509_verify_client_cert_trust_ex(parsed, &presented_chain,
                                                                  ctx->verify_crl, NULL);
+                }
+                if((rc == NOXTLS_RETURN_SUCCESS) && (tls13_cnsa2_enabled(ctx) != 0) &&
+                   (tls13_cnsa2_strict(ctx) == 0) && (ctx->client_chain_verify_disabled == 0U) &&
+                   (ctx->client_verify_policy != NULL)) {
+                    if(tls13_cnsa2_verify_peer_policy(parsed, &presented_chain,
+                                                      ctx->client_verify_policy, ctx->verify_crl,
+                                                      X509_EKU_CLIENT_AUTH) == NOXTLS_RETURN_SUCCESS) {
+                        ctx->cnsa2_peer_cert_valid = 1U;
+                    }
                 }
                 if(ctx->force_cert_verify_fail != 0U) {
                     rc = NOXTLS_RETURN_CERT_VERIFY_FAILED;
@@ -15224,6 +16449,7 @@ static noxtls_return_t tls13_recv_client_certificate_verify(tls13_context_t *ctx
     if((ctx->base.base.role != TLS_ROLE_SERVER) || (ctx->client_cert_parsed == NULL)) {
         return NOXTLS_RETURN_FAILED;
     }
+    ctx->cnsa2_peer_cv_valid = 0U;
     rc = tls13_recv_handshake_message(ctx, &msg, &msg_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
@@ -15235,9 +16461,13 @@ static noxtls_return_t tls13_recv_client_certificate_verify(tls13_context_t *ctx
 
     sig_scheme = (uint16_t)((uint16_t)(((uint16_t)msg[4] << 8U) | (uint16_t)msg[5]));
     sig_len = (uint16_t)((uint16_t)(((uint16_t)msg[6] << 8U) | (uint16_t)msg[7]));
-    if((8U + (uint32_t)sig_len) > msg_len) {
+    if((tls13_cnsa2_strict(ctx) != 0) && (sig_scheme != TLS_SIGSCHEME_MLDSA87)) {
         (void)noxtls_free(msg);
-        return NOXTLS_RETURN_FAILED;
+        return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+    }
+    if((8U + (uint32_t)sig_len) != msg_len) {
+        (void)noxtls_free(msg);
+        return NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR;
     }
     /* RFC 8446 section 4.4.3: only schemes listed in our CertificateRequest are acceptable. */
     if(tls13_server_requested_signature_scheme(sig_scheme) == 0) {
@@ -15473,6 +16703,10 @@ static noxtls_return_t tls13_recv_client_certificate_verify(tls13_context_t *ctx
         }
     }
     (void)tls13_append_handshake_message(ctx, msg, msg_len);
+    if((tls13_cnsa2_enabled(ctx) != 0) && (sig_scheme == TLS_SIGSCHEME_MLDSA87) &&
+       (ctx->cnsa2_peer_cert_valid != 0U)) {
+        ctx->cnsa2_peer_cv_valid = 1U;
+    }
     (void)noxtls_free(msg);
 #if !NOXTLS_TLS_RETAIN_PEER_CERT
     /* Client leaf verified: keep only its DER (ctx->client_cert). */
@@ -15510,7 +16744,7 @@ noxtls_return_t noxtls_tls13_recv_finished_client(tls13_context_t *ctx)
      * client sends EndOfEarlyData before its Finished; it is part of the transcript.
      */
     if((msg_len == 4U) && (msg[0] == TLS_HANDSHAKE_END_OF_EARLY_DATA) &&
-       (ctx->psk_in_use != 0U) && (ctx->client_offered_early_data != 0U) &&
+       (ctx->early_data_accepted != 0U) &&
        (ctx->end_of_early_data_appended == 0U)) {
         (void)tls13_append_handshake_message(ctx, msg, msg_len);
         (void)noxtls_free(msg);
@@ -15525,6 +16759,11 @@ noxtls_return_t noxtls_tls13_recv_finished_client(tls13_context_t *ctx)
     if((msg_len < 4U) || (msg[0] != TLS_HANDSHAKE_FINISHED)) {
         if(msg != NULL) { (void)noxtls_free(msg); }
         return NOXTLS_RETURN_BAD_DATA;
+    }
+    /* SECURITY (NX-B10): RFC 8446 Section 5.1 — Finished must end at a record boundary. */
+    if((tls13_is_dtls(ctx) == 0) && (ctx->handshake_buffer_pos < ctx->handshake_buffer_len)) {
+        (void)noxtls_free(msg);
+        return NOXTLS_RETURN_TLS_ERROR;
     }
     {
         noxtls_hash_algos_t hash_algo = NOXTLS_HASH_SHA_256;
@@ -15955,11 +17194,20 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
        (ctx->server_handshake_step == (uint8_t)TLS13_SERVER_HS_STEP_NONE)) {
         return NOXTLS_RETURN_SUCCESS;
     }
+    if(ctx->base.base.state == TLS_STATE_CLOSED) {
+        return NOXTLS_RETURN_FAILED;
+    }
     if(ctx->hs == NULL) {
         return NOXTLS_RETURN_FAILED;
     }
 
     if((ctx->server_handshake_step == (uint8_t)TLS13_SERVER_HS_STEP_NONE) || (ctx->base.base.state != TLS_STATE_HANDSHAKING)) {
+        ctx->cnsa2_established = 0U;
+        ctx->cnsa2_offer_valid = 0U;
+        ctx->cnsa2_peer_cert_valid = 0U;
+        ctx->cnsa2_local_cert_valid = 0U;
+        ctx->cnsa2_peer_cv_valid = 0U;
+        ctx->cnsa2_local_cv_valid = 0U;
         s_tls13_last_accept_fail_step[0] = (uint8_t)'\0';
 #if NOXTLS_TLS13_ACCEPT_TIMING
         noxtls_secure_zero((&ctx->last_accept_timing), (sizeof(ctx->last_accept_timing)));
@@ -16104,7 +17352,9 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
                     TLS13_ACCEPT_TIMING(ctx, total_us, tls13_profile_elapsed_us(accept_t0));
                     return rc;
                 }
-                if(ctx->request_client_auth != 0U) {
+                /* RFC 8446 Section 4.3.2 (NX-B13): CertificateRequest MUST NOT be sent when
+                 * authenticating with a PSK. */
+                if((ctx->request_client_auth != 0U) && (ctx->psk_in_use == 0U)) {
                     ctx->server_handshake_step = (uint8_t)(TLS13_SERVER_HS_STEP_SEND_CERTIFICATE_REQUEST);
                 } else if(ctx->psk_in_use == 0U) {
                     ctx->server_handshake_step = (uint8_t)(TLS13_SERVER_HS_STEP_SEND_CERTIFICATE);
@@ -16190,7 +17440,7 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
                     TLS13_ACCEPT_TIMING(ctx, total_us, tls13_profile_elapsed_us(accept_t0));
                     return rc;
                 }
-                ctx->server_handshake_step = (ctx->request_client_auth != 0U) ?
+                ctx->server_handshake_step = ((ctx->request_client_auth != 0U) && (ctx->psk_in_use == 0U)) ?
                     (uint8_t)TLS13_SERVER_HS_STEP_RECV_CLIENT_CERTIFICATE :
                     (uint8_t)TLS13_SERVER_HS_STEP_RECV_FINISHED;
                 break;
@@ -16284,6 +17534,14 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
 #endif
 
             case (uint8_t)TLS13_SERVER_HS_STEP_INSTALL_CLIENT_APP_READ_KEYS:
+                tls13_cnsa2_mark_handshake_result(ctx);
+                if((tls13_cnsa2_strict(ctx) != 0) && (ctx->cnsa2_established == 0U)) {
+                    tls13_send_fatal_alert(ctx, TLS_ALERT_HANDSHAKE_FAILURE);
+                    ctx->peer_alert_received = 1U;
+                    ctx->base.base.state = TLS_STATE_CLOSED;
+                    TLS13_ACCEPT_TIMING(ctx, total_us, tls13_profile_elapsed_us(accept_t0));
+                    return NOXTLS_RETURN_CERT_VERIFY_FAILED;
+                }
                 step_t0 = tls13_profile_now_us();
                 rc = tls13_install_client_application_read_keys(ctx);
                 TLS13_ACCEPT_TIMING(ctx, install_client_application_read_keys_us, tls13_profile_elapsed_us(step_t0));
@@ -16296,7 +17554,7 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
                 break;
 
             case (uint8_t)TLS13_SERVER_HS_STEP_SEND_NEW_SESSION_TICKET:
-                if((tls13_is_dtls(ctx) == 0)) {
+                if((tls13_is_dtls(ctx) == 0) && (tls13_cnsa2_strict(ctx) == 0)) {
                     step_t0 = tls13_profile_now_us();
                     rc = tls13_send_new_session_ticket(ctx);
                     TLS13_ACCEPT_TIMING(ctx, send_new_session_ticket_us, tls13_profile_elapsed_us(step_t0));
@@ -16308,6 +17566,7 @@ static noxtls_return_t tls13_accept_body(tls13_context_t *ctx)
                     TLS13_ACCEPT_TIMING(ctx, send_new_session_ticket_us, 0U);
                 }
                 ctx->base.base.state = TLS_STATE_CONNECTED;
+                tls13_cnsa2_mark_handshake_result(ctx);
                 ctx->server_handshake_step = (uint8_t)(TLS13_SERVER_HS_STEP_NONE);
                 NOXTLS_STATE_ENTER(ctx, NOXTLS_STATE_CONNECTED);
                 tls13_handshake_done_release(ctx);
@@ -16455,6 +17714,9 @@ static noxtls_return_t tls13_dtls13_send_request_connection_id_body(tls13_contex
     if(ctx == NULL) {
         return NOXTLS_RETURN_NULL;
     }
+    if(tls13_cnsa2_enabled(ctx) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     if((tls13_is_dtls(ctx) == 0) || (ctx->base.base.state != TLS_STATE_CONNECTED)) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -16535,6 +17797,7 @@ static noxtls_return_t tls13_dtls13_send_new_connection_id_body(tls13_context_t 
     if(usage == 0U) {
         noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id), cid, (size_t)cid_len);
         ctx->own_connection_id_len = cid_len;
+        ctx->base.own_connection_id_len = cid_len;
         tls13_dtls_own_cid_pool_clear(ctx);
     } else {
         /* MISRA 15.7: final else path */
@@ -16628,6 +17891,7 @@ static noxtls_return_t tls13_dtls13_send_new_connection_ids_body(tls13_context_t
     if((usage == 0U) && (send_count > 0U)) {
         noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id), generated[0], (size_t)cid_len);
         ctx->own_connection_id_len = cid_len;
+        ctx->base.own_connection_id_len = cid_len;
         tls13_dtls_own_cid_pool_clear(ctx);
         for(uint8_t i = 1U; i < send_count; i += 1U) {
             (void)tls13_dtls_own_cid_pool_add(ctx, generated[i], cid_len);
@@ -16717,6 +17981,7 @@ noxtls_return_t noxtls_dtls13_set_own_connection_id(tls13_context_t *ctx, const 
     }
     noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id), cid, (size_t)cid_len);
     ctx->own_connection_id_len = cid_len;
+    ctx->base.own_connection_id_len = cid_len;
     ctx->own_connection_id_fixed = 1U;
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -16866,10 +18131,13 @@ static noxtls_return_t tls13_release_handshake_state_body(tls13_context_t *ctx)
         return NOXTLS_RETURN_BAD_STATE;
     }
 #if NOXTLS_FEATURE_DTLS
-    if((tls13_is_dtls(ctx) != 0) && (ctx->base.base.role == TLS_ROLE_CLIENT) && (ctx->hs != NULL) &&
-       (ctx->base.flight_buffer_len != 0U) && (ctx->base.retransmit_exhausted == 0U)) {
-        /* RFC 9147 5.8: the final flight may still have to be retransmitted. */
-        return NOXTLS_RETURN_BAD_STATE;
+    /* SECURITY (NX-B08): protect both client and server from freeing ctx->hs while a
+     * handshake flight can still be retransmitted; clear any exhausted flight before release. */
+    if((tls13_is_dtls(ctx) != 0) && (ctx->hs != NULL) && (ctx->base.flight_buffer_len != 0U)) {
+        if(ctx->base.retransmit_exhausted == 0U) {
+            return NOXTLS_RETURN_BAD_STATE;
+        }
+        noxtls_dtls_flight_reset(&ctx->base);
     }
 #endif
 #if NOXTLS_CONN_MEMORY
@@ -17022,14 +18290,12 @@ static noxtls_return_t tls13_recv_body(tls13_context_t *ctx, uint8_t *data, uint
             return NOXTLS_RETURN_FAILED;
         }
 #if NOXTLS_FEATURE_DTLS
-        if((tls13_is_dtls(ctx) != 0) && (record.type != TLS_RECORD_ACK) &&
+        if((tls13_is_dtls(ctx) != 0) &&
            ((record.type < DTLS13_UNIFIED_FIRST_BYTE_MIN) || (record.type > DTLS13_UNIFIED_FIRST_BYTE_MAX))) {
             /*
-             * RFC 9147 4.5.2: once the handshake is complete every DTLS 1.3 record other than
-             * an ACK is a DTLSCiphertext. An unprotected alert, handshake, application-data or
-             * ChangeCipherSpec record cannot be authenticated, so it is an invalid record:
-             * discard it silently, exactly like a record that fails deprotection, so a forged
-             * or corrupted datagram cannot end the association.
+             * RFC 9147 4.5.2 (NX-B07): once the handshake is complete EVERY DTLS 1.3 record
+             * (including ACKs) MUST be a DTLSCiphertext. Any unprotected record cannot be
+             * authenticated and is discarded silently.
              */
             (void)noxtls_free(record.data);
             *len = 0U;
@@ -17062,28 +18328,14 @@ static noxtls_return_t tls13_recv_body(tls13_context_t *ctx, uint8_t *data, uint
             ctx->base.base.state = TLS_STATE_CLOSED;
             return NOXTLS_RETURN_FAILED;
         }
-#if NOXTLS_FEATURE_DTLS
-        if((tls13_is_dtls(ctx) != 0) && (record.type == TLS_RECORD_ACK)) {
-            if((record.length > 0U) && (record.data != NULL)) {
-                tls13_dtls_handle_ack(ctx, record.data, record.length);
-            }
-            (void)noxtls_free(record.data);
-            continue;
-        }
-#endif
         if(record.type == TLS_RECORD_ALERT) {
-            if(record.length < 2U) {
-                (void)noxtls_free(record.data);
-                tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
-                ctx->peer_alert_received = 1U;
-                ctx->base.base.state = TLS_STATE_CLOSED;
-                return NOXTLS_RETURN_FAILED;
-            }
-            tls13_note_peer_alert(ctx, record.data, record.length);
+            /* SECURITY (NX-B11): on an established TLS 1.3 connection all alerts MUST be
+             * encrypted inside TLSInnerPlaintext; reject plaintext outer alerts with
+             * fatal unexpected_message to block unauthenticated close_notify truncation. */
             (void)noxtls_free(record.data);
-            ctx->peer_alert_received = 1U;
+            tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
             ctx->base.base.state = TLS_STATE_CLOSED;
-            return NOXTLS_RETURN_FAILED;
+            return NOXTLS_RETURN_TLS_ERROR;
         }
 #if NOXTLS_FEATURE_DTLS
         if((tls13_is_dtls(ctx) != 0) && (record.type >= 0x20U) && (record.type <= 0x3FU)) {
@@ -17143,8 +18395,35 @@ static noxtls_return_t tls13_recv_body(tls13_context_t *ctx, uint8_t *data, uint
                 rec_epoch = (uint16_t)(rec_epoch - (DTLS13_UNIFIED_EPOCH_MASK + 1U));
             }
             rec_seq = (ctx->base.read_seq_num > 0U) ? (ctx->base.read_seq_num - 1U) : 0U;
+            /* SECURITY (NX-B45): enforce RFC 8449 record_size_limit on DTLS 1.3 inner plaintext. */
+            if((plain_len + 1U) > tls13_rx_inner_limit(ctx)) {
+                if(plain != data) {
+                    noxtls_secure_zero(plain, (size_t)plain_len);
+                }
+                if(owned_plain != NULL) {
+                    (void)noxtls_free(owned_plain);
+                }
+                tls13_send_handshake_alert_for_error(ctx, NOXTLS_RETURN_RECORD_OVERFLOW);
+                ctx->base.base.state = TLS_STATE_CLOSED;
+                return NOXTLS_RETURN_RECORD_OVERFLOW;
+            }
             *len = plain_len;
             if(content_type == TLS_RECORD_APPLICATION_DATA) {
+                /* SECURITY (NX-B45): bound consecutive empty application-data records in DTLS 1.3. */
+                if(plain_len == 0U) {
+                    if(owned_plain != NULL) {
+                        (void)noxtls_free(owned_plain);
+                    }
+                    ctx->empty_record_count += 1U;
+                    if(ctx->empty_record_count > TLS_MAX_EMPTY_RECORDS) {
+                        tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
+                        ctx->base.base.state = TLS_STATE_CLOSED;
+                        return NOXTLS_RETURN_FAILED;
+                    }
+                    continue;
+                }
+                ctx->empty_record_count = 0U;
+                ctx->warning_alert_count = 0U;
                 ctx->post_hs_msg_count = 0U;
                 if(plain != data) {
                     uint32_t take = out_capacity;
@@ -17404,6 +18683,17 @@ static noxtls_return_t tls13_recv_body(tls13_context_t *ctx, uint8_t *data, uint
                     return rc;
                 }
 
+                /* SECURITY (NX-B10): RFC 8446 Section 5.1 — KeyUpdate triggers a key change and
+                 * MUST unconditionally end at a record boundary (no trailing bytes in the buffer,
+                 * even if the same record completed an earlier fragmented handshake message). */
+                if((tls13_is_dtls(ctx) == 0) && (hs_msg[0] == TLS_HANDSHAKE_KEY_UPDATE) &&
+                   (ctx->handshake_buffer_pos < ctx->handshake_buffer_len)) {
+                    (void)noxtls_free(hs_msg);
+                    tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
+                    ctx->base.base.state = TLS_STATE_CLOSED;
+                    return NOXTLS_RETURN_TLS_ERROR;
+                }
+
                 rc = tls13_handle_post_handshake_message(ctx, hs_msg, hs_msg_len);
                 (void)noxtls_free(hs_msg);
                 if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -17418,18 +18708,18 @@ static noxtls_return_t tls13_recv_body(tls13_context_t *ctx, uint8_t *data, uint
             uint8_t alert_level = 0U;
             uint8_t alert_desc = 0U;
             uint32_t alert_len = msg_len;
-            if(alert_len >= 2U) {
+            if(alert_len == 2U) {
                 alert_level = msg[0];
                 alert_desc = msg[1];
+                tls13_note_peer_alert(ctx, msg, msg_len);
             }
-
-            tls13_note_peer_alert(ctx, msg, msg_len);
             if(msg_owned != NULL) {
                 (void)noxtls_free(msg_owned);
                 msg_owned = NULL;
             }
             msg = NULL;
-            if(alert_len < 2U) {
+            /* SECURITY (NX-B11): require exact 2-byte alert length (reject truncated & coalesced). */
+            if(alert_len != 2U) {
                 tls13_send_fatal_alert(ctx, TLS_ALERT_UNEXPECTED_MESSAGE);
                 ctx->peer_alert_received = 1U;
                 ctx->base.base.state = TLS_STATE_CLOSED;
@@ -17573,6 +18863,21 @@ noxtls_return_t noxtls_tls13_send_early_data(tls13_context_t *ctx, const uint8_t
     rc = tls13_send_early_data_body(ctx, data, len);
     TLS13_SCOPE_END(ctx);
     return rc;
+}
+
+noxtls_return_t noxtls_tls13_set_max_early_data_size(tls13_context_t *ctx, uint32_t max_size)
+{
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(ctx->base.base.role != TLS_ROLE_SERVER) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((tls13_cnsa2_strict(ctx) != 0) && (max_size != 0U)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    ctx->max_early_data_size = max_size;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 noxtls_return_t noxtls_tls13_send(tls13_context_t *ctx, const uint8_t *data, uint32_t len)

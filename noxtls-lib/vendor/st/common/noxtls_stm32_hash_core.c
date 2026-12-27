@@ -8,8 +8,10 @@
 *****************************************************************************/
 
 #include <stddef.h>
+#include <stdint.h>
 
-#include "vendor/st/common/noxtls_stm32_hash_core.h"
+#include "noxtls_stm32_hash_core.h"
+#include "noxtls_ct.h"
 
 static const uint32_t s_sha256_k[NOXTLS_STM32_SHA256_ROUND_COUNT] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -88,6 +90,7 @@ noxtls_return_t noxtls_stm32_hash_core_sha256_round(noxtls_sha_ctx_t *ctx,
     ctx->u.md32.h[6] += g;
     ctx->u.md32.h[7] += h;
 
+    noxtls_secure_zero(w, sizeof(w));
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -100,9 +103,12 @@ noxtls_return_t noxtls_stm32_hash_core_sha256_blocks(noxtls_sha_ctx_t *ctx,
     if((ctx == NULL) || (input == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if(block_count > (UINT32_MAX / 64u)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     for(i = 0u; i < block_count; i += 1U) {
-        noxtls_return_t rc = noxtls_stm32_hash_core_sha256_round(ctx, &input[(i * 64u)]);
+        noxtls_return_t rc = noxtls_stm32_hash_core_sha256_round(ctx, &input[(size_t)i * 64u]);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }

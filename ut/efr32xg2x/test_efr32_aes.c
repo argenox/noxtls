@@ -425,6 +425,37 @@ REGISTER_TEST(test_aes_cbc_composed_from_ecb)
     return 0;
 }
 
+REGISTER_TEST(test_aes_cbc_composed_in_place_matches_software)
+{
+    static const uint32_t lens[] = { 32U, 64U, 288U };
+    uint32_t i;
+
+    ut_setup();
+    noxtls_efr32_aes_set_cbc_native(0U);
+    (void)ut_hex(s_c_key, g_ut_ram.aux);
+    for (i = 0U; i < (sizeof(lens) / sizeof(lens[0])); i++) {
+        uint32_t n = lens[i];
+
+        ut_fill(g_ut_ram.in, n, i + 11U);
+        (void)memcpy(g_ut_ram.out, g_ut_ram.in, n);
+        ut_fill(g_ut_ram.aux2, 16U, 0x33U);
+        (void)memcpy(&g_ut_ram.aux2[32], g_ut_ram.aux2, 16U);
+        /* In-place composed CBC encrypt. */
+        UTNOX_EQUALS(noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_CBC, 0U, g_ut_ram.aux, 16U, g_ut_ram.aux2,
+                                            g_ut_ram.out, g_ut_ram.out, n), NOXTLS_RETURN_SUCCESS);
+        ut_ref(1U, 0U, g_ut_ram.aux, 16U, &g_ut_ram.aux2[32], g_ut_ram.in, &g_ut_ram.aux2[512], n);
+        UTNOX_MEM_EQUAL(g_ut_ram.out, &g_ut_ram.aux2[512], n);
+        /* In-place composed CBC decrypt (NX-B37). */
+        (void)memcpy(g_ut_ram.aux2, &g_ut_ram.aux2[32], 16U);
+        UTNOX_EQUALS(noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_CBC, 1U, g_ut_ram.aux, 16U, g_ut_ram.aux2,
+                                            g_ut_ram.out, g_ut_ram.out, n), NOXTLS_RETURN_SUCCESS);
+        UTNOX_MEM_EQUAL(g_ut_ram.out, g_ut_ram.in, n);
+    }
+    noxtls_efr32_aes_set_cbc_native(1U);
+    UTNOX_IS_TRUE(ut_clean() != 0U);
+    return 0;
+}
+
 REGISTER_TEST(test_aes_unreachable_buffers_are_bounced)
 {
     uint8_t in[300];
@@ -483,23 +514,49 @@ REGISTER_TEST(test_aes_misaligned_buffers_are_bounced_when_alignment_required)
     return 0;
 }
 
+static uint32_t s_ut_se_saw_aes_held;
+
+static bool ut_check_aes_free_se_try(void)
+{
+    /* During SEMAILBOX acquisition for DPA mask seeding, RADIOAES must NOT be held (NX-B36). */
+    if (noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 1U) == 0U) {
+        s_ut_se_saw_aes_held++;
+    } else {
+        (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
+    }
+    return true;
+}
+
+static void ut_check_aes_free_se_rel(void)
+{
+}
+
 REGISTER_TEST(test_aes_masking_engine_gets_a_fresh_mask_word)
 {
+    noxtls_efr32_engine_lock_t lock = { NULL, NULL, ut_check_aes_free_se_try, ut_check_aes_free_se_rel };
     uint32_t first;
+    uint32_t second;
 
     ut_setup();
+    s_ut_se_saw_aes_held = 0U;
+    UTNOX_EQUALS(noxtls_efr32_engine_lock_bind(&lock), NOXTLS_RETURN_SUCCESS);
     ut_set_caps(NOXTLS_EFR32_INCL_AES, 0x05030127U, 0x80U);
     UTNOX_EQUALS(noxtls_efr32_aes_caps()->masking, 0U);
     (void)ut_hex(s_c_key, g_ut_ram.aux);
     UTNOX_EQUALS(noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_ECB, 0U, g_ut_ram.aux, 16U, NULL, g_ut_ram.in, g_ut_ram.out, 16U), NOXTLS_RETURN_SUCCESS);
     UTNOX_EQUALS(noxtls_efr32_aes_caps()->masking, 1U);
+    UTNOX_EQUALS(s_ut_se_saw_aes_held, 0U);
     UTNOX_EQUALS(g_ut.aes_mask_seen & NOXTLS_EFR32_AES_MASK_TOP_BIT, NOXTLS_EFR32_AES_MASK_TOP_BIT);
     first = g_ut.aes_mask_seen;
     UTNOX_EQUALS(g_ut.se_cmds, 1U);
     UTNOX_EQUALS(noxtls_efr32_aes_crypt(NOXTLS_EFR32_AES_ECB, 0U, g_ut_ram.aux, 16U, NULL, g_ut_ram.in, g_ut_ram.out, 16U), NOXTLS_RETURN_SUCCESS);
-    UTNOX_NOT_EQUALS(g_ut.aes_mask_seen, first);
+    second = g_ut.aes_mask_seen;
+    UTNOX_NOT_EQUALS(second, first);
+    /* Mask refresh must be unpredictable, not a +1 counter (NX-B36). */
+    UTNOX_NOT_EQUALS(second, (first + 1U) | NOXTLS_EFR32_AES_MASK_TOP_BIT);
     /* Seeded once. */
     UTNOX_EQUALS(g_ut.se_cmds, 1U);
+    UTNOX_EQUALS(noxtls_efr32_engine_lock_bind(NULL), NOXTLS_RETURN_SUCCESS);
     UTNOX_IS_TRUE(ut_clean() != 0U);
     return 0;
 }

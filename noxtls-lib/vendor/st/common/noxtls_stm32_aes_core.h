@@ -84,4 +84,15 @@ noxtls_return_t noxtls_stm32_aes_core_decrypt_block(noxtls_stm32_accel_family_t 
  */
 int noxtls_stm32_cryp_ip_present(noxtls_stm32_accel_family_t family);
 
+/**
+ * @brief Non-blocking atomic lock for the STM32 CRYP peripheral shared by ECB and GCM.
+ * @return 1 if acquired, 0 if contended (caller should return NOXTLS_RETURN_NOT_SUPPORTED).
+ */
+int noxtls_stm32_cryp_try_lock(void);
+
+/**
+ * @brief Release the STM32 CRYP peripheral lock.
+ */
+void noxtls_stm32_cryp_unlock(void);
+
 #endif /* NOXTLS_STM32_AES_CORE_H_ */

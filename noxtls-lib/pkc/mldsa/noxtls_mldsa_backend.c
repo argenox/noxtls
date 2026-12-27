@@ -163,6 +163,17 @@ noxtls_return_t noxtls_mldsa_backend_keygen(const noxtls_mldsa_param_spec_t *spe
  * @param[out] accepted 1 when the attempt produced a valid signature.
  * @return NOXTLS_RETURN_SUCCESS (check *accepted) or a hashing error.
  */
+static uint32_t mldsa_backend_ct_barrier_u32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
 static noxtls_return_t mldsa_sign_attempt(const noxtls_mldsa_param_spec_t *spec,
                                           const uint8_t *secret_key,
                                           const uint8_t mu[NOXTLS_MLDSA_MUBYTES],
@@ -180,15 +191,19 @@ static noxtls_return_t mldsa_sign_attempt(const noxtls_mldsa_param_spec_t *spec,
     uint8_t *zsig = &signature[spec->ctilde_len];
     uint8_t *hsig = &signature[spec->ctilde_len + (spec->l * spec->poly_z_bytes)];
     uint8_t w1buf[192];
+    uint8_t hbuf[81];
     noxtls_sha3_ctx_t ctx;
     uint32_t i = 0U;
     uint32_t j = 0U;
     uint32_t c = 0U;
     uint32_t n = 0U;
-    uint32_t ok = 1U;
+    uint32_t reject = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     *accepted = 0U;
+    if(spec->omega > 80U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
 
     /* w = NTT^-1(A o NTT(y)), column by column so y_j is generated once. */
     for(i = 0U; i < spec->k; i += 1U) {
@@ -237,8 +252,8 @@ static noxtls_return_t mldsa_sign_attempt(const noxtls_mldsa_param_spec_t *spec,
     }
     noxtls_mldsa_poly_ntt(chat);
 
-    /* z = y + c*s1, checked and encoded polynomial by polynomial. */
-    for(j = 0U; (ok != 0U) && (j < spec->l); j += 1U) {
+    /* z = y + c*s1: evaluate all l polynomials unconditionally per attempt (NX-B24). */
+    for(j = 0U; j < spec->l; j += 1U) {
         noxtls_mldsa_polyeta_unpack(spec, t1, &secret_key[noxtls_mldsa_sk_s1_offset(spec, j)]);
         noxtls_mldsa_poly_ntt(t1);
         noxtls_mldsa_poly_pointwise_montgomery(t1, chat, t1);
@@ -249,21 +264,28 @@ static noxtls_return_t mldsa_sign_attempt(const noxtls_mldsa_param_spec_t *spec,
         }
         noxtls_mldsa_poly_add(t1, t2);
         noxtls_mldsa_poly_reduce(t1);
-        if(noxtls_mldsa_poly_chknorm(t1, spec->gamma1 - spec->beta) != 0U) {
-            ok = 0U;
-        } else {
-            noxtls_mldsa_polyz_pack(spec, &zsig[j * spec->poly_z_bytes], t1);
-        }
+        reject |= noxtls_mldsa_poly_chknorm(t1, spec->gamma1 - spec->beta);
+        noxtls_mldsa_polyz_pack(spec, &zsig[j * spec->poly_z_bytes], t1);
     }
 
-    /* Low-bits check, c*t0 check and hint, row by row. */
+    /* Low-bits check (r0), c*t0 check and hints: evaluate all k rows unconditionally (NX-B24). */
     noxtls_fill_u8(hsig, spec->omega + spec->k, 0U, spec->omega + spec->k);
-    for(i = 0U; (ok != 0U) && (i < spec->k); i += 1U) {
+    noxtls_fill_u8(hbuf, sizeof(hbuf), 0U, sizeof(hbuf));
+    for(i = 0U; i < spec->k; i += 1U) {
         /* t1 <- c*s2 */
         noxtls_mldsa_polyeta_unpack(spec, t1, &secret_key[noxtls_mldsa_sk_s2_offset(spec, i)]);
         noxtls_mldsa_poly_ntt(t1);
         noxtls_mldsa_poly_pointwise_montgomery(t1, chat, t1);
         noxtls_mldsa_poly_invntt_tomont(t1);
+        /* t1 <- r0 = LowBits(w) - c*s2 (FIPS 204 order: check ||r0|| before ||c*t0||). */
+        for(c = 0U; c < NOXTLS_MLDSA_N; c += 1U) {
+            int32_t a0 = 0;
+
+            (void)noxtls_mldsa_decompose(w[i].coeff[c], spec->gamma2, &a0);
+            t1->coeff[c] = noxtls_mldsa_reduce32(a0 - t1->coeff[c]);
+        }
+        reject |= noxtls_mldsa_poly_chknorm(t1, spec->gamma2 - spec->beta);
+
         /* t2 <- c*t0 */
         noxtls_mldsa_bitunpack(t2, &secret_key[noxtls_mldsa_sk_t0_offset(spec, i)],
                                NOXTLS_MLDSA_D, (int32_t)1 << (NOXTLS_MLDSA_D - 1U), 1U);
@@ -271,37 +293,27 @@ static noxtls_return_t mldsa_sign_attempt(const noxtls_mldsa_param_spec_t *spec,
         noxtls_mldsa_poly_pointwise_montgomery(t2, chat, t2);
         noxtls_mldsa_poly_invntt_tomont(t2);
         noxtls_mldsa_poly_reduce(t2);
-        if(noxtls_mldsa_poly_chknorm(t2, spec->gamma2) != 0U) {
-            ok = 0U;
-        }
-        if(ok != 0U) {
-            /* t1 <- r0 = LowBits(w) - c*s2 */
-            for(c = 0U; c < NOXTLS_MLDSA_N; c += 1U) {
-                int32_t a0 = 0;
+        reject |= noxtls_mldsa_poly_chknorm(t2, spec->gamma2);
 
-                (void)noxtls_mldsa_decompose(w[i].coeff[c], spec->gamma2, &a0);
-                t1->coeff[c] = noxtls_mldsa_reduce32(a0 - t1->coeff[c]);
-            }
-            if(noxtls_mldsa_poly_chknorm(t1, spec->gamma2 - spec->beta) != 0U) {
-                ok = 0U;
-            }
-        }
-        for(c = 0U; (ok != 0U) && (c < NOXTLS_MLDSA_N); c += 1U) {
+        for(c = 0U; c < NOXTLS_MLDSA_N; c += 1U) {
             int32_t a0 = 0;
             int32_t a1 = noxtls_mldsa_decompose(w[i].coeff[c], spec->gamma2, &a0);
+            uint32_t h = noxtls_mldsa_make_hint(t1->coeff[c] + t2->coeff[c], a1, spec->gamma2);
+            uint32_t room = mldsa_backend_ct_barrier_u32(((n - spec->omega) >> 31U) & 1U);
+            uint32_t can_write = h & room;
+            uint32_t write_mask = mldsa_backend_ct_barrier_u32(0U - can_write);
+            uint32_t room_mask = 0U - room;
+            uint32_t idx = (n & room_mask) | (spec->omega & ~room_mask);
 
-            if(noxtls_mldsa_make_hint(t1->coeff[c] + t2->coeff[c], a1, spec->gamma2) != 0U) {
-                if(n >= spec->omega) {
-                    ok = 0U;
-                } else {
-                    hsig[n] = (uint8_t)c;
-                    n += 1U;
-                }
-            }
+            hbuf[idx] = (uint8_t)((write_mask & c) | (~write_mask & (uint32_t)hbuf[idx]));
+            n += can_write;
+            reject |= h & (1U ^ room);
         }
         hsig[spec->omega + i] = (uint8_t)n;
     }
-    *accepted = ok;
+    noxtls_copy_u8(hsig, spec->omega, hbuf, spec->omega);
+    noxtls_secure_zero(hbuf, sizeof(hbuf));
+    *accepted = 1U ^ (mldsa_backend_ct_barrier_u32(reject) & 1U);
     return NOXTLS_RETURN_SUCCESS;
 }
 

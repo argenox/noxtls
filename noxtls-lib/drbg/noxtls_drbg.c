@@ -45,6 +45,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <stdlib.h>
+#elif defined(__linux__)
+#include <sys/random.h>
+#endif
 #include "noxtls_ct.h"
 #endif
 /* On Zephyr, no unistd/fcntl - entropy via noxtls_drbg_set_entropy_callback only */
@@ -70,62 +75,78 @@ typedef NTSTATUS (WINAPI *BCryptOpenAlgorithmProviderFunc)(BCRYPT_ALG_HANDLE*, L
 typedef NTSTATUS (WINAPI *BCryptGenRandomFunc)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG);
 typedef NTSTATUS (WINAPI *BCryptCloseAlgorithmProviderFunc)(BCRYPT_ALG_HANDLE, ULONG);
 
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800U
+#endif
+
 static HMODULE g_bcrypt_dll = NULL;
 static BCryptOpenAlgorithmProviderFunc g_BCryptOpenAlgorithmProvider = NULL;
 static BCryptGenRandomFunc g_BCryptGenRandom = NULL;
 static BCryptCloseAlgorithmProviderFunc g_BCryptCloseAlgorithmProvider = NULL;
 static BCRYPT_ALG_HANDLE g_bcrypt_alg_handle = NULL;
-static uint8_t g_bcrypt_initialized = 0U;
+static INIT_ONCE g_bcrypt_init_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK init_bcrypt_once(PINIT_ONCE init_once, PVOID param, PVOID *context)
+{
+    HMODULE dll = NULL;
+    BCryptOpenAlgorithmProviderFunc fn_open = NULL;
+    BCryptGenRandomFunc fn_gen = NULL;
+    BCryptCloseAlgorithmProviderFunc fn_close = NULL;
+    BCRYPT_ALG_HANDLE alg = NULL;
+
+    (void)init_once;
+    (void)param;
+    (void)context;
+
+    /* Load bcrypt.dll strictly from System32 to avoid DLL search-order hijacking. */
+    dll = LoadLibraryExA("bcrypt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (dll == NULL) {
+        return TRUE;
+    }
+
+#ifdef _MSC_VER
+    NOXTLS_MSVC_WARNING_PUSH
+    __pragma(warning(disable: 4191))
+#endif
+    fn_open = (BCryptOpenAlgorithmProviderFunc)
+        GetProcAddress(dll, "BCryptOpenAlgorithmProvider");
+    fn_gen = (BCryptGenRandomFunc)
+        GetProcAddress(dll, "BCryptGenRandom");
+    fn_close = (BCryptCloseAlgorithmProviderFunc)
+        GetProcAddress(dll, "BCryptCloseAlgorithmProvider");
+#ifdef _MSC_VER
+    NOXTLS_MSVC_WARNING_POP
+#endif
+
+    if ((fn_open == NULL) || (fn_gen == NULL) || (fn_close == NULL)) {
+        FreeLibrary(dll);
+        return TRUE;
+    }
+
+    if (fn_open(&alg, BCRYPT_RNG_ALGORITHM, NULL, 0) != 0) {
+        FreeLibrary(dll);
+        return TRUE;
+    }
+
+    g_bcrypt_dll = dll;
+    g_BCryptOpenAlgorithmProvider = fn_open;
+    g_BCryptGenRandom = fn_gen;
+    g_BCryptCloseAlgorithmProvider = fn_close;
+    g_bcrypt_alg_handle = alg;
+    return TRUE;
+}
 
 /**
- * @brief Dynamically loads bcrypt.dll and opens the CNG RNG algorithm provider.
+ * @brief Dynamically loads bcrypt.dll and opens the CNG RNG algorithm provider once, thread-safely.
  *
  * @return 1 if @ref get_entropy_windows_bcrypt may use BCrypt; 0 on load or open failure.
  */
 static int init_bcrypt(void)
 {
-    if (g_bcrypt_initialized != 0U) {
-        return (g_bcrypt_alg_handle != NULL) ? 1 : 0;
-    }
-    
-    g_bcrypt_initialized = 1U;
-    
-    /* Load bcrypt.dll */
-    g_bcrypt_dll = LoadLibraryA("bcrypt.dll");
-    if (g_bcrypt_dll == NULL) {
+    if (InitOnceExecuteOnce(&g_bcrypt_init_once, init_bcrypt_once, NULL, NULL) == 0) {
         return 0;
     }
-    
-    /* Get function pointers */
-#ifdef _MSC_VER
-    NOXTLS_MSVC_WARNING_PUSH
-    __pragma(warning(disable: 4191))
-#endif
-    g_BCryptOpenAlgorithmProvider = (BCryptOpenAlgorithmProviderFunc)
-        GetProcAddress(g_bcrypt_dll, "BCryptOpenAlgorithmProvider");
-    g_BCryptGenRandom = (BCryptGenRandomFunc)
-        GetProcAddress(g_bcrypt_dll, "BCryptGenRandom");
-    g_BCryptCloseAlgorithmProvider = (BCryptCloseAlgorithmProviderFunc)
-        GetProcAddress(g_bcrypt_dll, "BCryptCloseAlgorithmProvider");
-#ifdef _MSC_VER
-    NOXTLS_MSVC_WARNING_POP
-#endif
-    
-    if ((g_BCryptOpenAlgorithmProvider == NULL) || (g_BCryptGenRandom == NULL) || (g_BCryptCloseAlgorithmProvider == NULL)) {
-        FreeLibrary(g_bcrypt_dll);
-        g_bcrypt_dll = NULL;
-        return 0;
-    }
-    
-    /* Open algorithm provider for RNG */
-    if (g_BCryptOpenAlgorithmProvider(&g_bcrypt_alg_handle, BCRYPT_RNG_ALGORITHM, NULL, 0) != 0) {
-        g_bcrypt_alg_handle = NULL;
-        FreeLibrary(g_bcrypt_dll);
-        g_bcrypt_dll = NULL;
-        return 0;
-    }
-    
-    return 1;
+    return (g_bcrypt_alg_handle != NULL) ? 1 : 0;
 }
 
 /**
@@ -183,9 +204,35 @@ static noxtls_return_t get_entropy_windows_cryptoapi(uint8_t *entropy_out, uint3
  */
 static noxtls_return_t get_entropy_unix(uint8_t *entropy_out, uint32_t entropy_out_len)
 {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    /* OS CSPRNG without needing a file descriptor (immune to FD exhaustion / chroot). */
+    arc4random_buf(entropy_out, (size_t)entropy_out_len);
+    return NOXTLS_RETURN_SUCCESS;
+#else
     size_t done = 0U;
-    int fd = open("/dev/urandom", O_RDONLY);
+    int fd = -1;
+#if defined(__linux__)
+    while (done < (size_t)entropy_out_len) {
+        ssize_t got = getrandom(&entropy_out[done], (size_t)entropy_out_len - done, 0U);
+        if (got > 0) {
+            done += (size_t)got;
+        } else if ((got < 0) && (errno == EINTR)) {
+            /* MISRA 15.7: interrupted, retry */
+        } else if ((got < 0) && (errno == ENOSYS)) {
+            done = 0U;
+            break;
+        } else {
+            noxtls_secure_zero(entropy_out, (size_t)entropy_out_len);
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if (done == (size_t)entropy_out_len) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
+    fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) {
+        noxtls_secure_zero(entropy_out, (size_t)entropy_out_len);
         return NOXTLS_RETURN_FAILED;
     }
     /* read() may return fewer bytes (signal, large request): loop until full. */
@@ -205,6 +252,7 @@ static noxtls_return_t get_entropy_unix(uint8_t *entropy_out, uint32_t entropy_o
     }
     noxtls_secure_zero(entropy_out, (size_t)entropy_out_len);
     return NOXTLS_RETURN_FAILED;
+#endif
 }
 #endif
 

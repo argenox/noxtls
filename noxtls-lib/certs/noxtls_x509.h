@@ -35,6 +35,9 @@
 #if NOXTLS_FEATURE_ML_DSA
 #include "pkc/mldsa/noxtls_mldsa.h"
 #endif
+#if NOXTLS_FEATURE_ML_KEM
+#include "pkc/mlkem/noxtls_mlkem.h"
+#endif
 #if NOXTLS_FEATURE_SLH_DSA
 #include "pkc/slhdsa/noxtls_slhdsa.h"
 #endif
@@ -56,7 +59,11 @@ extern "C" {
 #define X509_MAX_ISSUER_SIZE      512U
 #define X509_MAX_SERIAL_SIZE      32U
 #define X509_MAX_PUBLIC_KEY_SIZE  2048U
+#if NOXTLS_FEATURE_ML_DSA || NOXTLS_FEATURE_SLH_DSA || NOXTLS_FEATURE_FALCON
+#define X509_MAX_PRIVATE_KEY_SIZE 8192U
+#else
 #define X509_MAX_PRIVATE_KEY_SIZE 4096U
+#endif
 /* RSA modulus n length in bytes for standard key sizes (1024/2048/3072/4096-bit). DER INTEGER may use this length or one more byte (leading zero). */
 #define X509_RSA_MODULUS_BYTES_1024  128U
 #define X509_RSA_MODULUS_BYTES_2048  256U
@@ -232,6 +239,11 @@ typedef struct
     const uint8_t *mldsa_public_key;
     noxtls_mldsa_param_t mldsa_param;
 #endif
+#if NOXTLS_FEATURE_ML_KEM
+    /* ML-KEM public key in RFC 9935 SubjectPublicKeyInfo (raw key octets, no ASN.1 wrapping). */
+    const uint8_t *mlkem_public_key;
+    noxtls_mlkem_param_t mlkem_param;
+#endif
 #if NOXTLS_FEATURE_SLH_DSA
     /* SLH-DSA public key (public_key_len bytes). */
     const uint8_t *slhdsa_public_key;
@@ -287,8 +299,15 @@ typedef struct
     uint8_t has_ed25519;  /* 1 if subject public key is Ed25519 */
     uint8_t has_ed448;    /* 1 if subject public key is Ed448 */
     uint8_t has_mldsa;
+    uint8_t has_mlkem;
     uint8_t has_slhdsa;
     uint8_t has_falcon;
+
+    /* Strict profile metadata, decoded from the original DER. */
+    uint8_t signature_algorithm_params_present;
+    uint8_t public_key_algorithm_params_present;
+    uint8_t key_usage_critical;
+    uint8_t basic_constraints_critical;
 
     /* Parsed flag */
     uint8_t parsed;
@@ -350,9 +369,14 @@ struct noxtls_x509_crl
     uint32_t revoked_count;
     const uint8_t *idp_dist_point;          /**< issuingDistributionPoint distributionPoint fullName contents, or NULL */
     uint32_t idp_dist_point_len;
+    const uint8_t *authority_key_id;        /**< authorityKeyIdentifier keyIdentifier octets, or NULL */
+    uint8_t authority_key_id_len;           /**< Length of authority_key_id (0 = absent) */
     uint8_t has_next_update;
     uint8_t time_flags;                     /**< X509_CRL_*_BAD bits */
     uint8_t scope_flags;                    /**< X509_CRL_SCOPE_* bits (issuingDistributionPoint) */
+    uint8_t version;                         /**< TBSCertList version (1 = v2); absent = v1 (0). */
+    uint8_t signature_algorithm_params_present; /**< Parameters were present in the TBS signature AlgorithmIdentifier. */
+    uint8_t signature_unused_bits;           /**< BIT STRING unused-bit count from signatureValue. */
     int parsed;
     struct noxtls_x509_crl *next;
 };
@@ -529,6 +553,13 @@ noxtls_return_t noxtls_x509_certificate_chain_add_der(x509_certificate_chain_t *
  * (TLS Certificate message during verification, flash-resident CAs).
  */
 noxtls_return_t noxtls_x509_certificate_chain_add_der_nocopy(x509_certificate_chain_t *chain, const uint8_t *der, uint32_t der_len);
+/**
+ * Append a peer-presented intermediate (leaf excluded) in borrow mode. Reject certificates
+ * beyond NOXTLS_X509_MAX_PRESENTED_CERTS before parsing. Heap builds reserve that many slots
+ * on the first append. Static builds keep their fixed chain capacity.
+ */
+noxtls_return_t noxtls_x509_certificate_chain_add_presented_der_nocopy(x509_certificate_chain_t *chain,
+                                                                       const uint8_t *der, uint32_t der_len);
 noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chain_t *chain);
 /**
  * Replace global trust store with a deep copy of provided trust anchors. Pass NULL or empty chain to clear.
@@ -653,6 +684,32 @@ noxtls_return_t noxtls_x509_verify_cert_with_policy(const x509_certificate_t *le
                                                     const x509_certificate_chain_t *presented_chain,
                                                     const noxtls_x509_verify_policy_t *policy,
                                                     noxtls_x509_verify_flags_t *flags_out);
+
+/**
+ * Verify a CNSA 2.0 TLS authentication peer certificate with the caller's explicit PKIX policy.
+ *
+ * This is a TLS-specific profile gate layered on the normal RFC 5280 path builder. The required
+ * EKU must be exactly X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH. It requires explicit time,
+ * non-empty caller-supplied trust anchors and a CRL list with current, applicable coverage for
+ * every non-anchor path certificate. The selected path and applicable CRL signatures must use
+ * ML-DSA-87 and conform to the CNSA 2.0 / RFC 9881 algorithm identifier rules. Generic PKIX
+ * verification remains unchanged and may process other supported subject public key algorithms.
+ * The existing path builder selects a signature-valid issuer path before these strict checks;
+ * if that selected path fails the profile or CRL gate, this API fails closed without exploring
+ * alternate cross-signed paths.
+ */
+noxtls_return_t noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(const x509_certificate_t *leaf,
+                                                                  const x509_certificate_chain_t *presented_chain,
+                                                                  const noxtls_x509_verify_policy_t *policy,
+                                                                  noxtls_x509_verify_flags_t *flags_out);
+
+/** Check the CNSA 2.0 TLS authentication leaf profile for a local identity certificate. */
+noxtls_return_t noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(const x509_certificate_t *cert,
+                                                                    uint32_t required_eku);
+/** Validate a configured local TLS authentication chain (intermediates ordered leaf issuer first). */
+noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certificate_t *leaf,
+                                                               const x509_certificate_chain_t *presented_chain,
+                                                               uint32_t required_eku);
 
 /* Private key types (unsigned for Rule 10.3). */
 typedef uint32_t x509_private_key_type_t;

@@ -70,6 +70,10 @@ typedef uint32_t noxtls_mlkem_param_t;
 #endif
 #include "common/noxtls_pq_param_typedefs.h"
 
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -249,7 +253,13 @@ struct tls13_hs_state_s
     uint32_t mlkem_server_public_key_len;
     uint8_t mlkem_server_secret_key[NOXTLS_MLKEM_MAX_SECRET_KEY_LEN];
     uint32_t mlkem_server_secret_key_len;
+#if NOXTLS_FEATURE_HQC
+    uint8_t hqc_client_secret_key[32U];
+    uint8_t hqc_client_ecdh_private[56U];
+    uint8_t hybrid_shared_secret[120U]; /* HQC + ML-KEM + X448 */
+#else
     uint8_t hybrid_shared_secret[NOXTLS_MLKEM_SHARED_SECRET_LEN + 64U];
+#endif
     uint32_t hybrid_shared_secret_len;
 #if NOXTLS_FEATURE_DH
     uint8_t ffdhe_shared_secret[NOXTLS_FFDHE_MAX_P_BYTES]; /* RFC 7919; max modulus is FFDHE8192 (server) */
@@ -298,12 +308,26 @@ struct tls13_hs_state_s
     uint64_t early_seq_num;
     uint8_t client_hrr_seen;          /* Client: a HelloRetryRequest arrived in this handshake (0-RTT is over) */
     uint8_t client_offered_early_data; /* Client: the ClientHello actually sent carried early_data */
+    uint8_t client_offered_psk;       /* Client: the ClientHello actually sent carried pre_shared_key (NX-B23/B14) */
+    uint8_t client_offered_psk_ke;    /* Client: the ClientHello offered psk_ke mode (NX-B14) */
+    uint8_t client_offered_alpn;      /* Client: the ClientHello offered ALPN (NX-B46) */
+    uint8_t dtls_hrr_retransmit_count; /* Server DTLS 1.3: bounded repeated HRR resend counter (NX-B09) */
+    uint8_t *hrr_cookie;              /* Client TCP+DTLS: HelloRetryRequest cookie to echo in CH2 (NX-B14) */
+    uint16_t hrr_cookie_len;          /* Length of hrr_cookie */
+    uint32_t post_hrr_skipped_app_records; /* Server: bounded post-HRR skipped AppData count (NX-B15) */
+    uint32_t post_hrr_skipped_app_bytes;   /* Server: bounded post-HRR skipped AppData bytes (NX-B15) */
 };
 NOXTLS_MSVC_WARNING_POP
 typedef struct tls13_hs_state_s tls13_hs_state_t;
 
 /** Client: callback that receives the cookie of a DTLS 1.3 HelloRetryRequest (noxtls_dtls13_set_hrr_observer()). */
 typedef void (*noxtls_dtls13_hrr_observer_fn)(void *arg, const uint8_t *cookie, uint16_t len);
+
+/** Runtime CNSA Suite 2.0 profile policy for TLS 1.3 / DTLS 1.3. */
+typedef uint32_t noxtls_tls13_cnsa2_mode_t;
+#define NOXTLS_TLS13_CNSA2_DISABLED ((noxtls_tls13_cnsa2_mode_t)0U)
+#define NOXTLS_TLS13_CNSA2_PREFER   ((noxtls_tls13_cnsa2_mode_t)1U)
+#define NOXTLS_TLS13_CNSA2_STRICT   ((noxtls_tls13_cnsa2_mode_t)2U)
 
 /* TLS 1.3 Context */
 NOXTLS_MSVC_WARNING_PUSH
@@ -316,6 +340,20 @@ struct tls13_context_s
     
     /* Handshake state */
     uint16_t cipher_suite;          /* Selected cipher suite */
+    /** CNSA profile policy selected for this context. A strict build pins this to STRICT. */
+    noxtls_tls13_cnsa2_mode_t cnsa2_mode;
+    /** Set only after a completed handshake that passed the CNSA TLS 1.3 profile checks. */
+    uint8_t cnsa2_established;
+    /** Peer certificate passed the CNSA peer-chain policy; used for final result reporting. */
+    uint8_t cnsa2_peer_cert_valid;
+    /** Local certificate passed the CNSA profile policy when the local identity is used. */
+    uint8_t cnsa2_local_cert_valid;
+    /** Peer CertificateVerify used pure ML-DSA-87. */
+    uint8_t cnsa2_peer_cv_valid;
+    /** Local CertificateVerify used pure ML-DSA-87. */
+    uint8_t cnsa2_local_cv_valid;
+    /** Client's own ClientHello or server's peer ClientHello met CNSA preference order. */
+    uint8_t cnsa2_offer_valid;
     
     /* Key derivation */
     uint8_t client_application_traffic_secret[TLS13_SECRET_MAX]; /* Client application traffic secret */
@@ -394,6 +432,9 @@ struct tls13_context_s
     /* Optional client supported_groups override used when building ClientHello. */
     const uint16_t *client_supported_groups;
     uint32_t client_supported_groups_count;
+#if NOXTLS_FEATURE_HQC
+    uint16_t hqc_group; /* Explicit private-use group for either endpoint role. */
+#endif
     /* Optional client signature_algorithms override used when building ClientHello. */
     const uint16_t *client_signature_algorithms;
     uint32_t client_signature_algorithms_count;
@@ -442,6 +483,10 @@ struct tls13_context_s
     uint8_t client_auth_requested;   /* Client: set when server sent CertificateRequest */
     uint8_t *client_cert;            /* Client: cert to send (DER). Server: received client cert (owned). */
     uint32_t client_cert_len;
+    /** Optional client intermediate certificates, excluding the leaf (DER, non-owning). */
+    const uint8_t **client_cert_chain;
+    const uint32_t *client_cert_chain_len;
+    uint32_t client_cert_chain_count;
     void *client_cert_parsed;        /* Server: parsed client X.509 view borrowing client_cert (x509_certificate_t*); released after CertificateVerify unless NOXTLS_TLS_RETAIN_PEER_CERT */
     void *client_private_rsa;       /* Client: RSA key (rsa_key_t*) for signing CertificateVerify */
     void *client_private_ecdsa;     /* Client: ECC key (ecc_key_t*) for ECDSA CertificateVerify */
@@ -610,6 +655,11 @@ noxtls_return_t noxtls_dtls13_context_init_with_workspaces(tls13_context_t *ctx,
                                                            uint8_t *handshake_workspace,
                                                            uint32_t handshake_workspace_len);
 noxtls_return_t noxtls_tls13_context_free(tls13_context_t *ctx);
+
+/** Select CNSA mode before a handshake. A NOXTLS_CNSA2_TLS13 build always remains STRICT. */
+noxtls_return_t noxtls_tls13_set_cnsa2_mode(tls13_context_t *ctx, noxtls_tls13_cnsa2_mode_t mode);
+/** Returns 1 only after an established CNSA-compliant TLS 1.3 / DTLS 1.3 handshake. */
+int noxtls_tls13_is_cnsa2(const tls13_context_t *ctx);
 /**
  * @brief Wipe every ticket in the process-global TLS 1.3 server ticket store.
  *
@@ -688,6 +738,8 @@ noxtls_return_t noxtls_dtls13_rotate_connection_id(tls13_context_t *ctx);
 
 /** Client: send 0-RTT early data (only when resuming and before handshake completes). */
 noxtls_return_t noxtls_tls13_send_early_data(tls13_context_t *ctx, const uint8_t *data, uint32_t len);
+/** Server (RFC 8446 Section 4.2.10): explicitly opt in to accepting 0-RTT early data up to @p max_size bytes (0 disables 0-RTT, the default). */
+noxtls_return_t noxtls_tls13_set_max_early_data_size(tls13_context_t *ctx, uint32_t max_size);
 void noxtls_tls13_set_keylog_file(const uint8_t *path);
 
 /** Set runtime cipher preference: prefer_chacha20 0 = prefer AES-GCM, 1 = prefer ChaCha20-Poly1305. Call before handshake. */
@@ -697,6 +749,11 @@ void noxtls_tls13_set_client_fallback_scsv(tls13_context_t *ctx, int enable);
 void noxtls_tls13_set_server_cipher_suites(tls13_context_t *ctx, const uint16_t *suites, uint32_t count);
 /** Override the client's supported_groups list used for ClientHello construction. Call before handshake. */
 void noxtls_tls13_set_client_supported_groups(tls13_context_t *ctx, const uint16_t *groups, uint32_t count);
+#if NOXTLS_FEATURE_HQC
+/** Require the selected private-use HQC group in TLS/DTLS 1.3. Set at
+ * initialization on both peers. A zero value disables the requirement. */
+noxtls_return_t noxtls_tls13_set_hqc_group(tls13_context_t *ctx, uint16_t group);
+#endif
 /** Override the client's signature_algorithms list used for ClientHello construction. Call before handshake. */
 void noxtls_tls13_set_client_signature_algorithms(tls13_context_t *ctx, const uint16_t *algorithms, uint32_t count);
 /** Server: set supported ALPN protocol names (non-owning). */
@@ -708,6 +765,11 @@ void noxtls_tls13_set_server_certificate_chain(tls13_context_t *ctx,
                                                const uint8_t **certs,
                                                const uint32_t *cert_lens,
                                                uint32_t cert_count);
+/** Set optional client intermediate certificates (DER, borrowed pointers; leaf is configured separately). */
+noxtls_return_t noxtls_tls13_set_client_certificate_chain(tls13_context_t *ctx,
+                                                          const uint8_t **certs,
+                                                          const uint32_t *cert_lens,
+                                                          uint32_t cert_count);
 
 /** Set server RSA private key (rsa_key_t*) for CertificateVerify. Call before handshake if using server auth with RSA. */
 void noxtls_tls13_set_server_private_rsa(tls13_context_t *ctx, void *rsa_key);
@@ -776,7 +838,8 @@ void noxtls_tls13_set_force_cert_verify_fail(tls13_context_t *ctx, int enable);
  *
  * With a policy the global trust store is not consulted, and verification fails closed when
  * the policy has no anchors. The context CRL (noxtls_tls13_set_verify_crl) is used when the
- * policy carries none.
+ * policy carries none. policy->required_eku must be zero or exactly X509_EKU_CLIENT_AUTH;
+ * clientAuth is mandatory in either case.
  */
 void noxtls_tls13_set_client_verify_policy(tls13_context_t *ctx,
     const struct noxtls_x509_verify_policy *policy);

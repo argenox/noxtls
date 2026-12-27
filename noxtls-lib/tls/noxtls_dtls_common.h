@@ -131,6 +131,9 @@ extern "C" {
 #define DTLS_REASSEMBLY_QUEUE_SIZE      4U       /* Future handshake messages retained for reordering */
 #define DTLS_RETRANSMIT_RECORD_BURST    10U      /* RFC 9147 Section 5.8.3 send burst cap */
 #define DTLS_PEER_IDENTITY_MAX_LEN      32U      /* Max bytes of a peer identity bound into the cookie */
+#define DTLS_COOKIE_LIFETIME_MS         60000U   /* Stateful DTLS cookie lifetime (ms) */
+#define DTLS_MAX_PEER_RETRANSMITS       16U      /* Max peer-triggered flight resends per flight (clocked) */
+#define DTLS_MAX_PEER_RETRANSMITS_UNCLOCKED 4U   /* Max peer-triggered flight resends without a clock */
 
 /* DTLS Epochs */
 #define DTLS_EPOCH_UNENCRYPTED          0U      /* Unencrypted handshake */
@@ -245,6 +248,7 @@ typedef struct dtls_context_s
     uint16_t mtu;               /* MTU for fragmentation */
     uint32_t max_fragment;      /* Max fragment size */
     uint8_t anti_amp_factor;    /* Anti-amplification factor */
+    uint8_t own_connection_id_len; /* DTLS 1.3: active local CID length (synced by TLS 1.3 engine) */
     
     /* Replay protection */
     dtls_replay_window_t replay_window;  /* Replay protection window */
@@ -263,6 +267,7 @@ typedef struct dtls_context_s
     uint32_t handshake_buffer_len;  /* Length of handshake buffer */
     uint32_t handshake_buffer_capacity;  /* Capacity of handshake buffer */
     uint16_t expected_message_seq;  /* Expected noxtls_message sequence number */
+    uint8_t handshake_msg_type;     /* msg_type of the message currently in handshake_buffer */
     uint32_t expected_fragment_offset;  /* Expected fragment offset */
     uint8_t *handshake_received;        /* Bitmap of received bytes (1 bit per message byte) */
     uint32_t handshake_received_len;    /* Bytes allocated for the bitmap */
@@ -331,6 +336,8 @@ typedef struct dtls_context_s
     uint8_t peer_identity_len;  /* Length of peer_identity (0 = not set) */
     uint8_t cookie_identity[DTLS_PEER_IDENTITY_MAX_LEN]; /* peer_identity the stored cookie was issued to */
     uint8_t cookie_identity_len; /* Length of cookie_identity */
+    uint8_t cookie_has_time;     /* 1 when cookie_issued_ms holds a valid timestamp */
+    uint32_t cookie_issued_ms;   /* Low 32 bits of monotonic ms when cookie was issued */
     uint8_t *hrr_cookie;       /* Peer HelloRetryRequest cookie to echo */
     uint32_t hrr_cookie_len;    /* Peer HelloRetryRequest cookie length */
 #endif
@@ -355,6 +362,8 @@ noxtls_return_t noxtls_dtls_set_flight_buffer(dtls_context_t *ctx, uint8_t *buff
 noxtls_return_t dtls_set_retransmit(dtls_context_t *ctx, uint32_t timeout_ms,
                                     uint32_t backoff_ms, uint32_t max_attempts);
 noxtls_return_t noxtls_dtls_set_anti_amplification_limit(dtls_context_t *ctx, uint8_t factor);
+int noxtls_dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len);
+uint8_t noxtls_dtls_flight_acked(const dtls_context_t *ctx);
 noxtls_return_t noxtls_dtls_set_ack_range_limit(dtls_context_t *ctx, uint8_t max_ranges);
 
 /* DTLS Record Layer */

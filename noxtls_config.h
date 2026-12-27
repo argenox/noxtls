@@ -60,6 +60,7 @@
  *   NOXTLS_PROFILE_TLS_SERVER_PKI
  *   NOXTLS_PROFILE_CRYPTO_ONLY
  *   NOXTLS_PROFILE_FIPS_LIKE
+ *   NOXTLS_PROFILE_CNSA2_TLS13
  *   NOXTLS_PROFILE_UT_ALL_FEATURES
  *
  * If none is defined, the build uses per-feature defaults below.
@@ -69,8 +70,57 @@
      defined(NOXTLS_PROFILE_TLS_SERVER_PKI) + \
      defined(NOXTLS_PROFILE_CRYPTO_ONLY) + \
      defined(NOXTLS_PROFILE_FIPS_LIKE) + \
+     defined(NOXTLS_PROFILE_CNSA2_TLS13) + \
      defined(NOXTLS_PROFILE_UT_ALL_FEATURES)) > 1
 #error "Only one NOXTLS_PROFILE_* may be defined at a time."
+#endif
+
+/* The CNSA TLS profile applies to all TLS 1.3 contexts in this build. */
+#if defined(NOXTLS_PROFILE_CNSA2_TLS13)
+#if defined(NOXTLS_CNSA2_TLS13) && (NOXTLS_CNSA2_TLS13 != 1)
+#error "NOXTLS_PROFILE_CNSA2_TLS13 requires NOXTLS_CNSA2_TLS13=1."
+#endif
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 1
+#endif
+#ifndef NOXTLS_FEATURE_TLS10
+#define NOXTLS_FEATURE_TLS10 0
+#endif
+#ifndef NOXTLS_FEATURE_TLS11
+#define NOXTLS_FEATURE_TLS11 0
+#endif
+#ifndef NOXTLS_FEATURE_TLS12
+#define NOXTLS_FEATURE_TLS12 0
+#endif
+#ifndef NOXTLS_FEATURE_DTLS_ECJPAKE
+#define NOXTLS_FEATURE_DTLS_ECJPAKE 0
+#endif
+#ifndef NOXTLS_FEATURE_SLH_DSA
+#define NOXTLS_FEATURE_SLH_DSA 0
+#endif
+#ifndef NOXTLS_FEATURE_FALCON
+#define NOXTLS_FEATURE_FALCON 0
+#endif
+#ifndef NOXTLS_FEATURE_SHA1
+#define NOXTLS_FEATURE_SHA1 0
+#endif
+#ifndef NOXTLS_FEATURE_MD4
+#define NOXTLS_FEATURE_MD4 0
+#endif
+#ifndef NOXTLS_FEATURE_MD5
+#define NOXTLS_FEATURE_MD5 0
+#endif
+#ifndef NOXTLS_FEATURE_ML_KEM
+#define NOXTLS_FEATURE_ML_KEM 1
+#endif
+#ifndef NOXTLS_FEATURE_ML_DSA
+#define NOXTLS_FEATURE_ML_DSA 1
+#endif
+#endif
+
+/* Require the CNSA 2.0 TLS profile for each TLS 1.3 context. */
+#ifndef NOXTLS_CNSA2_TLS13
+#define NOXTLS_CNSA2_TLS13 0
 #endif
 
 /* Side-channel profile selection
@@ -1229,10 +1279,10 @@
  * Prereq: NOXTLS_FEATURE_AES_GCM=1.
  */
 #ifndef NOXTLS_GCM_TABLE_BITS
-#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
-#define NOXTLS_GCM_TABLE_BITS 0
-#else
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
 #define NOXTLS_GCM_TABLE_BITS 4
+#else
+#define NOXTLS_GCM_TABLE_BITS 0
 #endif
 #endif
 
@@ -1280,10 +1330,10 @@
  * Default: 1 with NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT, 0 otherwise.
  */
 #ifndef NOXTLS_LEGACY_CIPHER_CONSTANT_TIME
-#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
-#define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 1
-#else
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
 #define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 0
+#else
+#define NOXTLS_LEGACY_CIPHER_CONSTANT_TIME 1
 #endif
 #endif
 
@@ -1562,6 +1612,10 @@
 /* Enables ML-KEM (FIPS 203) KEM APIs and TLS PQ keyshare support. */
 #ifndef NOXTLS_FEATURE_ML_KEM
 #define NOXTLS_FEATURE_ML_KEM 0
+#endif
+/* Enables HQC v5.1.0 key encapsulation APIs (pre-standard). */
+#ifndef NOXTLS_FEATURE_HQC
+#define NOXTLS_FEATURE_HQC 0
 #endif
 /* Enables ML-DSA (FIPS 204) signature APIs and TLS PQ signature support. */
 #ifndef NOXTLS_FEATURE_ML_DSA
@@ -2152,24 +2206,26 @@
  * 
  * Number of Miller-Rabin test iterations for "small" primes (<= 512 bits).
  * 
- * Security: 2 iterations gives error probability of ~2^-40 (very secure)
+ * Security: 40 random-witness rounds (FIPS 186-5 Table B.1 compliant, <= 2^-80
+ * worst-case and < 2^-112 for random 512-bit candidates).
  * 
- * Default: 2 iterations
+ * Default: 40 iterations
  */
 #ifndef NOXTLS_RSA_MILLER_RABIN_ITERATIONS_SMALL
-#define NOXTLS_RSA_MILLER_RABIN_ITERATIONS_SMALL 2U
+#define NOXTLS_RSA_MILLER_RABIN_ITERATIONS_SMALL 40U
 #endif
 
 /* NOXTLS_RSA_MILLER_RABIN_ITERATIONS_LARGE
  * 
  * Number of Miller-Rabin test iterations for "large" primes (> 512 bits).
  * 
- * Security: 3 iterations gives error probability of ~2^-60 (extremely secure)
+ * Security: 40 random-witness rounds (FIPS 186-5 Table B.1 compliant, < 2^-150
+ * for random >= 1024-bit candidates).
  * 
- * Default: 3 iterations
+ * Default: 40 iterations
  */
 #ifndef NOXTLS_RSA_MILLER_RABIN_ITERATIONS_LARGE
-#define NOXTLS_RSA_MILLER_RABIN_ITERATIONS_LARGE 3U
+#define NOXTLS_RSA_MILLER_RABIN_ITERATIONS_LARGE 40U
 #endif
 
 /* NOXTLS_RSA_MILLER_RABIN_SMALL_THRESHOLD_BITS

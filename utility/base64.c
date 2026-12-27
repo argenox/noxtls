@@ -39,7 +39,17 @@
  * @return number of bytes encoded, negative error otherwise
  *
  */
-int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * output)
+/**
+ * @brief Encodes data in Base64 into a bounded output buffer.
+ *
+ * @param input   Input data
+ * @param len     Length of the input data
+ * @param output  Output buffer for Base64 data
+ * @param out_max Capacity of @p output in bytes
+ *
+ * @return Number of bytes encoded, or -1 on error (NULL pointer, overflow, or insufficient @p out_max)
+ */
+int32_t noxtls_base64_encode_ex(const uint8_t * input, uint32_t len, uint8_t * output, uint32_t out_max)
 {
     /* File-local alphabet used only by encode (Rule 8.9). */
     static const uint8_t base64_table[] =
@@ -56,6 +66,7 @@ int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * outp
     uint32_t in_ix = 0U;
     uint32_t out_ix = 0U;
     uint32_t remaining;
+    uint32_t required_out;
 
     if (input == NULL) {
         return -1;
@@ -65,6 +76,13 @@ int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * outp
     }
     if (len == 0U) {
         return 0;
+    }
+    if (len > BASE64_MAX_ENCODE_INPUT_LEN) {
+        return -1;
+    }
+    required_out = ((len + (BASE64_ENCODE_BLOCK_BYTES - 1U)) / BASE64_ENCODE_BLOCK_BYTES) * BASE64_ENCODE_OUTPUT_BYTES;
+    if ((required_out > out_max) || (required_out > (uint32_t)INT32_MAX)) {
+        return -1;
     }
 
     remaining = len;
@@ -105,10 +123,12 @@ int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * outp
         /* remaining == 0 after full blocks */
     }
 
-    if (out_ix > (uint32_t)INT_MAX) {
-        return -1;
-    }
     return (int32_t)out_ix;
+}
+
+int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * output)
+{
+    return noxtls_base64_encode_ex(input, len, output, (uint32_t)INT32_MAX);
 }
 
 /**
@@ -150,7 +170,7 @@ static int32_t noxtls_base64_decode_sextet(unsigned char c)
  * @param out_ix In/out write index into output.
  * @return 0 on success, -1 on invalid quantum.
  */
-static int32_t noxtls_base64_emit_quantum(const int32_t s[4], uint8_t *output, uint32_t *out_ix)
+static int32_t noxtls_base64_emit_quantum(const int32_t s[4], uint8_t *output, uint32_t out_max, uint32_t *out_ix)
 {
     int32_t a;
     int32_t b;
@@ -169,12 +189,16 @@ static int32_t noxtls_base64_emit_quantum(const int32_t s[4], uint8_t *output, u
     }
     if (d == -1) {
         if (c == -1) {
+            /* RFC 4648 Section 3.5: non-zero trailing padding bits in 1-byte quantum must be rejected. */
+            if ((((uint32_t)b & 0x0FU) != 0U) || ((out_max - ix) < 1U)) {
+                return -1;
+            }
             val = (((uint32_t)a << 18) | ((uint32_t)b << 12));
             output[ix] = (uint8_t)(val >> 16);
             ix += 1U;
         } else {
             /* MISRA 15.7: final else path */
-            if (c < 0) {
+            if ((c < 0) || (((uint32_t)c & 0x03U) != 0U) || ((out_max - ix) < 2U)) {
                 return -1;
             }
             val = (((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6));
@@ -185,7 +209,7 @@ static int32_t noxtls_base64_emit_quantum(const int32_t s[4], uint8_t *output, u
         }
     } else {
         /* MISRA 15.7: final else path */
-        if ((c < 0) || (d < 0)) {
+        if ((c < 0) || (d < 0) || ((out_max - ix) < 3U)) {
             return -1;
         }
         val = (((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d);
@@ -201,19 +225,20 @@ static int32_t noxtls_base64_emit_quantum(const int32_t s[4], uint8_t *output, u
 }
 
 /**
- * @brief Decodes Base64 data
+ * @brief Decodes Base64 data into a bounded output buffer.
  *
- * @param input is the Base64 data
- * @param len is the length of the input data
- * @param output is a pointer to the buffer for the decoded data
- * 
- * @return number of bytes decoded, negative error otherwise
+ * @param input   Base64 data
+ * @param len     Length of the input data
+ * @param output  Output buffer for the decoded data
+ * @param out_max Capacity of @p output in bytes
  *
+ * @return Number of bytes decoded, or -1 on error (invalid encoding or insufficient @p out_max)
  */
-int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * output)
+int32_t noxtls_base64_decode_ex(const uint8_t * input, uint32_t len, uint8_t * output, uint32_t out_max)
 {
     uint32_t out_ix;
     uint32_t i;
+    uint32_t effective_max;
     int32_t s[4];
     int32_t ns;
     int32_t t;
@@ -227,6 +252,7 @@ int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * outp
         return 0;
     }
 
+    effective_max = (out_max > (uint32_t)INT32_MAX) ? (uint32_t)INT32_MAX : out_max;
     out_ix = 0U;
     i = 0U;
     ns = 0;
@@ -250,7 +276,7 @@ int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * outp
                 s[ns] = -1;
                 ns++;
             }
-            if (noxtls_base64_emit_quantum(s, output, &out_ix) != 0) {
+            if (noxtls_base64_emit_quantum(s, output, effective_max, &out_ix) != 0) {
                 return -1;
             }
             ns = 0;
@@ -277,7 +303,7 @@ int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * outp
         s[ns] = v;
         ns++;
         if (ns == 4) {
-            if (noxtls_base64_emit_quantum(s, output, &out_ix) != 0) {
+            if (noxtls_base64_emit_quantum(s, output, effective_max, &out_ix) != 0) {
                 return -1;
             }
             ns = 0;
@@ -288,10 +314,22 @@ int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * outp
         return -1;
     }
 
-    if (out_ix > (uint32_t)INT_MAX) {
-        return -1;
-    }
     return (int32_t)out_ix;
+}
+
+/**
+ * @brief Decodes Base64 data
+ *
+ * @param input is the Base64 data
+ * @param len is the length of the input data
+ * @param output is a pointer to the buffer for the decoded data
+ * 
+ * @return number of bytes decoded, negative error otherwise
+ *
+ */
+int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * output)
+{
+    return noxtls_base64_decode_ex(input, len, output, (uint32_t)INT32_MAX);
 }
 
 /**

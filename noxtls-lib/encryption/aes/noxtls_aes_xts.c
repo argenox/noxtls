@@ -254,8 +254,20 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
     return rc;
 }
 
+static uint32_t aes_xts_key_len(noxtls_aes_type_t type)
+{
+    switch (type) {
+        case NOXTLS_AES_128_BIT: return 16U;
+        case NOXTLS_AES_192_BIT: return 24U;
+        case NOXTLS_AES_256_BIT: return 32U;
+        default: return 0U;
+    }
+}
+
 /**
  * @brief XTS-AES encryption with independent data (Key1) and tweak (Key2) keys.
+ *
+ * Enforces FIPS 140-3 IG C.I / SP 800-38E: Key1 != Key2 (constant-time compare, NX-B50).
  */
 noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
                                        const uint8_t *tweak_key,
@@ -265,11 +277,19 @@ noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
                                        uint8_t *output,
                                        noxtls_aes_type_t type)
 {
+    uint32_t klen = aes_xts_key_len(type);
+
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
+        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_ENCRYPT);
 }
 
 /**
  * @brief XTS-AES decryption with independent data (Key1) and tweak (Key2) keys.
+ *
+ * Enforces FIPS 140-3 IG C.I / SP 800-38E: Key1 != Key2 (constant-time compare, NX-B50).
  */
 noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
                                        const uint8_t *tweak_key,
@@ -279,6 +299,12 @@ noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
                                        uint8_t *output,
                                        noxtls_aes_type_t type)
 {
+    uint32_t klen = aes_xts_key_len(type);
+
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
+        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_DECRYPT);
 }
 

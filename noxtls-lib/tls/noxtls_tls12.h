@@ -200,6 +200,8 @@ struct tls12_context_s
     uint32_t server_ocsp_response_len;    /* Server stapled OCSP response length. */
     uint8_t *peer_ocsp_response;          /* Client: received stapled OCSP response DER (owned). */
     uint32_t peer_ocsp_response_len;      /* Client received stapled OCSP response length. */
+    uint8_t *peer_ocsp_issuer_cert;       /* Client: direct issuer DER saved during recv_certificate for OCSP verification (owned, transient). */
+    uint32_t peer_ocsp_issuer_cert_len;   /* Client: length of peer_ocsp_issuer_cert. */
 
     /* Client configuration */
     const uint8_t *server_name;             /* SNI hostname (optional) */
@@ -218,7 +220,11 @@ struct tls12_context_s
     uint8_t server_renegotiation_requested; /* 1 after server sent HelloRequest; allows next ClientHello renegotiation */
     uint8_t client_secure_renegotiation_offered; /* RFC 5746: ClientHello included SCSV and/or renegotiation_info */
     uint8_t client_encrypt_then_mac_offered;     /* RFC 7366: ClientHello included encrypt_then_mac extension */
-    uint8_t use_encrypt_then_mac;                /* RFC 7366 negotiated for current handshake */
+    uint8_t use_encrypt_then_mac;                /* RFC 7366 negotiated for pending/current handshake */
+    uint8_t active_read_use_etm;                 /* Active read-epoch EtM flag (switched only on peer CCS) */
+    uint8_t active_write_use_etm;                /* Active write-epoch EtM flag (switched only on local CCS) */
+    uint16_t active_read_cipher_suite;           /* Active read-epoch suite (0 until peer CCS validated) */
+    uint16_t active_write_cipher_suite;          /* Active write-epoch suite (0 until local CCS sent) */
     /** RFC 7627: ClientHello included valid (empty) extended_master_secret extension. */
     uint8_t extended_master_secret_offered;
     /** RFC 7627: ServerHello echoed EMS; master secret uses the session hash through ClientKeyExchange. */
@@ -347,7 +353,7 @@ typedef struct {
     uint8_t sni_digest[32];         /* SHA-256 of the ClientHello host_name (sni_present != 0) */
     uint8_t sni_present;
     uint8_t extended_master_secret;
-    uint32_t issued_at;
+    int64_t issued_at;              /* Unix seconds when cached (fail closed on < 0 / backward skew) */
     uint32_t lifetime_hint;
     uint8_t server_binding[32];     /* SHA-256 of issuing server config (leaf certs, version, cert type) */
     uint8_t in_use;
@@ -428,6 +434,19 @@ noxtls_return_t noxtls_tls12_recv_finished_client(tls12_context_t *ctx);
 noxtls_return_t noxtls_tls12_send_change_cipher_spec_server(tls12_context_t *ctx);
 noxtls_return_t noxtls_tls12_send_finished_server(tls12_context_t *ctx);
 
+/** Internal library helper: send a TLS 1.2 handshake message (plaintext initially, protected during renegotiation). */
+noxtls_return_t noxtls_tls12_send_handshake_record_internal(tls12_context_t *ctx, const uint8_t *msg, uint32_t msg_len);
+/** Internal library helper: send a TLS 1.2 alert (protected whenever write keys are active / renegotiating). */
+noxtls_return_t noxtls_tls12_send_alert_internal(tls12_context_t *ctx, uint8_t level, uint8_t desc);
+
+/** Optional synchronization hooks for process-global TLS 1.2 session/ticket caches. */
+#ifndef NOXTLS_TLS12_CACHE_LOCK
+#define NOXTLS_TLS12_CACHE_LOCK()   ((void)0)
+#endif
+#ifndef NOXTLS_TLS12_CACHE_UNLOCK
+#define NOXTLS_TLS12_CACHE_UNLOCK() ((void)0)
+#endif
+
 /** Set server RSA private key (rsa_key_t*) for Server Key Exchange signature. Call before handshake if using ECDHE_RSA. */
 void noxtls_tls12_set_server_private_rsa(tls12_context_t *ctx, void *rsa_key);
 /** Set server ECDSA private key (ecc_key_t*) for ECDHE_ECDSA Server Key Exchange / CertificateVerify. */
@@ -470,7 +489,9 @@ void noxtls_tls12_require_client_auth(tls12_context_t *ctx, int require);
  * Server: verify client certificates against an explicit policy (trust anchors,
  * key usage, EKU, time source) instead of the global trust store. When set,
  * verification fails closed if the policy has no anchors. The policy must stay
- * valid for the lifetime of the handshake. NULL restores the global behavior.
+ * valid for the lifetime of the handshake. required_eku must be zero or exactly
+ * X509_EKU_CLIENT_AUTH; clientAuth is mandatory in either case. NULL restores
+ * the global behavior.
  */
 void noxtls_tls12_set_client_verify_policy(tls12_context_t *ctx,
                                            const struct noxtls_x509_verify_policy *policy);

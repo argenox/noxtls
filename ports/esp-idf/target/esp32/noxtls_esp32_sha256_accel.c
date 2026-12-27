@@ -26,6 +26,7 @@
 #include "noxtls_sha.h"
 #include "noxtls_sha256.h"
 #include "noxtls_common.h"
+#include "noxtls_ct.h"
 
 #if defined(ESP_PLATFORM)
 #include "noxtls_esp_hw_accel.h"
@@ -106,6 +107,7 @@ noxtls_return_t noxtls_sha256_round_accel_port(noxtls_sha_ctx_t *ctx, const uint
     for(i = 0; i < SHA256_STATE_WORDS; i++) {
         ctx->u.md32.h[i] = noxtls_sha_bswap32(hw_state[i]);
     }
+    noxtls_secure_zero(hw_state, sizeof(hw_state));
 
     return NOXTLS_RETURN_SUCCESS;
 #else
@@ -141,6 +143,9 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
     if(block_count == 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
+    if(block_count > (UINT32_MAX / SHA256_BLOCK_SIZE_BYTES)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     if(ctx->algo == NOXTLS_HASH_SHA_256) {
         sha_type = SHA2_256;
@@ -162,19 +167,23 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
     }
 
 #if defined(SOC_SHA_SUPPORT_DMA) && SOC_SHA_SUPPORT_DMA
-    if((block_count * SHA256_BLOCK_SIZE_BYTES) > NOXTLS_SHA_DMA_MODE_THRESHOLD &&
-       esp_sha_dma(sha_type,
-                   input,
-                   block_count * SHA256_BLOCK_SIZE_BYTES,
-                   NULL,
-                   0,
-                   is_first_block) == 0) {
-        /* DMA path completed successfully. */
+    if((block_count * SHA256_BLOCK_SIZE_BYTES) > NOXTLS_SHA_DMA_MODE_THRESHOLD) {
+        if(esp_sha_dma(sha_type,
+                       input,
+                       block_count * SHA256_BLOCK_SIZE_BYTES,
+                       NULL,
+                       0,
+                       is_first_block) != 0) {
+            /* Do not run esp_sha_block on potentially partial HW state; leave ctx intact for SW fallback. */
+            esp_sha_release_hardware();
+            noxtls_secure_zero(hw_state, sizeof(hw_state));
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
     } else
 #endif
     {
         for(i = 0; i < block_count; i++) {
-            esp_sha_block(sha_type, input + (i * SHA256_BLOCK_SIZE_BYTES), is_first_block);
+            esp_sha_block(sha_type, input + ((size_t)i * SHA256_BLOCK_SIZE_BYTES), is_first_block);
             is_first_block = false;
         }
     }
@@ -185,6 +194,7 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
     for(i = 0; i < SHA256_STATE_WORDS; i++) {
         ctx->u.md32.h[i] = noxtls_sha_bswap32(hw_state[i]);
     }
+    noxtls_secure_zero(hw_state, sizeof(hw_state));
 
     return NOXTLS_RETURN_SUCCESS;
 #else

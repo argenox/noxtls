@@ -173,7 +173,7 @@ static noxtls_return_t cert_der_to_pem_bounded(const uint8_t *begin, uint32_t be
     remaining = length;
     while(remaining > 0U) {
         uint32_t write_len = (remaining > PEM_MAX_LINE_LEN_B64) ? PEM_MAX_LINE_LEN_B64 : remaining;
-        int32_t result = noxtls_base64_encode(src, write_len, &output[pos]);
+        int32_t result = noxtls_base64_encode_ex(src, write_len, &output[pos], out_max - pos);
         if(result < 0) {
             return NOXTLS_RETURN_FAILED;
         }
@@ -330,7 +330,7 @@ noxtls_return_t noxtls_certificate_pem_to_der(const uint8_t * data, uint32_t len
     }
 
     b64_len = trimmed_len - begin_len - end_len;
-    dec = noxtls_base64_decode(&data[begin_len], b64_len, output);
+    dec = noxtls_base64_decode_ex(&data[begin_len], b64_len, output, length);
     if(dec <= 0) {
         return NOXTLS_RETURN_BAD_DATA;
     }

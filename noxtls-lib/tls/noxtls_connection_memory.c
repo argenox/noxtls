@@ -53,6 +53,13 @@ NOXTLS_STATIC_ASSERT(TLS_HANDSHAKE_WORKSPACE_SIZE >= (TLS_SERVER_HELLO_DEFAULT_S
                      conn_workspace_server_hello);
 
 #if NOXTLS_STATIC_CONNECTION_POOL_COUNT > 0U
+/* Optional platform/RTOS lock hooks protecting s_conn_pool_used[] (NX-B49). */
+#ifndef NOXTLS_MEM_LOCK
+#define NOXTLS_MEM_LOCK() ((void)0)
+#endif
+#ifndef NOXTLS_MEM_UNLOCK
+#define NOXTLS_MEM_UNLOCK() ((void)0)
+#endif
 #if NOXTLS_STATIC_CONNECTION_POOL_CERT
 #define NOXTLS_CONN_POOL_BLOCK_A NOXTLS_CONNECTION_MEMORY_SIZE(TLS_ROLE_CLIENT, TLS13_CERT)
 #define NOXTLS_CONN_POOL_BLOCK_B NOXTLS_CONNECTION_MEMORY_SIZE(TLS_ROLE_CLIENT, DTLS13_CERT)
@@ -419,11 +426,20 @@ noxtls_return_t noxtls_conn_mem_pool_bind(tls13_context_t *ctx, tls_role_t role,
 
     (void)role;
     for(i = 0U; i < (uint32_t)NOXTLS_STATIC_CONNECTION_POOL_COUNT; ++i) {
+        uint8_t claimed = 0U;
+        NOXTLS_MEM_LOCK();
         if(s_conn_pool_used[i] == 0U) {
+            s_conn_pool_used[i] = 1U;
+            claimed = 1U;
+        }
+        NOXTLS_MEM_UNLOCK();
+        if(claimed != 0U) {
             noxtls_return_t rc = noxtls_conn_mem_bind(ctx, profile, s_conn_pool[i], sizeof(s_conn_pool[i]),
                                                       (uint8_t)(i + 1U));
-            if(rc == NOXTLS_RETURN_SUCCESS) {
-                s_conn_pool_used[i] = 1U;
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                NOXTLS_MEM_LOCK();
+                s_conn_pool_used[i] = 0U;
+                NOXTLS_MEM_UNLOCK();
             }
             return rc;
         }
@@ -793,7 +809,9 @@ void noxtls_conn_mem_free(tls13_context_t *ctx, noxtls_connection_memory_t *conn
     noxtls_secure_zero(conn, sizeof(*conn));
 #if NOXTLS_STATIC_CONNECTION_POOL_COUNT > 0U
     if((pool_index != 0U) && (pool_index <= (uint8_t)NOXTLS_STATIC_CONNECTION_POOL_COUNT)) {
+        NOXTLS_MEM_LOCK();
         s_conn_pool_used[pool_index - 1U] = 0U;
+        NOXTLS_MEM_UNLOCK();
     }
 #else
     (void)pool_index;

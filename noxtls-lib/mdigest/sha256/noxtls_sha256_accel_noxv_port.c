@@ -114,7 +114,8 @@ static noxtls_return_t process_blocks(noxtls_sha_ctx_t *ctx,
     if(ctx == NULL || input == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    if(ctx->algo != NOXTLS_HASH_SHA_256 || block_count == 0u) {
+    if(ctx->algo != NOXTLS_HASH_SHA_256 || block_count == 0u ||
+       block_count > (UINT32_MAX / 64u)) {
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
@@ -134,7 +135,7 @@ static noxtls_return_t process_blocks(noxtls_sha_ctx_t *ctx,
         for(i = 0u; i < 16u; ++i) {
             noxtls_noxv_sha256_mmio_write(
                 NOXTLS_NOXV_SHA_BLOCK_OFF + (i * 4u),
-                load_be32(input + (block * 64u) + (i * 4u)));
+                load_be32(input + ((size_t)block * 64u) + ((size_t)i * 4u)));
         }
         noxtls_noxv_sha256_mmio_write(NOXTLS_NOXV_SHA_CTRL_OFF, command);
 
@@ -148,6 +149,8 @@ static noxtls_return_t process_blocks(noxtls_sha_ctx_t *ctx,
         if((status & (NOXTLS_NOXV_SHA_STATUS_DONE |
                       NOXTLS_NOXV_SHA_STATUS_VALID)) !=
            (NOXTLS_NOXV_SHA_STATUS_DONE | NOXTLS_NOXV_SHA_STATUS_VALID)) {
+            noxtls_noxv_sha256_mmio_write(NOXTLS_NOXV_SHA_CTRL_OFF,
+                                          NOXTLS_NOXV_SHA_CTRL_CLEAR);
             s_active_ctx = NULL;
             noxtls_secure_zero(s_active_digest, sizeof(s_active_digest));
             noxtls_noxv_sha256_irq_restore(irq_state);

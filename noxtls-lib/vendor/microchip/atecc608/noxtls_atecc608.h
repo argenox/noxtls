@@ -80,6 +80,7 @@ typedef struct
     int (*ecdh_keygen)(void *device, uint16_t key_id, uint8_t pub_xy[64]);                             /**< GenKey into a slot or TempKey. */
     int (*ecdh)(void *device, uint16_t key_id, const uint8_t peer_xy[64], uint8_t secret[32]);         /**< ECDH with a slot or the TempKey key. */
     int (*random)(void *device, uint8_t *out, uint32_t len);                                           /**< Chip RNG. */
+    void (*ecdh_release)(void *device, uint16_t key_id);                                               /**< Optional cleanup when an ephemeral key is released (e.g. ending a TempKey wake session). */
 } noxtls_atecc608_backend_t;
 
 /** @brief Handle for a key in the chip: the device and the slot (or NOXTLS_ATECC608_KEYID_TEMPKEY). */

@@ -183,7 +183,10 @@ noxtls_return_t noxtls_efr32_se_ecc_mul(uint32_t size, const uint8_t *scalar, co
             noxtls_efr32_wipe(rx, size);
             noxtls_efr32_wipe(ry, size);
         }
-        noxtls_efr32_ecc_wipe();
+        /* Do not overwrite static DMA buffers while the SE may still be accessing them after a hang/timeout. */
+        if ((rc != NOXTLS_RETURN_TIMEOUT) || (noxtls_efr32_se_is_hung() == 0U)) {
+            noxtls_efr32_ecc_wipe();
+        }
         noxtls_efr32_se_release();
     }
     return rc;
@@ -227,7 +230,9 @@ noxtls_return_t noxtls_efr32_se_ecdsa_sign(uint32_t size, const uint8_t *d, cons
             noxtls_efr32_wipe(r, size);
             noxtls_efr32_wipe(s, size);
         }
-        noxtls_efr32_ecc_wipe();
+        if ((rc != NOXTLS_RETURN_TIMEOUT) || (noxtls_efr32_se_is_hung() == 0U)) {
+            noxtls_efr32_ecc_wipe();
+        }
         noxtls_efr32_se_release();
     }
     return rc;
@@ -268,7 +273,9 @@ noxtls_return_t noxtls_efr32_se_ecdsa_verify(uint32_t size, const uint8_t *qx, c
         cmd.params[1] = size;
         cmd.nparams = 2U;
         rc = noxtls_efr32_ecc_run(&cmd);
-        noxtls_efr32_ecc_wipe();
+        if ((rc != NOXTLS_RETURN_TIMEOUT) || (noxtls_efr32_se_is_hung() == 0U)) {
+            noxtls_efr32_ecc_wipe();
+        }
         noxtls_efr32_se_release();
     }
     return rc;

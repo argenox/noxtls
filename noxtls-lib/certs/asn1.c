@@ -123,33 +123,53 @@ uint32_t noxtls_parse_der(const uint8_t * data, uint32_t len)
  * @return 0 on success; 1 on parse error or truncated input.
  */
 /* Iterative TLV walk (siblings and constructed contents); avoids Rule 17.2 recursion. */
+#define ASN1_MAX_CONTAINER_DEPTH 32U
+
 static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
 {
+    const uint8_t * ends[ASN1_MAX_CONTAINER_DEPTH];
+    uint32_t depth = 0U;
+    const uint8_t * ptr = NULL;
+
     if((data == NULL) || (*data == NULL) || (end == NULL)) {
         return 1U;
     }
     /* data/end are the same DER buffer origin (cursor vs one-past-end). */
-    const uint8_t * ptr = *data;
+    ptr = *data;
+    ends[0] = end;
 
-    while((uintptr_t)ptr < (uintptr_t)end)
+    while((ptr != NULL) && ((uintptr_t)ptr < (uintptr_t)end))
     {
-        uint8_t tag_num = (uint8_t)GET_TAG_NUM(*ptr);
+        uint8_t tag_byte = *ptr;
+        uint8_t tag_class = (uint8_t)(tag_byte & 0xC0U);
+        uint8_t is_constructed = ((tag_byte & 0x20U) != 0U) ? 1U : 0U;
+        uint8_t tag_num = (uint8_t)GET_TAG_NUM(tag_byte);
+        uint32_t data_length = 0U;
 
-        print_tag_type(tag_num);
-
-        ptr = &ptr[1];
-        if((uintptr_t)ptr >= (uintptr_t)end) {
+        if(tag_num == 0x1FU) {
+            /* High-tag-number form (tag >= 31) is not supported / invalid single-octet tag. */
             return 1U;
         }
 
-        uint32_t data_length = 0U;
+        if(tag_class == 0x00U) {
+            print_tag_type(tag_num);
+        }
+
+        ptr = &ptr[1];
+        if((uintptr_t)ptr >= (uintptr_t)ends[depth]) {
+            return 1U;
+        }
+
         if((*ptr & 0x80U) != 0U)
         {
-            /* Definite long form */
+            /* Definite long form (X.690 10.1: minimal octets, no leading 0x00, value >= 128). */
             uint8_t length = (uint8_t)GET_LENGTH(*ptr);
-            ptr = &ptr[1];
             int32_t i = 0;
-            if((length == 0U) || (length > 4U) || (asn1_bytes_remaining(ptr, end) < (size_t)length)) {
+            ptr = &ptr[1];
+            if((length == 0U) || (length > 4U) || (asn1_bytes_remaining(ptr, ends[depth]) < (size_t)length)) {
+                return 1U;
+            }
+            if(*ptr == 0x00U) {
                 return 1U;
             }
             for(i = (int32_t)length - 1; i >= 0; i -= 1)
@@ -176,7 +196,9 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
                     break;
                 }
             }
-
+            if(data_length < 0x80U) {
+                return 1U;
+            }
         }
         else
         {
@@ -188,12 +210,34 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
             ptr = &ptr[1];
         }
 
-        if(asn1_bytes_remaining(ptr, end) < (size_t)data_length) {
-            /* Length error */
+        if(asn1_bytes_remaining(ptr, ends[depth]) < (size_t)data_length) {
+            /* Child TLV overflows its enclosing container or buffer */
             return 1U;
         }
 
-        parse_tag(tag_num, &ptr, data_length);
+        if(is_constructed != 0U) {
+            if(data_length > 0U) {
+                if((depth + 1U) >= ASN1_MAX_CONTAINER_DEPTH) {
+                    return 1U;
+                }
+                depth += 1U;
+                ends[depth] = &ptr[data_length];
+            }
+        } else {
+            if(tag_class == 0x00U) {
+                parse_tag(tag_num, &ptr, data_length);
+            } else {
+                ptr = &ptr[data_length];
+            }
+        }
+
+        while((depth > 0U) && ((uintptr_t)ptr == (uintptr_t)ends[depth])) {
+            depth -= 1U;
+        }
+    }
+
+    if((depth != 0U) || ((uintptr_t)ptr != (uintptr_t)end)) {
+        return 1U;
     }
     *data = ptr;
     return 0U;
@@ -225,6 +269,7 @@ static void noxtls_asn1_decode_integer(const uint8_t * const * data, uint32_t le
             }
         }
 
+        (void)val;
         NOXTLS_ASN1_PRINTF("\tInteger: 0x%lx (%lu)\n", (unsigned long)val, (unsigned long)val);
     }
 }
@@ -472,7 +517,8 @@ static void parse_tag(uint8_t type, const uint8_t ** data, uint32_t len)
     } else if(tag == (uint8_t)ASN1_TAG_BMPSTRING) {
         *data = &(*data)[len];
     } else if((tag == (uint8_t)ASN1_TAG_SEQUENCE) || (tag == (uint8_t)ASN1_TAG_SET)) {
-        /* Constructed types: no pointer advance in this debug helper */
+        /* Primitive encoding of SEQUENCE/SET is non-standard; advance safely if reached. */
+        *data = &(*data)[len];
     } else {
         *data = &(*data)[len];
     }
@@ -638,7 +684,7 @@ uint32_t noxtls_asn1_put_length(uint8_t *out, uint32_t out_max, uint32_t len)
  */
 uint32_t noxtls_asn1_put_integer(uint8_t *out, uint32_t out_max, const uint8_t *int_be, uint32_t int_be_len)
 {
-    if((out == NULL) || (int_be == NULL) || (int_be_len == 0U)) {
+    if((out == NULL) || (int_be == NULL) || (int_be_len == 0U) || (int_be_len > 0xFFFFFEU)) {
         return 0U;
     }
 
@@ -751,7 +797,7 @@ uint32_t noxtls_asn1_put_oid_raw(uint8_t *out, uint32_t out_max, const uint8_t *
  */
 uint32_t noxtls_asn1_put_bit_string(uint8_t *out, uint32_t out_max, const uint8_t *data, uint32_t data_len)
 {
-    if((out == NULL) || ((data == NULL) && (data_len != 0U))) {
+    if((out == NULL) || ((data == NULL) && (data_len != 0U)) || (data_len > 0xFFFFFEU)) {
         return 0U;
     }
     /* BIT STRING: 1 byte unused bits (0) + data */
@@ -827,7 +873,7 @@ uint32_t noxtls_asn1_put_explicit(uint8_t *out, uint32_t out_max, uint8_t tag_no
     if((out == NULL) || ((contents == NULL) && (contents_len != 0U))) {
         return 0U;
     }
-    if(tag_no > 31U) {
+    if(tag_no > 30U) {
         return 0U;
     }
     uint8_t len_buf[5];

@@ -147,6 +147,11 @@ if(NOT MSVC)
 endif()
 string(STRIP "${NOXTLS_PKGCONFIG_LIBS}" NOXTLS_PKGCONFIG_LIBS)
 
+set(NOXTLS_PKGCONFIG_CFLAGS "")
+foreach(_definition IN LISTS NOXTLS_SDK_COMPILE_DEFINITIONS)
+  string(APPEND NOXTLS_PKGCONFIG_CFLAGS " -D${_definition}")
+endforeach()
+
 configure_file(
   "${NOXTLS_PROJECT_ROOT}/cmake/noxtls.pc.in"
   "${CMAKE_CURRENT_BINARY_DIR}/noxtls.pc"
