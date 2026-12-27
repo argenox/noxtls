@@ -32,11 +32,13 @@ The CNSA mode and peer-verification-policy setter configure the TLS 1.3 path onl
 
 Strict connections use full certificate handshakes with 0-RTT disabled. Ticket resumption and the optional certificate-and-external-PSK authentication mode are outside this implementation. Configure peers to use the assigned standalone ML-KEM-1024 group `0x0202` and ML-DSA-87 signature scheme `0x0906`. Deployments using earlier NoxTLS private code points need to upgrade both peers.
 
+The profile uses ML-KEM-1024 for key agreement and cannot be combined with HQC. `noxtls_tls13_set_hqc_group()` and `noxtls_tls_connection_set_hqc_group()` return `NOXTLS_RETURN_INVALID_PARAM` for a non-zero group when a CNSA 2.0 mode is set. See [HQC](./api/hqc.md).
+
 ## Identity and certificate material
 
 Configure ML-DSA-87 identity material for every endpoint role used by the application. The unified connection API includes `noxtls_tls_connection_set_server_private_mldsa87()` for server signing material and `noxtls_tls_connection_set_client_cert_mldsa87()` for client certificate material. The client setter takes a DER certificate and expanded ML-DSA-87 private key; both setters retain application-owned buffers by pointer and take explicit lengths. Preserve those buffers for the lifetime of the connection. Set peer verification with `noxtls_tls_connection_set_tls13_peer_verify_policy()` before the handshake; this setter retains a pointer to the policy object, which in turn references caller-owned trust-anchor and CRL data. Keep the policy and its referenced data alive and unchanged through verification. Supply explicit verification time when required by the policy and device clock design.
 
-The CNSA 2.0 TLS draft requires certificate-based server authentication and requires ML-DSA-87 for signatures in the certificate chain and TLS `CertificateVerify`. Mutual TLS uses X.509 client certificates as well. Generate and validate certificates according to the current CNSA 2.0 certificate profile and the customer’s PKI policy. Avoid assuming a generic ML-DSA certificate is interoperable merely because its public key and signature decode.
+The CNSA 2.0 TLS draft requires certificate-based server authentication and requires ML-DSA-87 for signatures in the certificate chain and TLS `CertificateVerify`. Mutual TLS uses X.509 client certificates as well. Generate and validate certificates according to the current CNSA 2.0 certificate profile and the customer's PKI policy. Avoid assuming a generic ML-DSA certificate is interoperable merely because its public key and signature decode.
 
 Application checklist:
 
@@ -81,7 +83,7 @@ Check the actual wire exchange for at least:
 - Rejection of wrong parameter sets, invalid signatures, untrusted issuers, expired/not-yet-valid certificates, revoked certificates, malformed key shares, unsupported peers, and policy-incompatible negotiation.
 - Correct close/alert and application behavior after a strict-profile failure; no silent retry using a weaker profile.
 
-The IETF hybrid key agreement specification is [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html). It defines hybrid groups for TLS 1.3 but does not itself establish that an exchange follows the CNSA 2.0 TLS profile. NSA’s October 2026 FAQ cautions against unapproved or non-standardized hybrids in NSS; consult customer-specific guidance before using any hybrid profile. Keep hybrid-interoperability test results separate from strict-profile results.
+The IETF hybrid key agreement specification is [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html). It defines hybrid groups for TLS 1.3 but does not itself establish that an exchange follows the CNSA 2.0 TLS profile. NSA's October 2026 FAQ cautions against unapproved or non-standardized hybrids in NSS; consult customer-specific guidance before using any hybrid profile. Keep hybrid-interoperability test results separate from strict-profile results.
 
 ## External assurance evidence
 

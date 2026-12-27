@@ -96,7 +96,7 @@ typedef uint32_t noxtls_entropy_source_t;
  *        Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds).
  *
  * Contract for ports (the DRBG's entropy input, SP 800-90A section 8.6.3 / SP 800-90C):
- *  - Fill exactly @p entropy_cb_out_len bytes and return NOXTLS_RETURN_SUCCESS, or
+ *  - Fill exactly entropy_cb_out_len bytes and return NOXTLS_RETURN_SUCCESS, or
  *    return another code (the DRBG then fails closed). Never report success for
  *    fewer, stale or repeated bytes.
  *  - Every byte must carry full entropy (8 bits of min-entropy per byte): output
@@ -141,8 +141,8 @@ typedef struct
 /**
  * @brief Get entropy input from the configured source (see noxtls_drbg_set_entropy_source()).
  *
- * @param entropy_out Output buffer for entropy
- * @param entropy_out_len Required entropy length in bytes
+ * @param[out] entropy_out Receives entropy_out_len bytes. Caller-allocated. Must not be NULL.
+ * @param[in] entropy_out_len Number of entropy bytes to produce.
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_FAILED when the
  *         selected source cannot deliver (never falls back to predictable bytes)
  */
@@ -162,9 +162,38 @@ noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_o
  */
 noxtls_return_t noxtls_drbg_entropy_accel_port(uint8_t *entropy_buffer, uint32_t entropy_len);
 
+/**
+ * @brief Select the entropy source used by noxtls_drbg_get_entropy().
+ *
+ * @details The selection is one process-wide variable with no locking. Set it once at start-up,
+ * before any call that draws random bits. The default is NOXTLS_ENTROPY_SOURCE_AUTO, which
+ * tries a hardware entropy port when one is built in and then the operating-system source. On
+ * Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds AUTO uses the callback installed with
+ * noxtls_drbg_set_entropy_callback().
+ * @param[in] source NOXTLS_ENTROPY_SOURCE_AUTO, NOXTLS_ENTROPY_SOURCE_WINDOWS_CSPRNG, NOXTLS_ENTROPY_SOURCE_UNIX_URANDOM, NOXTLS_ENTROPY_SOURCE_CUSTOM or NOXTLS_ENTROPY_SOURCE_DUMMY. DUMMY is predictable and is for tests only.
+ */
 void noxtls_drbg_set_entropy_source(noxtls_entropy_source_t source);
+/**
+ * @brief Return the entropy source selected by noxtls_drbg_set_entropy_source().
+ *
+ * @return The current noxtls_entropy_source_t value.
+ */
 noxtls_entropy_source_t noxtls_drbg_get_entropy_source(void);
+/**
+ * @brief Install the custom entropy callback.
+ *
+ * @details The callback is used when the source is NOXTLS_ENTROPY_SOURCE_CUSTOM, and by the
+ * AUTO source on Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds. The pointer is stored in one
+ * process-wide variable with no locking. Install it once at start-up. See noxtls_entropy_cb_t
+ * for the contract the callback must meet.
+ * @param[in] cb Callback, or NULL to remove it. The function must stay valid for as long as it is installed.
+ */
 void noxtls_drbg_set_entropy_callback(noxtls_entropy_cb_t cb);
+/**
+ * @brief Return the callback installed with noxtls_drbg_set_entropy_callback().
+ *
+ * @return The current callback pointer, or NULL if none is installed.
+ */
 noxtls_entropy_cb_t noxtls_drbg_get_entropy_callback(void);
 
 /**
@@ -300,7 +329,7 @@ noxtls_return_t noxtls_drbg_uninstantiate(drbg_state_t *state);
 /**
  * @brief Integrator lock callback for the library's shared random-generator state.
  *
- * Called with the @p lock_user pointer given to noxtls_drbg_set_lock_callbacks().
+ * Called with the lock_user pointer given to noxtls_drbg_set_lock_callbacks().
  * The lock callback must block until the lock is held; the unlock callback
  * releases it. The lock need not be recursive: the library never takes it twice
  * on one thread. Typical implementations wrap a pthread mutex, a FreeRTOS

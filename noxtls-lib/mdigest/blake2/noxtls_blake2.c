@@ -190,9 +190,10 @@ static void blake2b_compress(noxtls_blake2_ctx_t * ctx, const uint8_t * block, i
 }
 
 /**
- * @brief Initialize BLAKE2s for a 256-bit (32-byte) digest (RFC 7693).
- * @param ctx Context to initialize; must not be NULL.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
+ * @brief Start a new BLAKE2s-256 computation (RFC 7693, unkeyed, 32-byte digest).
+ *
+ * @param[out] ctx Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
  */
 noxtls_return_t noxtls_blake2s_256_init(noxtls_blake2_ctx_t * ctx)
 {

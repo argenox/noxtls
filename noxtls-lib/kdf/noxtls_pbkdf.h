@@ -63,8 +63,8 @@ extern "C" {
  * DK = T_1 || T_2 || ... || T_l, where T_i = U_1 ^ U_2 ^ ... ^ U_c,
  * U_1 = PRF(P, S || INT(i)) and U_j = PRF(P, U_{j-1}).
  *
- * The HMAC module keeps a single SHA-256 inner context, so this function
- * must not be called while another HMAC-SHA256 context is active.
+ * The HMAC context used here is local to the call, so this function is
+ * reentrant and may run while other HMAC contexts are active.
  * All intermediate PRF blocks are erased before returning.
  *
  * @param[in] hash_algo HMAC hash: NOXTLS_HASH_SHA1, NOXTLS_HASH_SHA_256, NOXTLS_HASH_SHA_384 or NOXTLS_HASH_SHA_512.

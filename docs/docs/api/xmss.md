@@ -339,7 +339,7 @@ noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
 ```
 
 - `noxtls_xmss_keygen()` draws the seeds from an AES-256 CTR_DRBG seeded from the configured entropy
-  source (see [DRBG](/docs/api/drbg)). Use it in production.
+  source (see [DRBG](./drbg.md)). Use it in production.
 - `noxtls_xmss_keygen_from_seed()` is deterministic, for known answer tests: `seed` = SK_SEED ||
   SK_PRF || PUB_SEED, n bytes each (`seed_len` = 3n), as in the XMSS reference implementation. Never
   reuse a seed for a second key.

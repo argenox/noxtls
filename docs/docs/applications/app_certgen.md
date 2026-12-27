@@ -17,15 +17,15 @@ OpenSSL-like utility for generating keys and self-signed certificates using the 
 
 ## Commands
 
-### genrsa – Generate RSA key pair
+### genrsa: Generate RSA key pair
 
 Generates an RSA key pair and writes the private key to `<name>.key` and the public key (SubjectPublicKeyInfo PEM) to `<name>.pub`.
 
 **Options:**
 
-- `-out <name>` – Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
-- `-outform DER|PEM` – Format for the private key file (default: PEM). The `.pub` file is always PEM.
-- `-bits <n>` – Key size: 1024, 2048, 3072, 4096 (default: 2048)
+- `-out <name>`: Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
+- `-outform DER|PEM`: Format for the private key file (default: PEM). The `.pub` file is always PEM.
+- `-bits <n>`: Key size: 1024, 2048, 3072, 4096 (default: 2048)
 
 **Examples:**
 
@@ -34,15 +34,15 @@ certgen genrsa -out server -bits 2048       # writes server.key and server.pub
 certgen genrsa -out key -outform DER -bits 2048   # key.key (DER), key.pub (PEM)
 ```
 
-### genec – Generate EC key pair
+### genec: Generate EC key pair
 
 Generates an ECC key pair (P-256, P-384, or P-521) and writes the private key to `<name>.key` and the public key (SubjectPublicKeyInfo PEM) to `<name>.pub`. Use the `.key` file with `req -new -x509 -key` for self-signed certificate generation.
 
 **Options:**
 
-- `-out <name>` – Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
-- `-outform DER|PEM` – Format for the private key file (default: PEM). The `.pub` file is always PEM.
-- `-curve <name>` – Curve: `prime256v1`, `secp384r1`, or `secp521r1` (default: prime256v1)
+- `-out <name>`: Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
+- `-outform DER|PEM`: Format for the private key file (default: PEM). The `.pub` file is always PEM.
+- `-curve <name>`: Curve: `prime256v1`, `secp384r1`, or `secp521r1` (default: prime256v1)
 
 **Examples:**
 
@@ -51,18 +51,18 @@ certgen genec -out client -curve prime256v1   # writes client.key and client.pub
 certgen genec -out eckey -outform DER -curve secp384r1
 ```
 
-### req – Certificate request / self-signed certificate
+### req: Certificate request / self-signed certificate
 
 When built with **`NOXTLS_HAVE_CERT_WRITE=ON`**, `req -new -x509` creates a self-signed X.509 certificate. It requires an **ECC private key** (e.g. P-256); RSA keys are not supported for cert generation by the library.
 
 **Options:**
 
-- `-new -x509` – Create self-signed certificate
-- `-key <file>` – Private key file (ECC key, PEM or DER)
-- `-out <file>` – Output certificate file
-- `-outform DER|PEM` – Output format (default: PEM)
-- `-days <n>` – Validity in days (default: 365)
-- `-subj <name>` – Subject, e.g. `/CN=localhost`
+- `-new -x509`: Create self-signed certificate
+- `-key <file>`: Private key file (ECC key, PEM or DER)
+- `-out <file>`: Output certificate file
+- `-outform DER|PEM`: Output format (default: PEM)
+- `-days <n>`: Validity in days (default: 365)
+- `-subj <name>`: Subject, e.g. `/CN=localhost`
 
 **Examples:**
 
@@ -93,7 +93,7 @@ cmake -DNOXTLS_HAVE_CERT_WRITE=ON ..
 cmake --build . --target certgen
 ```
 
-The `certgen` executable will be in `build/binary/` (or `build/applications/certgen/` when building standalone).
+The `certgen` executable is written to `binary/` in the repository root.
 
 ## Comparison with OpenSSL
 

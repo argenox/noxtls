@@ -48,51 +48,65 @@ typedef struct
 } noxtls_aes_cmac_context_t;
 
 /**
- * @brief Initialize a streaming AES-CMAC context.
- *
- * @param ctx   AES-CMAC context to initialize
- * @param key   AES key (16/24/32 bytes based on type)
- * @param type  AES key type
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @brief Start a streaming AES-CMAC computation (NIST SP 800-38B, RFC 4493).
+ * @param[out] ctx Caller-allocated context. The key is copied into it and stays there until
+ *        noxtls_aes_cmac_final wipes it. If you abandon the computation, wipe ctx with
+ *        noxtls_secure_zero.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Copied into ctx.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or key is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM for an unknown type.
  */
 noxtls_return_t noxtls_aes_cmac_init(noxtls_aes_cmac_context_t *ctx,
                                      const uint8_t *key,
                                      noxtls_aes_type_t type);
 
 /**
- * @brief Update a streaming AES-CMAC context.
+ * @brief Add message bytes to a streaming AES-CMAC computation.
  *
- * @param ctx      Initialized AES-CMAC context
- * @param msg      Message chunk bytes
- * @param msg_len  Message chunk length
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details Can be called any number of times with chunks of any size.
+ * @param[in,out] ctx Context initialized with noxtls_aes_cmac_init.
+ * @param[in] msg Message chunk, msg_len bytes. May be NULL only when msg_len is 0.
+ * @param[in] msg_len Chunk length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or msg is NULL with
+ *        msg_len greater than 0. NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. A block
+ *        cipher error (for example NOXTLS_RETURN_NOT_SUPPORTED for a key size disabled in this
+ *        build) is passed through.
  */
 noxtls_return_t noxtls_aes_cmac_update(noxtls_aes_cmac_context_t *ctx,
                                        const uint8_t *msg,
                                        uint32_t msg_len);
 
 /**
- * @brief Finalize a streaming AES-CMAC computation.
+ * @brief Finish a streaming AES-CMAC computation and write the 16-byte MAC.
  *
- * @param ctx  Initialized AES-CMAC context
- * @param mac  Output 16-byte MAC
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details The context, including the key copy, is wiped on success and on a cipher failure. Call
+ *        noxtls_aes_cmac_init again before reuse. On failure mac is zeroed.
+ * @param[in,out] ctx Context initialized with noxtls_aes_cmac_init.
+ * @param[out] mac Receives the 16-byte MAC. Caller-allocated. Protocols that use a truncated MAC
+ *        take the leading bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or mac is NULL.
+ *        NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. A block cipher error is passed
+ *        through.
  */
 noxtls_return_t noxtls_aes_cmac_final(noxtls_aes_cmac_context_t *ctx,
                                       uint8_t *mac);
 
 /**
- * @brief Compute AES-CMAC over a noxtls_message (RFC 4493).
+ * @brief Compute AES-CMAC over a complete message in one call (NIST SP 800-38B, RFC 4493).
  *
- * Uses AES-128 only (key_len 16). Output is 16 bytes (full MAC).
- * For BLE Signed Write the caller may use only the first 12 bytes.
- *
- * @param key       AES key (16 bytes for AES-128)
- * @param msg       Message to authenticate
- * @param msg_len   Message length in bytes
- * @param mac       Output buffer for 16-byte MAC
- * @param type      AES key type (NOXTLS_AES_128_BIT recommended)
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details Works with AES-128, AES-192 and AES-256 keys. The output is always the full 16-byte
+ *        MAC; for Bluetooth LE signed writes use the first 12 bytes as the specification directs.
+ *        To verify a MAC, compute it and compare with noxtls_ct_memcmp, not memcmp.
+ * @param[in] key AES key: 16, 24 or 32 bytes as selected by type. Not retained.
+ * @param[in] msg Message, msg_len bytes. May be NULL only when msg_len is 0.
+ * @param[in] msg_len Message length in bytes.
+ * @param[out] mac Receives the 16-byte MAC. Caller-allocated. Must not be NULL. Zeroed on failure.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key is NULL, or msg is NULL with
+ *        msg_len greater than 0. NOXTLS_RETURN_INVALID_PARAM for an unknown type. A block cipher
+ *        error is passed through.
  */
 noxtls_return_t noxtls_aes_cmac(const uint8_t *key,
                          const uint8_t *msg,

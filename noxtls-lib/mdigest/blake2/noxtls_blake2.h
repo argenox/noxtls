@@ -70,33 +70,42 @@ typedef struct {
 NOXTLS_MSVC_WARNING_POP
 
 /**
- * @brief Initialize BLAKE2s for a 256-bit (32-byte) digest (RFC 7693).
- * @param ctx Context to initialize; must not be NULL.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
+ * @brief Start a new BLAKE2s-256 computation (RFC 7693, unkeyed, 32-byte digest).
+ *
+ * @param[out] ctx Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
  */
 noxtls_return_t noxtls_blake2s_256_init(noxtls_blake2_ctx_t * ctx);
 
 /**
- * @brief Initialize BLAKE2b for a 512-bit (64-byte) digest (RFC 7693).
- * @param ctx Context to initialize; must not be NULL.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
+ * @brief Start a new BLAKE2b-512 computation (RFC 7693, unkeyed, 64-byte digest).
+ *
+ * @param[out] ctx Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
  */
 noxtls_return_t noxtls_blake2b_512_init(noxtls_blake2_ctx_t * ctx);
 
 /**
- * @brief Feed data into the BLAKE2 (BLAKE2s or BLAKE2b) hash.
- * @param ctx Initialized BLAKE2 context from noxtls_blake2s_256_init or noxtls_blake2b_512_init.
- * @param data Input data; may be NULL only if len is 0.
- * @param len Number of bytes to hash.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL or data is NULL with len non-zero.
+ * @brief Absorb message bytes into a BLAKE2s or BLAKE2b computation.
+ *
+ * @details May be called any number of times between init and noxtls_blake2_finish. The last
+ * block is always kept in the context until finish, as RFC 7693 requires.
+ * @param[in,out] ctx Context initialised by noxtls_blake2s_256_init or noxtls_blake2b_512_init. Must not be NULL.
+ * @param[in] data Message bytes, len readable bytes. Not retained. May be NULL only when len is 0.
+ * @param[in] len Number of bytes in data. 0 is allowed and does nothing.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero.
+ * NOXTLS_RETURN_INVALID_PARAM if the context is corrupt or was not initialised.
  */
 noxtls_return_t noxtls_blake2_update(noxtls_blake2_ctx_t * ctx, const uint8_t * data, uint32_t len);
 
 /**
- * @brief Finalize BLAKE2 and write the digest.
- * @param ctx Initialized BLAKE2 context (from noxtls_blake2s_256_init or noxtls_blake2b_512_init).
- * @param hash Output buffer; must hold at least 32 bytes for BLAKE2s-256 or 64 bytes for BLAKE2b-512.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx or hash is NULL.
+ * @brief Finish a BLAKE2 computation and write the digest.
+ *
+ * @details Initialise the context again before reuse.
+ * @param[in,out] ctx Context that received the whole message. Must not be NULL.
+ * @param[out] hash Receives HASH_BLAKE2S_256_OUT_LEN (32) bytes for BLAKE2s-256 or HASH_BLAKE2B_512_OUT_LEN (64) bytes for BLAKE2b-512. Caller-allocated. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL.
+ * NOXTLS_RETURN_INVALID_PARAM if the context is corrupt or was not initialised.
  */
 noxtls_return_t noxtls_blake2_finish(noxtls_blake2_ctx_t * ctx, uint8_t * hash);
 

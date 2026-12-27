@@ -1,7 +1,6 @@
 ---
-sidebar_position: 8
 title: Static Memory
-description: "NoxTLS documentation: build-time sized memory without a heap (NOXTLS_CONFIG_STATIC_MEMORY)."
+description: "Build NoxTLS with no heap: NOXTLS_CONFIG_STATIC_MEMORY sizes every byte at build time, with caller-provided connection blocks, release after the handshake, and measured profiles."
 ---
 
 # Static Memory

@@ -92,8 +92,8 @@ typedef struct
  * @brief Start iterating a raw Extensions DER value (SEQUENCE OF Extension).
  *
  * @param[out] iter Iterator to initialize.
- * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when @p extensions_len is 0.
- * @param[in] extensions_len Length of @p extensions_der; 0 yields an empty iterator.
+ * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when extensions_len is 0.
+ * @param[in] extensions_len Length of extensions_der; 0 yields an empty iterator.
  *
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA when
  *         the outer SEQUENCE is malformed or has trailing bytes.
@@ -118,8 +118,8 @@ noxtls_return_t noxtls_x509_extension_iter_init(noxtls_x509_extension_iter_t *it
  * @brief Decode the next extension with strict DER checks.
  *
  * @param[in,out] iter Iterator state; left at the end after an error.
- * @param[out] ext Decoded extension (valid only when @p has_ext is 1).
- * @param[out] has_ext Set to 1 when @p ext was filled, 0 at the end of the list.
+ * @param[out] ext Decoded extension (valid only when has_ext is 1).
+ * @param[out] has_ext Set to 1 when ext was filled, 0 at the end of the list.
  *
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA.
  */
@@ -133,11 +133,11 @@ noxtls_return_t noxtls_x509_extension_iter_next(noxtls_x509_extension_iter_t *it
  * The whole list is validated, and a second instance of the same OID is
  * rejected (RFC 5280 Section 4.2).
  *
- * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when @p extensions_len is 0.
- * @param[in] extensions_len Length of @p extensions_der.
+ * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when extensions_len is 0.
+ * @param[in] extensions_len Length of extensions_der.
  * @param[in] oid OID content octets to match.
- * @param[in] oid_len Length of @p oid (must be non-zero).
- * @param[out] ext Matching extension (valid only when @p found is 1).
+ * @param[in] oid_len Length of oid (must be non-zero).
+ * @param[out] ext Matching extension (valid only when found is 1).
  * @param[out] found Set to 1 when the extension is present, 0 otherwise.
  *
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM,
@@ -155,8 +155,8 @@ noxtls_return_t noxtls_x509_extensions_find_der(const uint8_t *extensions_der,
  *
  * @param[in] cert Parsed certificate.
  * @param[in] oid OID content octets to match.
- * @param[in] oid_len Length of @p oid (must be non-zero).
- * @param[out] ext Matching extension; pointers alias @p cert storage.
+ * @param[in] oid_len Length of oid (must be non-zero).
+ * @param[out] ext Matching extension; pointers alias cert storage.
  * @param[out] found Set to 1 when the extension is present, 0 otherwise.
  *
  * @return As noxtls_x509_extensions_find_der(), plus NOXTLS_RETURN_FAILED for an
@@ -175,11 +175,11 @@ noxtls_return_t noxtls_x509_certificate_find_extension(const x509_certificate_t 
  * boundary (last octet below 0x80) so byte prefix matching is exact.
  *
  * @param[in] oid OID content octets.
- * @param[in] oid_len Length of @p oid.
+ * @param[in] oid_len Length of oid.
  * @param[in] arc Arc content octets.
- * @param[in] arc_len Length of @p arc.
+ * @param[in] arc_len Length of arc.
  *
- * @return 1 when @p oid has @p arc as a proper prefix, else 0.
+ * @return 1 when oid has arc as a proper prefix, else 0.
  */
 int noxtls_x509_oid_is_under_arc(const uint8_t *oid,
                                  uint32_t oid_len,

@@ -108,15 +108,27 @@ typedef struct
 } noxtls_aes_context_t;
 
 /**
- * @brief Encrypt data using a selected AES mode.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initialization vector, nonce, or tweak material required by the selected mode.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @param mode AES operation mode selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt a buffer with AES in the mode selected at run time.
+ *
+ * @details Dispatches to the one-shot function for the mode (noxtls_aes_encrypt_ecb,
+ *        noxtls_aes_encrypt_cbc, noxtls_aes_encrypt_ctr, noxtls_aes_encrypt_cfb,
+ *        noxtls_aes_encrypt_ofb or noxtls_aes_encrypt_xts). Length, padding, IV and aliasing rules
+ *        are those of the selected function. There is no matching decrypt dispatcher: call the
+ *        per-mode decrypt function, or use noxtls_aes_init with NOXTLS_AES_OP_DECRYPT.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Plaintext, data_len bytes.
+ * @param[in] data_len Plaintext length in bytes.
+ * @param[in] iv 16-byte IV, initial counter block or XTS tweak, as the mode requires. Ignored for
+ *        ECB.
+ * @param[out] output Caller-allocated ciphertext buffer. Size as required by the selected mode
+ *        (data_len bytes, rounded up to a multiple of 16 for CBC).
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] mode NOXTLS_AES_ECB, NOXTLS_AES_CBC, NOXTLS_AES_CTR, NOXTLS_AES_CFB, NOXTLS_AES_OFB
+ *        or NOXTLS_AES_XTS.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NOT_SUPPORTED if the mode is compiled
+ *        out or is NOXTLS_AES_GCM (use noxtls_aes_gcm_encrypt). NOXTLS_RETURN_INVALID_MODE for an
+ *        unknown mode. Otherwise the error of the selected mode function.
  */
 noxtls_return_t noxtls_aes_encrypt_data(const uint8_t* key, 
                      const uint8_t* data, 
@@ -127,63 +139,73 @@ noxtls_return_t noxtls_aes_encrypt_data(const uint8_t* key,
                      noxtls_aes_mode_t mode);
 
 /**
- * @brief Apply the AES SubBytes transform to a state matrix.
- * @param state AES state matrix to update in place.
- * @return None.
+ * @brief Apply the AES SubBytes transform to a state matrix (low-level building block).
+ * @param[in,out] state 4x4 AES state, updated in place.
  */
 void noxtls_aes_sub_bytes(uint8_t state[4][4]);
 /**
- * @brief Apply the AES ShiftRows transform to a state matrix.
- * @param state AES state matrix to update in place.
- * @return None.
+ * @brief Apply the AES ShiftRows transform to a state matrix (low-level building block).
+ * @param[in,out] state 4x4 AES state, updated in place.
  */
 void noxtls_aes_shift_rows(uint8_t state[4][4]);
 /**
- * @brief Apply the AES MixColumns transform to a state matrix.
- * @param state AES state matrix to update in place.
- * @return None.
+ * @brief Apply the AES MixColumns transform to a state matrix (low-level building block).
+ * @param[in,out] state 4x4 AES state, updated in place.
  */
 void noxtls_aes_mix_columns(uint8_t state[4][4]);
 /**
- * @brief XOR a round key into an AES state matrix.
- * @param state AES state matrix to update in place.
- * @param w Round-key words to add to the state.
- * @return NOXTLS_RETURN_SUCCESS on success.
+ * @brief XOR one round key into an AES state matrix (low-level building block).
+ * @param[in,out] state 4x4 AES state, updated in place.
+ * @param[in] w Four 32-bit round-key words for this round, taken from the expanded key schedule.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if state or w is NULL.
  */
 noxtls_return_t noxtls_aes_add_round_key(uint8_t state[4][4], const uint32_t * w);
 /**
- * @brief Expand an AES key into key schedule words.
- * @param key AES key bytes.
- * @param w Output key schedule words.
- * @param nk Number of 32-bit words in the AES key.
- * @param rounds Number of AES rounds for the selected key size.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Expand an AES key into the encryption key schedule (FIPS 197 section 5.2).
+ * @param[in] key AES key, 4 * nk bytes.
+ * @param[out] w Caller-allocated schedule of 4 * (rounds + 1) 32-bit words.
+ *        NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS (60) words hold any key size. Contains key material:
+ *        wipe it with noxtls_secure_zero after use.
+ * @param[in] nk Key length in 32-bit words: 4, 6 or 8.
+ * @param[in] rounds Number of rounds: NOXTLS_AES_128_ROUNDS, NOXTLS_AES_192_ROUNDS or
+ *        NOXTLS_AES_256_ROUNDS.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM if key or w is NULL, or nk
+ *        or rounds is not positive.
  */
 noxtls_return_t noxtls_aes_key_expansion(const uint8_t* key, uint32_t* w, int nk, int rounds);
 /**
- * @brief Initialize an AES state matrix from a 16-byte block.
- * @param state AES state matrix to initialize.
- * @param data Input block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @return NOXTLS_RETURN_SUCCESS on success.
+ * @brief Load a 16-byte block into an AES state matrix in column-major order.
+ * @param[out] state 4x4 AES state to fill.
+ * @param[in] data Input block of NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
  */
 noxtls_return_t noxtls_aes_init_block(uint8_t state[4][4], const uint8_t* data);
 /**
- * @brief Print an AES state matrix for debugging.
- * @param state AES state matrix to print.
- * @return None.
+ * @brief Print an AES state matrix through the debug output (diagnostics only).
+ * @param[in] state 4x4 AES state to print. The state can hold key-dependent data: do not call this
+ *        in production builds.
  */
 void noxtls_print_state_matrix(const uint8_t state[4][4]);
 
 /* AES Mode-Specific Functions */
 /**
- * @brief Encrypt data with AES-ECB.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Unused for ECB; accepted for API consistency.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt whole blocks with AES-ECB (NIST SP 800-38A section 6.1).
+ *
+ * @details Each 16-byte block is encrypted independently. No padding is added. The expanded key is
+ *        wiped from the stack before return. If the block cipher fails after processing started,
+ *        output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Plaintext, data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv Unused. Pass NULL.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ *        Partially overlapping buffers are not supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_encrypt_ecb(const uint8_t* key,
                     const uint8_t* data,
@@ -192,14 +214,23 @@ noxtls_return_t noxtls_aes_encrypt_ecb(const uint8_t* key,
                     uint8_t* output,
                     noxtls_aes_type_t type);
 /**
- * @brief Decrypt data with AES-ECB.
- * @param key AES key bytes for the selected key size.
- * @param data Input ciphertext buffer.
- * @param data_len Input length in bytes.
- * @param iv Unused for ECB; accepted for API consistency.
- * @param output Output plaintext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Decrypt whole blocks with AES-ECB (NIST SP 800-38A section 6.1).
+ *
+ * @details Inverse of noxtls_aes_encrypt_ecb. No padding is removed. The expanded key is wiped
+ *        from the stack before return. If the block cipher fails after processing started, output
+ *        is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Ciphertext, data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv Unused. Pass NULL.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ *        Partially overlapping buffers are not supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_decrypt_ecb(const uint8_t* key,
                     const uint8_t* data,
@@ -208,14 +239,26 @@ noxtls_return_t noxtls_aes_decrypt_ecb(const uint8_t* key,
                     uint8_t* output,
                     noxtls_aes_type_t type);
 /**
- * @brief Encrypt data with AES-CBC.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt with AES-CBC (NIST SP 800-38A section 6.2).
+ *
+ * @details If data_len is not a multiple of 16, the final partial block is padded with zero bytes
+ *        and one full ciphertext block is written for it. The padding length is not recorded, so
+ *        apply PKCS#7 or another unambiguous padding yourself and pass whole blocks when the
+ *        receiver must recover the exact length. The expanded key is wiped from the stack before
+ *        return. If the block cipher fails after processing started, output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Plaintext, data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv 16-byte IV. Must be unpredictable and unique per message under one key. NULL
+ *        selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
+ * @param[out] output Caller-allocated buffer of data_len rounded up to a multiple of 16 bytes. May
+ *        be exactly data (in place) when data_len is a multiple of 16.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is within 15 bytes of
+ *        UINT32_MAX. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_encrypt_cbc(const uint8_t* key,
                     const uint8_t* data,
@@ -225,17 +268,25 @@ noxtls_return_t noxtls_aes_encrypt_cbc(const uint8_t* key,
                     noxtls_aes_type_t type);
 
 /**
- * @brief Decrypt data with AES-CBC.
- * @param key AES key bytes for the selected key size.
- * @param data Input ciphertext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output plaintext buffer; may be exactly @p data (in-place
- *               decryption, e.g. TLS 1.2 CBC records). Partially overlapping
- *               buffers are not supported. The same exact-aliasing guarantee
- *               holds for every one-shot and streaming AES mode.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Decrypt with AES-CBC (NIST SP 800-38A section 6.2).
+ *
+ * @details No padding is removed: the caller strips and validates padding. CBC gives no integrity
+ *        protection, so authenticate the ciphertext (for example with HMAC) before decrypting. The
+ *        expanded key is wiped from the stack before return. If the block cipher fails after
+ *        processing started, output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Ciphertext, data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv 16-byte IV used for encryption. NULL selects an all-zero IV.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in-place
+ *        decryption, as used for TLS 1.2 CBC records). Partially overlapping buffers are not
+ *        supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_decrypt_cbc(const uint8_t* key,
                     const uint8_t* data,
@@ -245,14 +296,25 @@ noxtls_return_t noxtls_aes_decrypt_cbc(const uint8_t* key,
                     noxtls_aes_type_t type);
 
 /**
- * @brief Encrypt data with AES-CTR.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initial counter block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt or decrypt with AES-CTR (NIST SP 800-38A section 6.5).
+ *
+ * @details CTR is its own inverse: call the same function with the same key and counter block to
+ *        decrypt. The whole 16-byte counter block is incremented as one 128-bit big-endian integer
+ *        after each block. Any length is accepted and no padding is used. The expanded key is
+ *        wiped from the stack before return. If the block cipher fails after processing started,
+ *        output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input (plaintext or ciphertext), data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv 16-byte initial counter block. Required. A (key, counter block) pair must never be
+ *        reused, including the counter ranges consumed by earlier messages.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ *        Partially overlapping buffers are not supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data,
+ *        output or iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this
+ *        build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_encrypt_ctr(const uint8_t* key,
                     const uint8_t* data,
@@ -263,14 +325,24 @@ noxtls_return_t noxtls_aes_encrypt_ctr(const uint8_t* key,
 
 #if NOXTLS_FEATURE_AES_CFB
 /**
- * @brief Encrypt data with AES-CFB.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt with AES-CFB128 (NIST SP 800-38A section 6.3, 128-bit feedback).
+ *
+ * @details Any length is accepted and no padding is used. There is no one-shot CFB decrypt
+ *        function: decrypt with the streaming API (noxtls_aes_init with NOXTLS_AES_CFB and
+ *        NOXTLS_AES_OP_DECRYPT). The expanded key is wiped from the stack before return. If the
+ *        block cipher fails after processing started, output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Plaintext, data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv 16-byte IV. Required. Must be unique per message under one key.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ *        Partially overlapping buffers are not supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_PARAM if iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED
+ *        if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown
+ *        type.
  */
 noxtls_return_t noxtls_aes_encrypt_cfb(const uint8_t* key,
                     const uint8_t* data,
@@ -282,14 +354,23 @@ noxtls_return_t noxtls_aes_encrypt_cfb(const uint8_t* key,
 
 #if NOXTLS_FEATURE_AES_OFB
 /**
- * @brief Encrypt data with AES-OFB.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes.
- * @param iv Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Encrypt or decrypt with AES-OFB (NIST SP 800-38A section 6.4).
+ *
+ * @details OFB is its own inverse: call the same function with the same key and IV to decrypt. Any
+ *        length is accepted and no padding is used. The expanded key is wiped from the stack
+ *        before return. If the block cipher fails after processing started, output is zeroed.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input (plaintext or ciphertext), data_len bytes.
+ * @param[in] data_len Length of data in bytes.
+ * @param[in] iv 16-byte IV. Required. Must be unique per message under one key.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ *        Partially overlapping buffers are not supported.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data
+ *        or output is NULL. NOXTLS_RETURN_INVALID_PARAM if iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED
+ *        if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown
+ *        type.
  */
 noxtls_return_t noxtls_aes_encrypt_ofb(const uint8_t* key,
                     const uint8_t* data,
@@ -301,24 +382,27 @@ noxtls_return_t noxtls_aes_encrypt_ofb(const uint8_t* key,
 
 #if NOXTLS_FEATURE_AES_XTS
 /**
- * @brief Encrypt a data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
+ * @brief Encrypt one data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
  *
- * Lengths that are not a multiple of 16 use ciphertext stealing. A data unit
- * must be at least 16 bytes; IEEE 1619 limits it to 2^20 blocks. NIST
- * SP 800-38E requires @p data_key != @p tweak_key. @p data and @p output may
- * be the same buffer.
- *
- * @param data_key Key1 (encrypts the data), one AES key of size @p type.
- * @param tweak_key Key2 (encrypts the tweak), one AES key of size @p type.
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes (>= NOXTLS_AES_BLOCK_LENGTH).
- * @param tweak 128-bit tweak (data unit sequence number, little-endian as in IEEE 1619).
- * @param output Output ciphertext buffer of @p data_len bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NULL for a NULL key/data/output;
- *         NOXTLS_RETURN_INVALID_PARAM for a NULL tweak;
- *         NOXTLS_RETURN_INVALID_BLOCK_SIZE when @p data_len < 16; or a
- *         key-size / block cipher error (output is zeroed on failure).
+ * @details Lengths that are not a multiple of 16 use ciphertext stealing, so the output is always
+ *        data_len bytes. A data unit is at least 16 bytes. IEEE 1619 limits it to 2^20 blocks; the
+ *        function does not enforce that limit. The two keys must differ (SP 800-38E, FIPS 140-3 IG
+ *        C.I): equal keys are rejected with a constant-time comparison.
+ * @param[in] data_key Key1, encrypts the data. One AES key of the size selected by type (16, 24 or
+ *        32 bytes). Not retained.
+ * @param[in] tweak_key Key2, encrypts the tweak. Same size as data_key and different from it. Not
+ *        retained.
+ * @param[in] data Plaintext data unit, data_len bytes.
+ * @param[in] data_len Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
+ * @param[in] tweak 16-byte tweak: the data unit (sector) number, little-endian as in IEEE 1619.
+ *        Must be unique per data unit under one key pair.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL or data_key equals tweak_key.
+ *        NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED
+ *        if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown
+ *        type. On a block cipher failure output is zeroed.
  */
 noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
                                        const uint8_t *tweak_key,
@@ -329,10 +413,28 @@ noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
                                        noxtls_aes_type_t type);
 
 /**
- * @brief Decrypt a data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
+ * @brief Decrypt one data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
  *
- * Inverse of noxtls_aes_xts_encrypt(); same parameters and return codes, with
- * @p data holding the ciphertext and @p output receiving the plaintext.
+ * @details Lengths that are not a multiple of 16 use ciphertext stealing, so the output is always
+ *        data_len bytes. A data unit is at least 16 bytes. IEEE 1619 limits it to 2^20 blocks; the
+ *        function does not enforce that limit. The two keys must differ (SP 800-38E, FIPS 140-3 IG
+ *        C.I): equal keys are rejected with a constant-time comparison. Inverse of
+ *        noxtls_aes_xts_encrypt.
+ * @param[in] data_key Key1, encrypts the data. One AES key of the size selected by type (16, 24 or
+ *        32 bytes). Not retained.
+ * @param[in] tweak_key Key2, encrypts the tweak. Same size as data_key and different from it. Not
+ *        retained.
+ * @param[in] data Ciphertext data unit, data_len bytes.
+ * @param[in] data_len Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
+ * @param[in] tweak 16-byte tweak: the data unit (sector) number, little-endian as in IEEE 1619.
+ *        Must be unique per data unit under one key pair.
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL or data_key equals tweak_key.
+ *        NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED
+ *        if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown
+ *        type. On a block cipher failure output is zeroed.
  */
 noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
                                        const uint8_t *tweak_key,
@@ -343,19 +445,24 @@ noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
                                        noxtls_aes_type_t type);
 
 /**
- * @brief Encrypt data with AES-XTS using one key as both Key1 and Key2.
+ * @brief Encrypt one data unit with XTS-AES using a single key as both Key1 and Key2.
  *
- * Equivalent to noxtls_aes_xts_encrypt(key, key, ...). Reads exactly one AES
- * key of size @p type. Kept for compatibility: SP 800-38E (FIPS) requires
- * distinct data and tweak keys, so new code should use noxtls_aes_xts_encrypt().
- *
- * @param key AES key bytes for the selected key size (used for data and tweak).
- * @param data Input plaintext buffer.
- * @param data_len Input length in bytes (at least one block).
- * @param iv Tweak value of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @details Equivalent to noxtls_aes_xts_encrypt with the same key in both positions, without the
+ *        distinct-key check. Reads exactly one AES key of the size selected by type; it does not
+ *        split a double-length key. Kept for compatibility only: SP 800-38E requires distinct data
+ *        and tweak keys, so new code should call noxtls_aes_xts_encrypt.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Plaintext data unit, data_len bytes.
+ * @param[in] data_len Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
+ * @param[in] iv 16-byte tweak (data unit number, little-endian).
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if
+ *        data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this
+ *        build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure
+ *        output is zeroed.
  */
 noxtls_return_t noxtls_aes_encrypt_xts(const uint8_t* key,
                     const uint8_t* data,
@@ -365,18 +472,24 @@ noxtls_return_t noxtls_aes_encrypt_xts(const uint8_t* key,
                     noxtls_aes_type_t type);
 
 /**
- * @brief Decrypt data with AES-XTS using one key as both Key1 and Key2.
+ * @brief Decrypt one data unit with XTS-AES using a single key as both Key1 and Key2.
  *
- * Inverse of noxtls_aes_encrypt_xts(); equivalent to
- * noxtls_aes_xts_decrypt(key, key, ...).
- *
- * @param key AES key bytes for the selected key size (used for data and tweak).
- * @param data Input ciphertext buffer.
- * @param data_len Input length in bytes (at least one block).
- * @param iv Tweak value of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output plaintext buffer.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @details Equivalent to noxtls_aes_xts_decrypt with the same key in both positions, without the
+ *        distinct-key check. Reads exactly one AES key of the size selected by type; it does not
+ *        split a double-length key. Kept for compatibility only: SP 800-38E requires distinct data
+ *        and tweak keys, so new code should call noxtls_aes_xts_decrypt.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Ciphertext data unit, data_len bytes.
+ * @param[in] data_len Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
+ * @param[in] iv 16-byte tweak (data unit number, little-endian).
+ * @param[out] output Caller-allocated buffer of data_len bytes. May be exactly data (in place).
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if
+ *        data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this
+ *        build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure
+ *        output is zeroed.
  */
 noxtls_return_t noxtls_aes_decrypt_xts(const uint8_t* key,
                     const uint8_t* data,
@@ -387,14 +500,28 @@ noxtls_return_t noxtls_aes_decrypt_xts(const uint8_t* key,
 #endif
 
 /**
- * @brief Initialize a streaming AES context.
- * @param ctx AES context to initialize.
- * @param key AES key bytes for the selected key size.
- * @param iv Initialization vector, nonce, or feedback block required by the mode.
- * @param type AES key size selector.
- * @param mode AES operation mode selector.
- * @param op AES encrypt/decrypt operation selector.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Initialize a streaming AES context for ECB, CBC, CTR, CFB or OFB.
+ *
+ * @details The context is zeroed, then the key is expanded into it. The key and IV are copied, so
+ *        the caller's buffers can be released or wiped after the call. On any error the context is
+ *        wiped and left uninitialized. XTS, GCM and CCM have no streaming interface.
+ * @param[out] ctx Caller-allocated context. Holds key material until noxtls_aes_final or
+ *        noxtls_aes_free wipes it. One context serves one operation and must not be shared between
+ *        threads.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Copied into ctx.
+ * @param[in] iv 16-byte IV or initial counter block. Required for CTR, CFB and OFB. For CBC, NULL
+ *        selects an all-zero IV. Ignored for ECB.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] mode NOXTLS_AES_ECB, NOXTLS_AES_CBC, NOXTLS_AES_CTR, NOXTLS_AES_CFB or
+ *        NOXTLS_AES_OFB.
+ * @param[in] op NOXTLS_AES_OP_ENCRYPT or NOXTLS_AES_OP_DECRYPT. For CTR and OFB both values give
+ *        the same keystream.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or key is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if iv is NULL for CTR, CFB or OFB. NOXTLS_RETURN_INVALID_MODE
+ *        for any other mode value, including NOXTLS_AES_XTS and NOXTLS_AES_GCM.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the mode or key size is compiled out.
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_init(noxtls_aes_context_t *ctx,
              const uint8_t *key,
@@ -404,16 +531,24 @@ noxtls_return_t noxtls_aes_init(noxtls_aes_context_t *ctx,
              noxtls_aes_operation_t op);
 
 /**
- * @brief Process data through a streaming AES context.
- * @param ctx Initialized AES context.
- * @param input Input buffer.
- * @param input_len Input length in bytes.
- * @param output Output buffer. CTR/CFB/OFB: may be exactly @p input. ECB/CBC:
- *               may be exactly @p input only while no partial block is
- *               buffered (feed multiples of 16 bytes), because a buffered
- *               block makes the output run ahead of the input.
- * @param output_len Output length in bytes.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Feed data through a streaming AES context.
+ *
+ * @details CTR, CFB and OFB write exactly input_len bytes. ECB and CBC buffer up to 15 bytes
+ *        internally and write only complete 16-byte blocks, so a call can write up to 15 bytes
+ *        more than input_len, or fewer. Size the output buffer as input_len + 15 for ECB and CBC.
+ * @param[in,out] ctx Context initialized with noxtls_aes_init.
+ * @param[in] input Input bytes. May be NULL only when input_len is 0.
+ * @param[in] input_len Input length in bytes.
+ * @param[out] output Caller-allocated output buffer. CTR, CFB, OFB: input_len bytes, may be
+ *        exactly input. ECB, CBC: input_len + 15 bytes; may be exactly input only while no partial
+ *        block is buffered (feed multiples of 16 bytes), because a buffered block makes the output
+ *        run ahead of the input.
+ * @param[out] output_len Receives the number of bytes written to output. Set to 0 on error.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or
+ *        input or output is NULL with input_len greater than 0. NOXTLS_RETURN_NOT_INITIALIZED if
+ *        ctx was not initialized or was already finalized. NOXTLS_RETURN_INVALID_BLOCK_SIZE if the
+ *        context is corrupted or the total length overflows 32 bits. NOXTLS_RETURN_INVALID_MODE if
+ *        the context holds an unknown mode. A block cipher error is passed through.
  */
 noxtls_return_t noxtls_aes_update(noxtls_aes_context_t *ctx,
                const uint8_t *input,
@@ -422,13 +557,23 @@ noxtls_return_t noxtls_aes_update(noxtls_aes_context_t *ctx,
                uint32_t *output_len);
 
 /**
- * @brief Finalize a streaming AES operation. The whole context (key schedule,
- *        raw key, feedback) is wiped on success and on every error except a
- *        NULL @p ctx or @p output_len; call noxtls_aes_init() again before reuse.
- * @param ctx Initialized AES context.
- * @param output Output buffer for any final bytes.
- * @param output_len Output length in bytes.
- * @return NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+ * @brief Finish a streaming AES operation and wipe the context.
+ *
+ * @details CTR, CFB and OFB write nothing. ECB and CBC encryption write one final block if a
+ *        partial block is buffered; the partial block is padded with zero bytes (the padding
+ *        length is not recorded). ECB and CBC decryption fail if the total ciphertext length was
+ *        not a multiple of 16. The whole context (key schedule, raw key, feedback) is wiped on
+ *        success and on every error except a NULL ctx or output_len. Call noxtls_aes_init again
+ *        before reuse.
+ * @param[in,out] ctx Context initialized with noxtls_aes_init.
+ * @param[out] output Caller-allocated buffer of at least 16 bytes for the final block. May be NULL
+ *        when no partial block is pending.
+ * @param[out] output_len Receives 0 or 16: the number of bytes written to output.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or
+ *        output is NULL while a final block is pending. NOXTLS_RETURN_NOT_INITIALIZED if ctx is
+ *        not initialized. NOXTLS_RETURN_INVALID_BLOCK_SIZE when decrypting ECB or CBC input that
+ *        is not a whole number of blocks. NOXTLS_RETURN_INVALID_MODE if the context holds an
+ *        unknown mode.
  */
 noxtls_return_t noxtls_aes_final(noxtls_aes_context_t *ctx,
               uint8_t *output,
@@ -437,12 +582,11 @@ noxtls_return_t noxtls_aes_final(noxtls_aes_context_t *ctx,
 /**
  * @brief Wipe an AES streaming context without finishing the operation.
  *
- * For callers that abandon a context (for example after an error from
- * noxtls_aes_update()). noxtls_aes_init() failures and noxtls_aes_final()
- * already wipe the context; calling this afterwards is harmless.
- *
- * @param ctx AES context to wipe (NULL is ignored).
- * @return None.
+ * @details Use this when you abandon a context, for example after an error from noxtls_aes_update.
+ *        A failed noxtls_aes_init and every noxtls_aes_final already wipe the context; calling
+ *        this afterwards is harmless. The function does not free memory: the caller owns the
+ *        context storage.
+ * @param[in,out] ctx Context to wipe. NULL is ignored.
  */
 void noxtls_aes_free(noxtls_aes_context_t *ctx);
 

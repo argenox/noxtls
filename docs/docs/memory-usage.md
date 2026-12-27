@@ -1,19 +1,18 @@
 ---
-sidebar_position: 7
 title: Memory Usage
-description: "NoxTLS documentation: Memory Usage."
+description: "The NoxTLS allocator: system heap or static pool, bucket pools, allocation statistics and failure records, P-256 low-RAM modes, and the RAM tuning reference with every default."
 ---
 
 # Memory Usage
 
-This guide describes how to configure and use the NoxTLS memory management system: system allocator vs. static buffer pool, bucket pools, configuration, and examples.
+This page describes the NoxTLS allocator: the system heap, the static buffer pool and its bucket pools, the statistics and failure records, and the settings that control RAM use. For an ordered recipe that reduces RAM, see [Footprint tuning](./guides/footprint-tuning.md).
 
 ## Overview
 
-The NoxTLS library provides a configurable memory management system that can use either:
+All library allocations go through one allocator, which uses one of two back ends:
 
-- **System malloc/free** (default) — Standard system memory allocation
-- **Static buffer pool** — Pre-allocated buffer managed by the library
+- System `malloc` and `free` (default)
+- A static buffer pool: one pre-allocated buffer managed by the library
 
 For devices that must not use a heap at all, `NOXTLS_CONFIG_STATIC_MEMORY` sizes
 every byte at build time instead: per-connection blocks supplied by the caller,
@@ -24,11 +23,11 @@ When static buffers are enabled, the pool can use one of three allocator strateg
 
 | Mode | `NOXTLS_STATIC_ALLOCATOR_MODE` | Behavior |
 |------|--------------------------------|----------|
-| **HYBRID** (default) | `NOXTLS_STATIC_ALLOCATOR_MODE_HYBRID` | Fixed-size **bucket pools** for common allocation sizes; remaining buffer space is a **fallback** first-fit pool for larger or overflow allocations |
-| **BUCKETS** | `NOXTLS_STATIC_ALLOCATOR_MODE_BUCKETS` | Bucket pools only; allocations that do not fit any bucket class fail |
-| **LEGACY** | `NOXTLS_STATIC_ALLOCATOR_MODE_LEGACY` | Original single first-fit pool over the entire buffer (no buckets) |
+| HYBRID (default) | `NOXTLS_STATIC_ALLOCATOR_MODE_HYBRID` | Fixed-size bucket pools for common allocation sizes. The remaining buffer space is a fallback first-fit pool for larger or overflow allocations. |
+| BUCKETS | `NOXTLS_STATIC_ALLOCATOR_MODE_BUCKETS` | Bucket pools only. Allocations that do not fit any bucket class fail. |
+| LEGACY | `NOXTLS_STATIC_ALLOCATOR_MODE_LEGACY` | The original single first-fit pool over the entire buffer, with no buckets |
 
-Bucket allocation is **O(1)** and avoids fragmentation for the size classes you configure. HYBRID is recommended for embedded TLS workloads where most allocations are small but occasional larger handshake buffers are still needed.
+Bucket allocation is O(1) and avoids fragmentation for the size classes you configure. Use HYBRID for embedded TLS workloads, where most allocations are small and a few handshake buffers are large.
 
 ## Configuration
 
@@ -55,18 +54,18 @@ Default configuration (from `noxtls_config.h`):
 #define NOXTLS_MEM_BUCKET_ALIGNMENT 8U
 ```
 
-**Sizing a pool buffer:** ensure `NOXTLS_STATIC_BUFFER_SIZE` (or the buffer you pass to `noxtls_mem_init()`) is large enough for:
+Sizing a pool buffer: `NOXTLS_STATIC_BUFFER_SIZE`, or the buffer you pass to `noxtls_mem_init()`, must be large enough for:
 
-1. Every bucket block: `(sizeof(header) + aligned_block_size) × count` for each class
+1. Every bucket block: `(sizeof(header) + aligned_block_size) * count` for each class
 2. In HYBRID or LEGACY mode, additional space for the fallback first-fit allocator (including alignment padding)
 
 If the buffer is too small, `noxtls_mem_init()` returns `NOXTLS_RETURN_FAILED`. Increase `NOXTLS_STATIC_BUFFER_SIZE` or reduce `NOXTLS_MEM_BUCKET_COUNTS` / `NOXTLS_MEM_BUCKET_COUNT` for tighter RAM budgets.
 
-**Choosing a mode:**
+Choosing a mode:
 
-- Use **HYBRID** when you want predictable small allocations plus occasional large TLS records or certificate buffers.
-- Use **BUCKETS** when you want hard upper bounds on allocation size and can size every class explicitly (no fallback).
-- Use **LEGACY** only when you need backward-compatible behavior identical to pre-0.2.56 static pools.
+- Use HYBRID when you want predictable small allocations plus occasional large TLS records or certificate buffers.
+- Use BUCKETS when you want hard upper bounds on allocation size and can size every class explicitly. There is no fallback.
+- Use LEGACY only when you need behaviour identical to static pools before 0.2.56.
 
 ## Usage with Static Buffers
 
@@ -124,7 +123,7 @@ int main(void) {
 
 ## Memory Statistics
 
-You can query memory usage statistics at runtime (static-buffer mode):
+Query memory usage statistics at run time in static-buffer mode. The next three snippets are fragments to place inside a function:
 
 ```c
 #include "noxtls_memory.h"
@@ -140,7 +139,7 @@ if(noxtls_mem_get_stats(&total_allocated, &total_used, &max_used) == NOXTLS_RETU
 
 ### Bucket pool statistics
 
-When bucket pools are enabled (BUCKETS or HYBRID), use `noxtls_mem_get_bucket_stats()` to inspect per-class utilization and fallback usage:
+When bucket pools are enabled (BUCKETS or HYBRID), use `noxtls_mem_get_bucket_stats()` to inspect per-class utilization and fallback usage (fragment):
 
 ```c
 #include "noxtls_memory.h"
@@ -173,7 +172,7 @@ location. Defining `NOXTLS_DISABLE_MEMORY_LOCATION_TRACKING` makes the uppercase
 macros call those functions directly.
 
 After an API returns `NOXTLS_RETURN_NOT_ENOUGH_MEMORY`, query the allocator's
-most recent failure:
+most recent failure (fragment):
 
 ```c
 #include "noxtls_memory.h"
@@ -236,11 +235,12 @@ compiler stack-frame usage is not included in the heap cap.
 The P-256 generator table lives in flash and ECDSA verification uses the
 low-RAM path by default:
 
-```cmake
--DNOXTLS_ECC_P256_FLASH_PRECOMPUTE=ON      # default
--DNOXTLS_ECC_P256_LOW_RAM_VERIFY=ON        # default (requires the flash table)
--DNOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE=OFF   # default
+```bash
+-DNOXTLS_ECC_P256_FLASH_PRECOMPUTE=ON      # CMake option, default
+-DNOXTLS_ECC_P256_LOW_RAM_VERIFY=ON        # CMake option, default (requires the flash table)
 ```
+
+`NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE` is a macro in `noxtls_config.h`, not a CMake option. It defaults to `0`.
 
 `NOXTLS_ECC_P256_FLASH_PRECOMPUTE` stores a 2048-byte constant affine generator
 comb table in flash. `NOXTLS_ECC_P256_LOW_RAM_VERIFY` computes the generator side
@@ -274,12 +274,12 @@ setting can be adjusted on top of a profile with `-D`.
 | `NOXTLS_X509_FAIL_INFO` | 1 | Detailed certificate failure strings (556 bytes of static RAM when on). |
 | `NOXTLS_X509_CHAIN_INITIAL_CAPACITY` | 1 | Linear growth step for certificate chains (chains allocate lazily). |
 | `NOXTLS_ECC_ENABLE_<curve>` | 1 | Per-curve switches; `ECC_MAX_KEY_SIZE` follows the largest enabled curve (P-256 only: 32 bytes, halving every ECC point and table). |
-| `NOXTLS_PKC_SHARED_DRBG` | 1 | One CTR-DRBG instance for all public-key modules. For concurrent handshakes install a lock with `noxtls_drbg_set_lock_callbacks()` (see [Porting guide](./porting-guide.md#threads-and-the-shared-random-generator)), or serialize PKC randomness across threads. |
+| `NOXTLS_PKC_SHARED_DRBG` | 1 | One CTR-DRBG instance for all public-key modules. For concurrent handshakes install a lock with `noxtls_drbg_set_lock_callbacks()` (see [Threading](./guides/threading.md)), or serialize PKC randomness across threads. |
 | `NOXTLS_BN_MONT_WINDOW_BITS` | 4 | Window width of the private-key Montgomery exponentiation (1..6). |
 | `NOXTLS_AES_CONSTANT_TIME` | 1 (0 in `performance`) | Table-free constant-time software AES; no T-tables or S-box tables are linked. |
 | `NOXTLS_AES_ROM_TABLES` | 1 | AES T-tables in flash (4 KB); 0 builds them in RAM at first use. Only with `NOXTLS_AES_CONSTANT_TIME=0`. |
 | `NOXTLS_AES_COMPACT_TABLES` | 0 | Keep one 1 KB T-table and derive the others by rotation. Only with `NOXTLS_AES_CONSTANT_TIME=0`. |
-| `NOXTLS_GCM_TABLE_BITS` | 4 (0 in `constant_time_strict`) | 0 selects a table-free, constant-time GHASH. |
+| `NOXTLS_GCM_TABLE_BITS` | 0 (4 in `performance`) | 0 selects a table-free, constant-time GHASH. 4 selects the 4-bit table, built on the stack per GCM call (256 bytes). `constant_time_strict` requires 0. |
 | `NOXTLS_AES_CTX_RAW_KEY` | 1 | 0 drops the raw key copy from AES contexts in software-only builds. |
 | `NOXTLS_ED25519_READONLY_COMB` | 1 | Ed25519 base tables as constant data in flash (9.6 KB moved out of RAM). |
 | `NOXTLS_FEATURE_KEYLOG` | 0 | SSLKEYLOGFILE support (debug builds only). |
@@ -298,8 +298,8 @@ client profile).
 
 ## Notes
 
-- When `NOXTLS_USE_STATIC_BUFFERS` is **0** (default), all allocation functions use system malloc/free.
-- When `NOXTLS_USE_STATIC_BUFFERS` is **1**, all library malloc/free calls are routed to the static buffer allocator.
+- When `NOXTLS_USE_STATIC_BUFFERS` is `0` (default), all allocation functions use the system `malloc` and `free`.
+- When `NOXTLS_USE_STATIC_BUFFERS` is `1`, all library allocations are routed to the static buffer allocator.
 - In static-buffer mode, if `noxtls_mem_init()` is not called explicitly, the allocator lazily initializes on first allocation using `noxtls_mem_init(NULL, 0)` and `NOXTLS_STATIC_BUFFER_SIZE`.
 - Bucket frees return blocks to their class free list; fallback frees use coalescing first-fit logic (LEGACY and HYBRID fallback only).
 - Library code calls the NoxTLS allocator explicitly (`NOXTLS_MALLOC`, `NOXTLS_CALLOC`, `NOXTLS_REALLOC`, `noxtls_free()`). Since 0.3.0, `noxtls_memory_compat.h` no longer `#define`s `malloc`/`free`/`calloc`/`realloc` (MISRA C:2025 Rule 21.2). Raw allocator calls are allowed only in `noxtls_memory.c` and `noxtls_memory_stdlib.c`, which `scripts/check_allocator_policy.py` (CTest `allocator_policy_check`) enforces. See [MISRA C:2025](./misra-c.md#allocator-routing-no-raw-allocator-calls).
@@ -310,7 +310,7 @@ client profile).
 
 HMAC contexts embed their hash state and the precomputed key-pad chaining values, so HMAC never allocates and independent streaming contexts may be interleaved; contexts are wiped on final or free. `NOXTLS_HMAC_SHA256_SHARED_STATE` is deprecated and has no effect.
 
-ECC inversion and the P-256 bignum inversion fast path use private, bounded scratch arrays. With ARM GNU 16.1, Cortex-M4 and `-O2`, the measured function frames were 512 and 232 bytes respectively; callers and callees require additional stack. Check the complete call-chain budget on each embedded target. These changes do not make the shared static allocator or module-wide diagnostics thread-safe; applications using those facilities concurrently must provide synchronization.
+ECC inversion and the P-256 bignum inversion fast path use private, bounded scratch arrays. With ARM GNU 16.1, Cortex-M4 and `-O2`, the measured function frames were 512 and 232 bytes respectively; callers and callees require additional stack. Check the complete call-chain budget on each embedded target. These changes do not make the shared static allocator or module-wide diagnostics thread-safe. Applications that use them from several threads must provide synchronization. For the static pool, define `NOXTLS_MEM_LOCK()` and `NOXTLS_MEM_UNLOCK()`. See [Threading](./guides/threading.md#static-pool-allocator-lock).
 
 For externally serialized builds, the ECC scratch can be shared (default `OFF`):
 

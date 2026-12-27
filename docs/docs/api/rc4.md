@@ -1,103 +1,170 @@
 ---
 sidebar_position: 16
-title: RC4
-description: "NoxTLS RC4 C API reference for embedded TLS, DTLS, and cryptography."
+title: "RC4"
+description: "RC4 stream cipher functions in NoxTLS for reading and writing legacy data formats, with sizes, return codes and a complete example."
 ---
 
 # RC4
 
-::::::warning
+RC4 is a stream cipher with a key of 1 to 256 bytes. It XORs a keystream with the data, so encryption and decryption are the same operation. The algorithm has no nonce or IV.
 
-RC4 is **cryptographically weak** and **should not be used** for new applications or any security-sensitive use. It has known biases in its keystream that allow practical attacks (e.g. plaintext recovery, key recovery in some settings). Major standards and protocols (including TLS) have deprecated or removed RC4. This implementation is provided **only for legacy compatibility** with existing systems or data. Do not use RC4 for new designs or where security is critical.
+:::warning Do not use RC4 for new designs
 
-**Recommended alternatives:** [ChaCha20](/docs/api/chacha20), [ChaCha20-Poly1305](/docs/api/chacha20_poly1305), or [AES-GCM](/docs/api/aes_gcm) for confidentiality and authenticated encryption.
+RC4 is broken: its keystream has biases that allow plaintext recovery, and RFC 7465 prohibits it in TLS. NoxTLS provides it only so that you can read or write data in legacy formats. Use [ChaCha20-Poly1305](./chacha20_poly1305.md) or [AES GCM](./aes_gcm.md) for everything else.
 
 :::
 
-RC4 (Rivest Cipher 4) is a **stream cipher** that accepts a key of 1–256 bytes and produces a keystream that is XORed with the plaintext. Encryption and decryption are the same operation. No nonce or IV is defined in the original algorithm; some protocols prepend an IV to the key. RC4 is **deprecated**; use the alternatives above for any new or security-sensitive work.
+## Header and build flags
 
-### When RC4 might appear
+```c
+#include "noxtls_rc4.h"
+```
 
-- Legacy protocols or file formats that historically used RC4.
-- Interoperability with very old systems that cannot be upgraded.
-- **Do not use** for TLS, new protocols, or any application where strong confidentiality is required.
+| Item | Value |
+|---|---|
+| CMake option | `NOXTLS_CFG_FEATURE_RC4` (default ON). Turn it off if you do not need legacy interoperability. |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-## Types
+## Types and constants
 
-### noxtls_rc4_context_t
+| Item | Size |
+|---|---|
+| `NOXTLS_RC4_KEY_MIN_BYTES` | 1 |
+| `NOXTLS_RC4_KEY_MAX_BYTES` | 256 |
+| `noxtls_rc4_context_t` | Streaming context. Caller-allocated, 258 bytes. The state is equivalent to the key: wipe it with `noxtls_secure_zero` when done. |
+| Output | Same length as the input. May be the input buffer (in place). |
 
-Opaque context for incremental RC4 encryption/decryption. Used by [noxtls_rc4_init](#noxtls_rc4_init) and [noxtls_rc4_process](#noxtls_rc4_process). Allocate and pass to [noxtls_rc4_init](#noxtls_rc4_init); do not access fields directly.
+`noxtls_rc4_encrypt` and `noxtls_rc4_decrypt` are one-shot and wipe their internal context. With `noxtls_rc4_init` and `noxtls_rc4_process` you own the context. There is no final or free function.
 
-## API
+## Example
+
+```c
+/* RC4: RFC 6229 keystream vector (40-bit key), then a streaming round trip. Legacy interoperability only. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_rc4.h"
+#include "noxtls_memory.h"
+
+int main(void)
+{
+    static const uint8_t key[5] = { 0x01, 0x02, 0x03, 0x04, 0x05 };
+    static const uint8_t zeros[8] = { 0 };
+    static const uint8_t expected_keystream[8] = { 0xb2, 0x39, 0x63, 0x05, 0xf0, 0x3d, 0xc0, 0x27 };
+    static const uint8_t msg[] = "legacy payload";
+    uint8_t out[8];
+    uint8_t cipher[sizeof(msg)];
+    uint8_t plain[sizeof(msg)];
+    noxtls_rc4_context_t ctx;
+
+    /* Encrypting zeros returns the raw keystream. */
+    if ((noxtls_rc4_encrypt(key, (uint32_t)sizeof(key), zeros, (uint32_t)sizeof(zeros), out) != NOXTLS_RETURN_SUCCESS) ||
+        (memcmp(out, expected_keystream, sizeof(out)) != 0)) {
+        return 1;
+    }
+
+    /* Streaming encrypt in two chunks, one-shot decrypt. */
+    if (noxtls_rc4_init(&ctx, key, (uint32_t)sizeof(key)) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if ((noxtls_rc4_process(&ctx, msg, cipher, 6U) != NOXTLS_RETURN_SUCCESS) ||
+        (noxtls_rc4_process(&ctx, &msg[6], &cipher[6], (uint32_t)sizeof(msg) - 6U) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_secure_zero(&ctx, sizeof(ctx));
+        return 1;
+    }
+    noxtls_secure_zero(&ctx, sizeof(ctx));      /* the state is key-equivalent */
+
+    if ((noxtls_rc4_decrypt(key, (uint32_t)sizeof(key), cipher, (uint32_t)sizeof(cipher), plain) != NOXTLS_RETURN_SUCCESS) ||
+        (memcmp(plain, msg, sizeof(msg)) != 0)) {
+        return 1;
+    }
+    printf("RC4 ok\n");
+    return 0;
+}
+```
+
+## Functions
 
 ### `noxtls_rc4_init`
 
 ```c
-noxtls_return_t noxtls_rc4_init(noxtls_rc4_context_t *ctx, const uint8_t *key, uint32_t key_len);
+noxtls_return_t noxtls_rc4_init(noxtls_rc4_context_t *ctx,
+                                                        const uint8_t *key,
+                                                        uint32_t key_len);
 ```
 
-Initialize RC4 context with the given key.
 
-**Parameters:**
-
-- `ctx` — [noxtls_rc4_context_t](#noxtls_rc4_context_t) to initialize
-- `key` — Key bytes (1–256 bytes)
-- `key_len` — Key length in bytes (1–256)
-
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success, [NOXTLS_RETURN_NULL](/docs/api/return_codes) or [NOXTLS_RETURN_FAILED](/docs/api/return_codes) on invalid arguments
 
 ### `noxtls_rc4_process`
 
 ```c
-noxtls_return_t noxtls_rc4_process(noxtls_rc4_context_t *ctx, const uint8_t *input, uint8_t *output, uint32_t input_len);
+noxtls_return_t noxtls_rc4_process(noxtls_rc4_context_t *ctx,
+                                   const uint8_t *input,
+                                   uint8_t *output,
+                                   uint32_t input_len);
 ```
 
-Encrypt or decrypt data using RC4. As a stream cipher, encryption and decryption are identical (XOR with keystream).
+Encrypt or decrypt data by XOR with the RC4 keystream.
+
+Encryption and decryption are the same operation. Calls can be chained; the keystream position is kept in ctx.
 
 **Parameters:**
 
-- `ctx` — [noxtls_rc4_context_t](#noxtls_rc4_context_t) (from [noxtls_rc4_init](#noxtls_rc4_init))
-- `input` — Input data (plaintext or ciphertext)
-- `output` — Output buffer (must be at least input_len bytes)
-- `input_len` — Length of input in bytes
+- `ctx` (in, out): Context initialized with noxtls_rc4_init.
+- `input` (in): Input bytes, input_len bytes. Must not be NULL.
+- `output` (out): Caller-allocated buffer of input_len bytes. May be exactly input (in place).
+- `input_len` (in): Length in bytes.
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success
+**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx, input or output is NULL.
 
 ### `noxtls_rc4_encrypt`
 
 ```c
-noxtls_return_t noxtls_rc4_encrypt(const uint8_t *key, uint32_t key_len, const uint8_t *input, uint32_t input_len, uint8_t *output);
+noxtls_return_t noxtls_rc4_encrypt(const uint8_t *key,
+                                   uint32_t key_len,
+                                   const uint8_t *input,
+                                   uint32_t input_len,
+                                   uint8_t *output);
 ```
 
-Encrypt data using RC4 (convenience function).
+Encrypt a buffer with RC4 in one call.
+
+Runs noxtls_rc4_init and noxtls_rc4_process on a stack context and wipes it. The API has no nonce: every call with the same key produces the same keystream, so a key must encrypt one message only.
 
 **Parameters:**
 
-- `key` — Key bytes
-- `key_len` — Key length (1–256)
-- `input` — Plaintext
-- `input_len` — Length of plaintext
-- `output` — Output buffer for ciphertext (at least input_len bytes)
+- `key` (in): Key bytes, key_len bytes. Not retained.
+- `key_len` (in): Key length in bytes, 1 to 256.
+- `input` (in): Plaintext, input_len bytes. Must not be NULL.
+- `input_len` (in): Plaintext length in bytes.
+- `output` (out): Caller-allocated buffer of input_len bytes. May be exactly input (in place).
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success
+**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, input or output is NULL. NOXTLS_RETURN_FAILED if key_len is out of range.
 
 ### `noxtls_rc4_decrypt`
 
 ```c
-noxtls_return_t noxtls_rc4_decrypt(const uint8_t *key, uint32_t key_len, const uint8_t *input, uint32_t input_len, uint8_t *output);
+noxtls_return_t noxtls_rc4_decrypt(const uint8_t *key,
+                                   uint32_t key_len,
+                                   const uint8_t *input,
+                                   uint32_t input_len,
+                                   uint8_t *output);
 ```
 
-Decrypt data using RC4 (convenience function). Identical to encryption for this stream cipher.
+Decrypt a buffer with RC4 in one call.
+
+Identical to noxtls_rc4_encrypt: the stream cipher is its own inverse.
 
 **Parameters:**
 
-- `key` — Key bytes
-- `key_len` — Key length (1–256)
-- `input` — Ciphertext
-- `input_len` — Length of ciphertext
-- `output` — Output buffer for plaintext (at least input_len bytes)
+- `key` (in): Key bytes, key_len bytes. Not retained.
+- `key_len` (in): Key length in bytes, 1 to 256.
+- `input` (in): Ciphertext, input_len bytes. Must not be NULL.
+- `input_len` (in): Ciphertext length in bytes.
+- `output` (out): Caller-allocated buffer of input_len bytes. May be exactly input (in place).
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success
+**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, input or output is NULL. NOXTLS_RETURN_FAILED if key_len is out of range.
 
 ### `noxtls_rc4_self_test`
 
@@ -105,6 +172,17 @@ Decrypt data using RC4 (convenience function). Identical to encryption for this 
 noxtls_return_t noxtls_rc4_self_test(void);
 ```
 
-Self-test using RFC 6229 test vector (40-bit key).
+Run the RC4 known-answer self-test (RFC 6229 vectors).
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) if all tests pass
+**Returns:** NOXTLS_RETURN_SUCCESS if every vector matches. NOXTLS_RETURN_FAILED otherwise.
+
+## Security notes
+
+- Because there is no nonce, every one-shot call with the same key produces the same keystream. A key must encrypt one message only. Legacy protocols that need several messages per key mix an IV into the key themselves.
+- RC4 does not detect modification.
+- An out-of-range key length is reported as `NOXTLS_RETURN_FAILED`, not `NOXTLS_RETURN_INVALID_PARAM`.
+
+## See also
+
+- [ChaCha20](./chacha20.md) for a modern stream cipher
+- [Encryption](./encryption.md) for the cipher overview

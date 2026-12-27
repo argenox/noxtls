@@ -62,11 +62,14 @@ void noxtls_sha512_set_debug(uint8_t lvl)
 }
 
 /**
- * @brief Initialize SHA-512
- * 
- * @param ctx SHA-512 context
- * @param algo Algorithm to use
- * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
+ * @brief Start a new SHA-512, SHA-384, SHA-512/224 or SHA-512/256 computation (FIPS 180-4).
+ *
+ * @details Loads the initial chaining value for the selected variant and clears the block
+ * buffer. Call it again to reuse the context for another message.
+ * @param[out] ctx Caller-allocated SHA-512 family context. Previous contents are overwritten. Must not be NULL.
+ * @param[in] algo NOXTLS_HASH_SHA_512, NOXTLS_HASH_SHA_384, NOXTLS_HASH_SHA_512_224 or NOXTLS_HASH_SHA_512_256.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+ * NOXTLS_RETURN_INVALID_ALGORITHM for any other algo value.
  */
 noxtls_return_t noxtls_sha512_init(noxtls_sha512_ctx_t * ctx, noxtls_hash_algos_t algo)
 {

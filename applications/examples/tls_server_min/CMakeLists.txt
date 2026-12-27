@@ -1,0 +1,5 @@
+add_executable(tls_server_min main.c)
+target_link_libraries(tls_server_min PRIVATE noxtls_tls)
+if(WIN32)
+  target_link_libraries(tls_server_min PRIVATE ws2_32)
+endif()

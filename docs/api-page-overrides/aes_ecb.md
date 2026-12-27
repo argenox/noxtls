@@ -1,17 +1,77 @@
-### When to use
+AES-ECB (Electronic Codebook, NIST SP 800-38A) encrypts each 16-byte block independently with the same key. It has no IV and no chaining. Use it for a single block or as the building block of another construction. Do not use it for messages.
 
-- **Single-block encryption** where you need to encrypt exactly one 16-byte block (e.g. key wrapping, some legacy protocols).
-- **Deterministic encryption** where the same plaintext must always produce the same ciphertext (e.g. searchable encryption with careful design).
-- **Testing or debugging** of block-cipher behavior only.
+## Header and build flags
 
-### What to be careful of
+```c
+#include "noxtls_aes.h"
+```
 
-- **Do not use for bulk data or multiple blocks.** ECB encrypts each block independently, so identical plaintext blocks produce identical ciphertext blocks. This leaks structure and patterns (e.g. repeated headers, blank areas in images).
-- **No authentication.** ECB provides confidentiality only; it does not detect tampering or forgery.
-- **No IV.** There is no randomization; same key + same plaintext always yields same ciphertext.
+| Item | Value |
+|---|---|
+| CMake options | `NOXTLS_CFG_FEATURE_AES` (default ON), `NOXTLS_CFG_FEATURE_AES_ECB` (default ON) |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-### Practical deployment
+Each key size has its own switch: `NOXTLS_CFG_FEATURE_AES_128`, `NOXTLS_CFG_FEATURE_AES_192`, `NOXTLS_CFG_FEATURE_AES_256` (all default ON). A call with a disabled key size returns `NOXTLS_RETURN_NOT_SUPPORTED`.
 
-- Prefer **AES-GCM**, **AES-CCM**, or **ChaCha20-Poly1305** for general-purpose encryption (authenticated, no pattern leakage).
-- If you must use ECB (e.g. compatibility), use it only for a single block or with a higher-level scheme (e.g. NIST key wrapping) that defines safe usage.
-- Never use ECB for file or disk encryption, or for any data longer than one block without a standardized construction.
+## Sizes and types
+
+| Item | Size |
+|---|---|
+| Key | 16, 24 or 32 bytes, selected with `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT` or `NOXTLS_AES_256_BIT` |
+| Block | `NOXTLS_AES_BLOCK_LENGTH` = 16 bytes |
+| Input | A multiple of 16 bytes. Other lengths return `NOXTLS_RETURN_INVALID_BLOCK_SIZE`. No padding is added or removed. |
+| Output | Same length as the input. Caller-allocated. May be the input buffer (in place). |
+| IV | None. The `iv` argument is ignored; pass `NULL`. |
+
+The functions are one-shot and keep no state. The expanded key lives on the stack during the call and is wiped before return.
+
+## Example
+
+```c
+/* AES-128-ECB single block, FIPS 197 Appendix C.1 known answer. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_aes.h"
+
+int main(void)
+{
+    static const uint8_t key[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+    static const uint8_t plain[16] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+    static const uint8_t expected[16] = {
+        0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+        0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a };
+    uint8_t cipher[16];
+    uint8_t back[16];
+
+    /* data_len must be a multiple of 16. The iv argument is unused. */
+    if (noxtls_aes_encrypt_ecb(key, plain, sizeof(plain), NULL, cipher, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (noxtls_aes_decrypt_ecb(key, cipher, sizeof(cipher), NULL, back, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if ((memcmp(cipher, expected, 16) != 0) || (memcmp(back, plain, 16) != 0)) {
+        return 1;
+    }
+    printf("AES-128-ECB ok\n");
+    return 0;
+}
+```
+
+## Security notes
+
+- Identical plaintext blocks give identical ciphertext blocks, so ECB leaks structure in any data longer than one block.
+- ECB gives no integrity protection. An attacker can reorder, drop or replay blocks.
+- Valid uses: one-block operations such as key wrapping primitives or deriving a mask, and test vectors.
+- For messages, use [AES GCM](./aes_gcm.md), [AES CCM](./aes_ccm.md) or [ChaCha20-Poly1305](./chacha20_poly1305.md).
+
+## See also
+
+- [AES](./aes.md) for the streaming interface and shared types
+- [AES Key Wrap](./aes_keywrap.md), which is built on single-block ECB

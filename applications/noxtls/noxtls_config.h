@@ -1298,12 +1298,12 @@
 #endif
 
 /* Software GHASH multiplier for AES-GCM.
- * 4 (default): Shoup 4-bit table, 256 B built on the stack per GCM call and
+ * 4: Shoup 4-bit table (default with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE), 256 B built on the stack per GCM call and
  *              wiped on return (no static cache; reentrant). The table is
  *              indexed with secret-dependent nibbles of the GHASH accumulator.
  * 0: constant-time bit-serial multiply, no table (16 B key, ~8x slower GHASH);
  *    for the smallest stacks or when table-lookup timing is a concern.
- *    Default (and required) with NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT.
+ *    Default with every other profile; required with NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT.
  * Prereq: NOXTLS_FEATURE_AES_GCM=1.
  */
 #ifndef NOXTLS_GCM_TABLE_BITS
@@ -1355,7 +1355,7 @@
  * keeps the wanted entry with a mask, so no address depends on the key or the
  * data. Roughly 100x slower for these ciphers. DES/3DES are always table-scan
  * and branch-free and are not affected by this setting.
- * Default: 1 with NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT, 0 otherwise.
+ * Default: 0 with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE, 1 with every other profile.
  */
 #ifndef NOXTLS_LEGACY_CIPHER_CONSTANT_TIME
 #if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)

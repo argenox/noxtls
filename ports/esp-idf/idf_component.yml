@@ -1,5 +1,5 @@
 version: "0.4.0"
-description: "NoxTLS — fast, lightweight TLS crypto library for embedded"
+description: "NoxTLS: TLS, DTLS and cryptography library for embedded systems"
 url: https://github.com/argenox/noxtls
 license: "GPL-2.0-or-later"
 targets:

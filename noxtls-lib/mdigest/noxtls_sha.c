@@ -54,9 +54,15 @@
 #endif
 
 /**
- * @brief Initialize SHA dispatcher
+ * @brief Start a hash computation with the algorithm selected at run time.
  *
- * Feature-gated #else arms may be compile-time unreachable (2.1).
+ * @details Stores algo in the context and calls the matching per-algorithm init function. Use
+ * this entry point when the digest is chosen by configuration or negotiation. Every
+ * noxtls_hash_algos_t value is accepted if its feature flag is enabled in the build.
+ * @param[out] ctx Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
+ * @param[in] algo One of the NOXTLS_HASH_ identifiers, for example NOXTLS_HASH_SHA_256.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+ * NOXTLS_RETURN_NOT_SUPPORTED if algo is unknown or its algorithm is disabled in this build.
  */
 noxtls_return_t noxtls_sha_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo)
 {

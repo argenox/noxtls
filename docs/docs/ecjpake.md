@@ -1,23 +1,26 @@
 ---
 sidebar_position: 10
 title: EC-JPAKE and DTLS-ECJPAKE
-description: "NoxTLS documentation: EC-JPAKE (RFC 8236 / RFC 8235) and the TLS_ECJPAKE_WITH_AES_128_CCM_8 DTLS 1.2 suite used by Thread MeshCoP."
+description: "EC-JPAKE (RFC 8236 / RFC 8235) and the TLS_ECJPAKE_WITH_AES_128_CCM_8 DTLS 1.2 suite used by Thread MeshCoP."
 ---
 
 # EC-JPAKE and the DTLS 1.2 EC-JPAKE cipher suite
 
 NoxTLS provides:
 
-- **EC-JPAKE** over NIST P-256 with SHA-256 Schnorr zero-knowledge proofs
+- EC-JPAKE over NIST P-256 with SHA-256 Schnorr zero-knowledge proofs
   (`noxtls-lib/pake/noxtls_ecjpake.h`).
-- **TLS_ECJPAKE_WITH_AES_128_CCM_8** (`0xC0FF`) for the TLS 1.2 / DTLS 1.2
+- `TLS_ECJPAKE_WITH_AES_128_CCM_8` (`0xC0FF`) for the TLS 1.2 / DTLS 1.2
   engine, with the `ecjpake_key_kp_pair` extension (type `256`) and the
   EC-JPAKE ServerKeyExchange / ClientKeyExchange
   (`noxtls-lib/tls/noxtls_tls12_ecjpake.h`).
 
 This is the handshake Thread uses for MeshCoP commissioning: Commissioner
 to Border Agent with the PSKc, and Joiner to Joiner Router / Commissioner
-with the PSKd. Both features are **off by default**.
+with the PSKd. Both features are off by default.
+
+For per-function parameters, sizes, return codes and a complete example, see the
+[EC-JPAKE API reference](./api/ecjpake.md).
 
 ## Specifications
 
@@ -106,11 +109,11 @@ to `NOXTLS_ECJPAKE_STATE_FAILED` and erases its secrets.
 
 With a password set:
 
-- the **client** offers only `TLS_ECJPAKE_WITH_AES_128_CCM_8`, a
+- the client offers only `TLS_ECJPAKE_WITH_AES_128_CCM_8`, a
   `supported_groups` list with only secp256r1 (draft section 7.2.1),
   `ec_point_formats` = uncompressed and `ecjpake_key_kp_pair`. After a
   DTLS HelloVerifyRequest the same round-one octets are resent.
-- the **server** selects only `TLS_ECJPAKE_WITH_AES_128_CCM_8`, verifies the
+- the server selects only `TLS_ECJPAKE_WITH_AES_128_CCM_8`, verifies the
   client round one after the cookie exchange, answers with ServerHello
   (with its round one), ServerKeyExchange and ServerHelloDone, and sends no
   Certificate or CertificateRequest. Session resumption and tickets are not

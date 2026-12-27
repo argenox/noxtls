@@ -57,13 +57,19 @@ typedef struct
 NOXTLS_MSVC_WARNING_POP
 
 /**
- * @brief Initialize ChaCha20 context
+ * @brief Initialize a ChaCha20 stream context (RFC 8439 layout: 256-bit key, 96-bit nonce, 32-bit
+ *        block counter).
  *
- * @param ctx ChaCha20 context to initialize
- * @param key Encryption key (32 bytes)
- * @param nonce Nonce (12 bytes)
- * @param counter Initial counter value (default: 0)
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL on failure
+ * @details Key, nonce and counter are loaded into the context state; the caller's buffers can be
+ *        released after the call. The context holds key material: wipe it with noxtls_secure_zero
+ *        when the stream is finished.
+ * @param[out] ctx Caller-allocated context.
+ * @param[in] key 32-byte (256-bit) key. Copied into ctx.
+ * @param[in] nonce 12-byte nonce. Must never repeat under the same key.
+ * @param[in] counter Initial block counter, 0 to UINT32_MAX. Use 0 for a plain stream. RFC 8439
+ *        AEAD uses 1 for the payload because block 0 derives the Poly1305 key.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx, key or nonce is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if counter exceeds UINT32_MAX.
  */
 noxtls_return_t noxtls_chacha20_init(noxtls_chacha20_context_t *ctx, 
                   const uint8_t *key, 
@@ -71,16 +77,17 @@ noxtls_return_t noxtls_chacha20_init(noxtls_chacha20_context_t *ctx,
                   uint64_t counter);
 
 /**
- * @brief Encrypt/Decrypt data using ChaCha20
+ * @brief Encrypt or decrypt data by XOR with the ChaCha20 keystream.
  *
- * ChaCha20 is a stream cipher, so encryption and decryption are identical
- * operations (XOR with keystream).
- *
- * @param ctx ChaCha20 context (must be initialized)
- * @param input Input data (plaintext for encryption, ciphertext for decryption)
- * @param output Output buffer (must be at least input_len bytes)
- * @param input_len Length of input data in bytes
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details Encryption and decryption are the same operation. Calls can be chained with chunks of
+ *        any size; the keystream position is kept in ctx. One (key, nonce) pair yields at most
+ *        2^32 blocks (256 GiB); when the block counter wraps, the call fails and output is zeroed.
+ * @param[in,out] ctx Context initialized with noxtls_chacha20_init.
+ * @param[in] input Input bytes, input_len bytes. Must not be NULL.
+ * @param[out] output Caller-allocated buffer of input_len bytes. May be exactly input (in place).
+ * @param[in] input_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx, input or output is NULL.
+ *        NOXTLS_RETURN_INVALID_PARAM if the 32-bit block counter is exhausted.
  */
 noxtls_return_t noxtls_chacha20_process(noxtls_chacha20_context_t *ctx,
                      const uint8_t *input,
@@ -88,15 +95,20 @@ noxtls_return_t noxtls_chacha20_process(noxtls_chacha20_context_t *ctx,
                      uint32_t input_len);
 
 /**
- * @brief Encrypt data using ChaCha20 (convenience function)
+ * @brief Encrypt a buffer with ChaCha20 in one call.
  *
- * @param key Encryption key (32 bytes)
- * @param nonce Nonce (12 bytes)
- * @param counter Initial counter value (default: 0)
- * @param input Plaintext data
- * @param input_len Length of plaintext in bytes
- * @param output Output buffer for ciphertext (must be at least input_len bytes)
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details Runs noxtls_chacha20_init and noxtls_chacha20_process on a stack context and wipes it.
+ *        ChaCha20 alone gives no integrity protection: use noxtls_chacha20_poly1305_encrypt unless
+ *        you authenticate the ciphertext separately.
+ * @param[in] key 32-byte (256-bit) key. Not retained.
+ * @param[in] nonce 12-byte nonce. Must never repeat under the same key.
+ * @param[in] counter Initial block counter, 0 to UINT32_MAX.
+ * @param[in] input Plaintext, input_len bytes. Must not be NULL.
+ * @param[in] input_len Plaintext length in bytes.
+ * @param[out] output Caller-allocated buffer of input_len bytes. May be exactly input (in place).
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, nonce, input or output is
+ *        NULL. NOXTLS_RETURN_INVALID_PARAM if counter exceeds UINT32_MAX or the block counter is
+ *        exhausted.
  */
 noxtls_return_t noxtls_chacha20_encrypt(const uint8_t *key,
                      const uint8_t *nonce,
@@ -106,15 +118,18 @@ noxtls_return_t noxtls_chacha20_encrypt(const uint8_t *key,
                      uint8_t *output);
 
 /**
- * @brief Decrypt data using ChaCha20 (convenience function)
+ * @brief Decrypt a buffer with ChaCha20 in one call.
  *
- * @param key Encryption key (32 bytes)
- * @param nonce Nonce (12 bytes)
- * @param counter Initial counter value (default: 0)
- * @param input Ciphertext data
- * @param input_len Length of ciphertext in bytes
- * @param output Output buffer for plaintext (must be at least input_len bytes)
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @details Identical to noxtls_chacha20_encrypt: the stream cipher is its own inverse.
+ * @param[in] key 32-byte (256-bit) key. Not retained.
+ * @param[in] nonce 12-byte nonce used for encryption.
+ * @param[in] counter Initial block counter used for encryption.
+ * @param[in] input Ciphertext, input_len bytes. Must not be NULL.
+ * @param[in] input_len Ciphertext length in bytes.
+ * @param[out] output Caller-allocated buffer of input_len bytes. May be exactly input (in place).
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, nonce, input or output is
+ *        NULL. NOXTLS_RETURN_INVALID_PARAM if counter exceeds UINT32_MAX or the block counter is
+ *        exhausted.
  */
 noxtls_return_t noxtls_chacha20_decrypt(const uint8_t *key,
                      const uint8_t *nonce,
@@ -124,9 +139,8 @@ noxtls_return_t noxtls_chacha20_decrypt(const uint8_t *key,
                      uint8_t *output);
 
 /**
- * @brief Self-test function
- *
- * @return NOXTLS_RETURN_SUCCESS on success (all tests passed)
+ * @brief Run the ChaCha20 known-answer self-test (RFC 7539 / RFC 8439 vectors).
+ * @return NOXTLS_RETURN_SUCCESS if every vector matches. NOXTLS_RETURN_FAILED otherwise.
  */
 noxtls_return_t noxtls_chacha20_self_test(void);
 

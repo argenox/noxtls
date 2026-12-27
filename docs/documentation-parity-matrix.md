@@ -1,10 +1,6 @@
----
-sidebar_position: 9
-title: Documentation Parity Matrix
-description: "NoxTLS documentation: Documentation Parity Matrix."
----
-
 # Documentation Parity Matrix
+
+Internal maintainer tracking file. It is not part of the published site (it lives in `docs/`, outside `docs/docs/`). The coverage audit for 0.4.0 superseded most of the rows below; update a row when you change the matching page.
 
 This matrix tracks documentation coverage for the `noxtls` surface area and parity targets relative to a full cryptography/TLS docs hub model.
 
@@ -24,9 +20,9 @@ This matrix tracks documentation coverage for the `noxtls` surface area and pari
 | Hash / digest / SHA-3 | `noxtls-lib/mdigest/*` | `api/mdigest.md` + algorithm pages | Covered |
 | DRBG | `noxtls-lib/drbg/*` | `api/drbg.md` | Covered |
 | Classical PKC (RSA/ECC/DSA/DH/X25519/X448/EdDSA) | `noxtls-lib/pkc/*` | `api/pkc.md` + algorithm pages | Partial (hub page outdated) |
-| ML-KEM (FIPS 203) | `noxtls-lib/pkc/mlkem/*` | none | Missing |
-| ML-DSA (FIPS 204) | `noxtls-lib/pkc/mldsa/*` | none | Missing |
-| TLS 1.3 PQ groups/signatures | `noxtls-lib/tls/noxtls_tls_common.h`, `noxtls_tls13.*` | `api/tls13.md` | Missing dedicated section/page |
+| ML-KEM (FIPS 203) | `noxtls-lib/pkc/mlkem/*` | `api/mlkem.md` | Covered |
+| ML-DSA (FIPS 204) | `noxtls-lib/pkc/mldsa/*` | `api/mldsa.md` | Covered |
+| TLS 1.3 PQ groups/signatures | `noxtls-lib/tls/noxtls_tls_common.h`, `noxtls_tls13.*` | `api/tls13.md`, `api/tls13_pqc.md` | Covered |
 | Build/profile/feature checks | `CMakeLists.txt`, `noxtls_check_config.h` | `configuration-guide.md`, `api/build_config.md`, `BUILDING.md` | Partial (ML-KEM/ML-DSA deps/profiles incomplete) |
 | Applications | `applications/*` | `docs/applications/*` | Covered (cross-links can improve) |
 | Key derivation (HKDF, PBKDF2) | `noxtls-lib/kdf/*` | `api/kdf.md` | Covered (0.3.0) |
@@ -38,8 +34,8 @@ This matrix tracks documentation coverage for the `noxtls` surface area and pari
 
 ## High-Priority Gaps
 
-1. Add first-class PQC API docs for ML-KEM and ML-DSA.
-2. Add TLS 1.3 PQ integration page (named groups, hybrid groups, signature schemes, setup APIs).
+1. Done: PQC API pages for ML-KEM and ML-DSA (`api/mlkem.md`, `api/mldsa.md`).
+2. Done: TLS 1.3 PQ integration page (`api/tls13_pqc.md`).
 3. Update PKC/TLS13/certs/build configuration docs to include PQC feature gates and dependencies.
 4. Add full-hub support pages for project/process/security-reporting navigation.
 5. Reconcile release metadata and versioning guidance with current releases and recent changes.

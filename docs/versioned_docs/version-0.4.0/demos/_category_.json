@@ -1,0 +1,10 @@
+{
+  "label": "Platforms and demos",
+  "position": 2,
+  "collapsed": false,
+  "link": {
+    "type": "generated-index",
+    "title": "Platforms and demos",
+    "description": "Run NoxTLS on a host computer, on ESP32 with ESP-IDF, and on STM32."
+  }
+}

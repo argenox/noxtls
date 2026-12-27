@@ -1,17 +1,96 @@
-### When to use
+AES-CBC (Cipher Block Chaining, NIST SP 800-38A) XORs each plaintext block with the previous ciphertext block before encrypting it. The first block is XORed with a 16-byte IV. CBC gives confidentiality only. TLS 1.2 CBC cipher suites and many file formats use it.
 
-- **Bulk encryption** where you need confidentiality and can use an IV per message or per session (e.g. TLS 1.2 record layer, legacy file encryption).
-- **Sequential or single-shot processing** where you encrypt/decrypt in one go and can provide a random or counter-based IV.
+## Header and build flags
 
-### What to be careful of
+```c
+#include "noxtls_aes.h"
+```
 
-- **IV must be unique per encryption.** Reusing the same (key, IV) with different plaintexts can leak information. Use a cryptographically random IV (e.g. 16 bytes from a secure RNG) or a counter/sector ID when the construction allows it.
-- **No built-in authentication.** CBC does not detect tampering. Prefer an AEAD (e.g. AES-GCM, AES-CCM) or use Encrypt-then-MAC with a strong MAC (e.g. HMAC-SHA256) and verify before decrypting.
-- **Padding.** Plaintext length must be a multiple of 16 bytes. Use a well-defined padding scheme (e.g. PKCS#7) and validate padding securely on decrypt to avoid padding-oracle attacks.
-- **Decryption order.** Implementations often decrypt in order; ensure you do not use decrypted data before verifying a MAC if you add one.
+| Item | Value |
+|---|---|
+| CMake options | `NOXTLS_CFG_FEATURE_AES` (default ON), `NOXTLS_CFG_FEATURE_AES_CBC` (default ON) |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-### Practical deployment
+Each key size has its own switch: `NOXTLS_CFG_FEATURE_AES_128`, `NOXTLS_CFG_FEATURE_AES_192`, `NOXTLS_CFG_FEATURE_AES_256` (all default ON). A call with a disabled key size returns `NOXTLS_RETURN_NOT_SUPPORTED`.
 
-- Prefer **AES-GCM** or **AES-CCM** for new designs so you get authentication and avoid padding and many IV pitfalls.
-- If you must use CBC: (1) generate a random IV for each encryption and prepend or transmit it; (2) use **Encrypt-then-MAC** (encrypt, then MAC ciphertext + IV, verify MAC before decrypting); (3) use constant-time padding validation.
-- Do not use a zero or fixed IV; do not use a counter as IV unless the protocol explicitly defines it (e.g. TLS 1.2 record IV derivation).
+## Sizes and types
+
+| Item | Size |
+|---|---|
+| Key | 16, 24 or 32 bytes, selected with `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT` or `NOXTLS_AES_256_BIT` |
+| Block | `NOXTLS_AES_BLOCK_LENGTH` = 16 bytes |
+| IV | 16 bytes. `NULL` selects an all-zero IV. |
+| Encrypt input | Any length. A final partial block is padded with zero bytes. Pass whole blocks and apply your own padding (the example uses PKCS#7) when the receiver must recover the exact length. |
+| Encrypt output | Input length rounded up to a multiple of 16. Caller-allocated. |
+| Decrypt input | A multiple of 16 bytes. Other lengths return `NOXTLS_RETURN_INVALID_BLOCK_SIZE`. |
+| Decrypt output | Same length as the input. May be the input buffer (in place). Padding is not removed. |
+
+The functions are one-shot and keep no state. For data that arrives in chunks, use the streaming interface on the [AES](./aes.md) page.
+
+## Example
+
+```c
+/* AES-128-CBC with caller-side PKCS#7 padding. First block checked against NIST SP 800-38A F.2.1. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_aes.h"
+
+int main(void)
+{
+    static const uint8_t key[16] = {
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+        0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c };
+    /* Use a fresh random IV per message (see drbg_generate). Fixed here to match the vector. */
+    static const uint8_t iv[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+    static const uint8_t msg[20] = {
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
+        0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        'n', 'o', 'x', '!' };
+    static const uint8_t expected_block0[16] = {
+        0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46,
+        0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d };
+    uint8_t padded[32];
+    uint8_t cipher[32];
+    uint8_t plain[32];
+    uint32_t padded_len = (uint32_t)((sizeof(msg) / 16U) + 1U) * 16U;
+    uint8_t pad = (uint8_t)(padded_len - sizeof(msg));
+
+    /* PKCS#7: append pad bytes, each equal to the pad length. The library does not do this. */
+    memcpy(padded, msg, sizeof(msg));
+    memset(&padded[sizeof(msg)], pad, pad);
+
+    if (noxtls_aes_encrypt_cbc(key, padded, padded_len, iv, cipher, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (memcmp(cipher, expected_block0, 16) != 0) {
+        return 1;
+    }
+
+    /* Authenticate iv and cipher (for example with HMAC) before you decrypt data from a peer. */
+    if (noxtls_aes_decrypt_cbc(key, cipher, padded_len, iv, plain, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    pad = plain[padded_len - 1U];
+    if ((pad == 0U) || (pad > 16U) || ((padded_len - pad) != sizeof(msg)) || (memcmp(plain, msg, sizeof(msg)) != 0)) {
+        return 1;
+    }
+    printf("AES-128-CBC ok, %u plaintext bytes\n", (unsigned)(padded_len - pad));
+    return 0;
+}
+```
+
+## Security notes
+
+- Use a new unpredictable IV for every message: 16 bytes from the [DRBG](./drbg.md). Send it with the ciphertext; it is not secret. Do not use a fixed IV, a counter, or the previous message's last block.
+- CBC does not detect modification. Authenticate the IV and ciphertext with [HMAC](./hmac.md) (encrypt-then-MAC) and verify the MAC before you decrypt.
+- Check padding only after the MAC verifies. Reporting padding errors on unauthenticated data creates a padding oracle.
+- For new designs use an AEAD mode: [AES GCM](./aes_gcm.md), [AES CCM](./aes_ccm.md) or [ChaCha20-Poly1305](./chacha20_poly1305.md).
+
+## See also
+
+- [AES](./aes.md) for the streaming interface and shared types
+- [HMAC](./hmac.md) for encrypt-then-MAC

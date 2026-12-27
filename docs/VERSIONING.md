@@ -1,48 +1,78 @@
 # Documentation versioning
 
-The docs site supports multiple versions so users can view documentation for the latest release and for older releases.
+The docs site keeps one snapshot per release, so readers can view the documentation for the latest release and for older releases.
 
 ## For visitors
 
-Use the **version dropdown** in the top-right of the documentation navbar to switch between:
+Use the version dropdown at the top right of the documentation navbar:
 
-- **X.Y.Z** — snapshot of the docs at that release (e.g. **0.3.4** is the current default at `/docs/`)
-- Older versions remain available from the version dropdown
+- The newest release is the default and is served at `/docs/`. For this release that is 0.4.0.
+- Each older release keeps its own snapshot at `/docs/X.Y.Z/`.
+- "Next" at `/docs/next/` is the unreleased working copy in `docs/docs`.
 
-## For maintainers: adding a new version
+## How it fits together
 
-When you release a new version (e.g. `v0.1.25`):
+| Path | Role |
+| --- | --- |
+| `docs/docs/` | Working copy. Edit pages here. |
+| `docs/sidebars.js` | Sidebar for the working copy. |
+| `docs/versions.json` | Released versions, newest first. The first entry is the default version. |
+| `docs/versioned_docs/version-X.Y.Z/` | Frozen copy of `docs/docs/` taken when X.Y.Z was cut. |
+| `docs/versioned_sidebars/version-X.Y.Z-sidebars.json` | Frozen copy of the sidebar for X.Y.Z. |
+| `docs/changelog.json` | Source for every release notes page. |
 
-1. **Release notes:** Add an entry for the new version in `docs/changelog.json` (see `releases[]` with `version`, `date`, `changes`, `fixed`, `known_issues`). From the repo root, generate per-version release notes:
+## For maintainers: cutting a new version
+
+Use the library version from `noxtls_version.h`, which is also the release tag without the leading `v`. The steps use `X.Y.Z` for it.
+
+1. Finish the content in `docs/docs/` and run the checks from the repository root:
+
+   ```bash
+   python3 scripts/check_docs_style.py
+   node scripts/generate-api-docs-from-source.js . /tmp/api-gen/api --check=docs/docs/api
+   ```
+
+   The second command lists generated API pages that differ from the committed ones. Regenerate and commit them if the source comments changed. See `docs/docs/api/README.md`.
+
+2. Add an entry for the release at the top of `releases[]` in `docs/changelog.json` with `version`, `date`, `changes`, `fixed` and `known_issues`.
+
+3. Cut the snapshot:
+
+   ```bash
+   cd docs
+   npm install
+   npm run docs:version X.Y.Z
+   cd ..
+   ```
+
+   This creates `docs/versioned_docs/version-X.Y.Z/` and `docs/versioned_sidebars/version-X.Y.Z-sidebars.json`, and puts `X.Y.Z` at the top of `docs/versions.json`.
+
+4. Generate the release notes. Run this after step 3, because the script takes the latest version from `docs/versions.json`:
 
    ```bash
    node scripts/generate-release-notes.js .
    ```
 
-   This writes `docs/release-notes.md` (latest version) and `versioned_docs/version-<X.Y.Z>/release-notes.md` for each version, so each doc set shows only that version’s release notes.
+   It writes `docs/docs/release-notes.md` for the latest version and `docs/versioned_docs/version-<version>/release-notes.md` for every version that has a changelog entry, so each snapshot shows only its own release notes.
 
-2. From the repo root, ensure the docs are up to date (Doxygen + convert script if needed), then:
+5. Build the site and read the output for broken links and anchors:
 
    ```bash
    cd docs
-   npm run docs:version 0.1.25
+   npm run build
+   cd ..
    ```
 
-3. This creates:
-   - `versioned_docs/version-0.1.25/` — copy of current `docs/` content (including the generated release-notes.md for latest)
-   - `versioned_sidebars/version-0.1.25-sidebars.json`
-   - Updates `versions.json` (new version at the top)
-
-   **Note:** After adding a new version, run `node scripts/generate-release-notes.js .` again so that `versioned_docs/version-0.1.25/release-notes.md` is filled with 0.1.25-specific content from the changelog (the copy from step 2 will have had the previous “latest” content).
-
-4. Commit and push:
+6. Commit and push:
 
    ```bash
-   git add versioned_docs versioned_sidebars versions.json docs/release-notes.md docs/changelog.json
-   git commit -m "Docs: add version 0.1.25"
+   git add docs/versioned_docs docs/versioned_sidebars docs/versions.json docs/docs/release-notes.md docs/changelog.json
+   git commit -m "docs: add version X.Y.Z"
    git push
    ```
 
-5. On the next deploy, the dropdown will list **0.1.25** (and any older versions already in `versions.json`).
+After the next deploy the dropdown lists `X.Y.Z` as the default version.
 
-Use the same version number as the library release (e.g. from `noxtls_version.h` or the release tag).
+## Fixing a released version
+
+A snapshot is a plain copy. To correct a page in a released version, edit the file under `docs/versioned_docs/version-X.Y.Z/` and, if the page still exists, make the same change in `docs/docs/`. Do not rerun `docs:version` for a version that already exists.

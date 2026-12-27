@@ -86,8 +86,43 @@ typedef struct
 } noxtls_sha_ctx_t;
 NOXTLS_MSVC_WARNING_POP
 
+/**
+ * @brief Start a hash computation with the algorithm selected at run time.
+ *
+ * @details Stores algo in the context and calls the matching per-algorithm init function. Use
+ * this entry point when the digest is chosen by configuration or negotiation. Every
+ * noxtls_hash_algos_t value is accepted if its feature flag is enabled in the build.
+ * @param[out] ctx Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
+ * @param[in] algo One of the NOXTLS_HASH_ identifiers, for example NOXTLS_HASH_SHA_256.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+ * NOXTLS_RETURN_NOT_SUPPORTED if algo is unknown or its algorithm is disabled in this build.
+ */
 noxtls_return_t noxtls_sha_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo);
+/**
+ * @brief Absorb message bytes into a computation started with noxtls_sha_init.
+ *
+ * @details May be called any number of times before noxtls_sha_finish.
+ * @param[in,out] ctx Context initialised by noxtls_sha_init. Must not be NULL.
+ * @param[in] data Message bytes, len readable bytes. Not retained. Must not be NULL, even when len is 0.
+ * @param[in] len Number of bytes in data.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or data is NULL.
+ * NOXTLS_RETURN_NOT_SUPPORTED if the algorithm stored in ctx is unknown or disabled in this build.
+ * Otherwise the code returned by the per-algorithm update function.
+ */
 noxtls_return_t noxtls_sha_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
+/**
+ * @brief Finish a computation started with noxtls_sha_init and write the digest.
+ *
+ * @details The digest length depends on the algorithm stored in the context: 16 bytes for MD4
+ * and MD5, 20 for SHA-1 and RIPEMD-160, 28 for SHA-224, SHA-512/224 and SHA3-224, 32 for
+ * SHA-256, SHA-512/256, SHA3-256 and BLAKE2s-256, 48 for SHA-384 and SHA3-384, 64 for SHA-512,
+ * SHA3-512 and BLAKE2b-512. Initialise the context again before reuse.
+ * @param[in,out] ctx Context that received the whole message. Must not be NULL.
+ * @param[out] hash Receives the digest. Caller-allocated. A 64-byte buffer fits every algorithm. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL.
+ * NOXTLS_RETURN_NOT_SUPPORTED if the algorithm stored in ctx is unknown or disabled in this build.
+ * Otherwise the code returned by the per-algorithm finish function.
+ */
 noxtls_return_t noxtls_sha_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 
 #ifdef __cplusplus

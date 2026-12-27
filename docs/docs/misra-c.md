@@ -1,7 +1,6 @@
 ---
-sidebar_position: 2
 title: MISRA C:2025
-description: "NoxTLS 0.3.0 and MISRA C:2025: target standard, analysis status, coding conventions, how to verify, and integration guidance for safety-related, automotive, and industrial projects."
+description: "NoxTLS and MISRA C:2025: target standard, recorded analysis status, coding conventions, how to verify your own configuration, and integration guidance for safety-related projects."
 keywords:
   - noxtls
   - misra c
@@ -15,8 +14,8 @@ keywords:
 
 # MISRA C:2025
 
-:::info New in NoxTLS 0.3.0
-NoxTLS 0.3.0 is the first release built against **MISRA C:2025**. The MISRA work fixed Mandatory and Required findings **in the code itself**, with no suppressions or blanket exemptions. It changed types, bounded copies, control flow, and how the library uses the C standard library. This page covers what was done, what the recorded analysis shows, what changes for you, and how to check the result in your own configuration.
+:::info Introduced in NoxTLS 0.3.0
+NoxTLS 0.3.0 was the first release built against MISRA C:2025, and later releases including 0.4.0 keep the same conventions. The MISRA work fixed Mandatory and Required findings in the code itself, with no suppressions or blanket exemptions. It changed types, bounded copies, control flow, and how the library uses the C standard library. This page covers what was done, what the recorded analysis shows, what changes for you, and how to check the result in your own configuration.
 :::
 
 ## At a glance
@@ -158,7 +157,7 @@ On GCC and Clang they use `__attribute__((used))` and `__typeof__`. Other compil
 You will see these patterns in the source. Behavior is unchanged.
 
 - Explicit comparisons (`!= 0U`) instead of implicit truth tests.
-- A final `else` on `if … else if` chains (Rule 15.7).
+- A final `else` on `if ... else if` chains (Rule 15.7).
 - Shift counts bounded by construction (Rule 12.2).
 - An iterative ASN.1 TLV walk instead of recursion (Rule 17.2).
 - String literals replaced by explicit `uint8_t` arrays where the bytes are used as data (Rule 7.4).
@@ -195,7 +194,7 @@ cmake --build build-misra
 
 With CodeNox installed, `python scripts/misra/run_codenox.py --out-dir build/misra` does all of this for the Cortex-M4 reference configuration. Pass `--cmake-arg -D<option>=<value>` to analyze your own feature set.
 
-Add your own feature knobs (see the [Configuration guide](./configuration-guide.md)) and, for static-pool builds, `NOXTLS_USE_STATIC_BUFFERS=1` in your configuration header. Run the analysis on both the private-state default and any shared-state options you enable (`NOXTLS_HMAC_SHA256_SHARED_STATE`, `NOXTLS_ECC_SHARED_SCRATCH`).
+Add your own feature knobs (see the [Configuration guide](./configuration-guide.md)) and, for static-pool builds, `NOXTLS_USE_STATIC_BUFFERS=1` in your configuration header. Run the analysis on both the private-state default and `NOXTLS_ECC_SHARED_SCRATCH` if you enable it.
 
 ### 3. Functional regression
 
@@ -217,7 +216,7 @@ The repository also runs general static analysis in CI (`.github/workflows/stati
   - `NOXTLS_HAVE_FILE_IO=0` and `NOXTLS_DEBUG_PRINTF_STDIO=OFF`
   - `NOXTLS_USE_STATIC_BUFFERS=1` with a sized pool (see [Memory usage](./memory-usage.md))
   - a `balanced` or `constant_time_strict` [side-channel profile](./configuration-guide.md#side-channel-profiles)
-- **Keep per-context crypto state** (the default). Turn on `NOXTLS_HMAC_SHA256_SHARED_STATE` or `NOXTLS_ECC_SHARED_SCRATCH` only if you serialize all access, including from interrupts. See [Concurrent crypto scratch storage](./memory-usage.md#concurrent-crypto-scratch-storage).
+- **Keep per-context crypto state** (the default). Turn on `NOXTLS_ECC_SHARED_SCRATCH` only if you serialize all access, including from interrupts. `NOXTLS_HMAC_SHA256_SHARED_STATE` is deprecated and has no effect. See [Concurrent crypto scratch storage](./memory-usage.md#concurrent-crypto-scratch-storage).
 - **Review hardware backends separately.** Ports under `noxtls-lib/vendor/` and the accelerator callback ports interface with vendor registers and SDKs. Where they need inline assembly, the source records it as a Dir 4.3 deviation (for example the nRF54 CRACEN backend). Vendor SDK code is outside NoxTLS's scope.
 - **Check your own call sites.** Calling the `uint8_t` text APIs with string literals needs a cast. Handle it under your project's MISRA policy (or keep identifiers in `uint8_t` arrays), and record any deviations in your own deviation log.
 - **Plan for the formal compliance statement.** A MISRA compliance claim for your product also needs a guideline enforcement plan, a guideline re-categorization plan, and deviation records (see *MISRA Compliance:2020*). NoxTLS supplies the library-side input to these, not the finished claim.

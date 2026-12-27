@@ -9,7 +9,7 @@ description: "NoxTLS SHA utility sample application: build, usage, and command-l
 Message digest (SHA, MD5, etc.) command-line utility.
 
 Command-line tool to compute message digests (hashes) using NoxTLS mdigest.
-Top-level command: dgst — compute a hash.
+Top-level command: dgst: compute a hash.
 Parameters: after the command, specify the algorithm name, then optional
 switches and input (string or hex).
 Options:
@@ -28,7 +28,7 @@ Built as part of the main project when `BUILD_APPLICATIONS` is ON. Target name: 
 sha [command] [options] [arguments]
 ```
 
-- **Top-level command:** `dgst` — compute a message digest.
+- **Top-level command:** `dgst`: compute a message digest.
 - **Global options:** `-h` (help), `-v` (version).
 
 ## Command: dgst
