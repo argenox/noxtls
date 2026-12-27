@@ -1,0 +1,10 @@
+{
+  "label": "Start Here",
+  "position": 1,
+  "collapsed": false,
+  "link": {
+    "type": "generated-index",
+    "title": "Start Here",
+    "description": "Build the library, write a TLS client, a TLS server and a DTLS endpoint, prepare certificates, and port NoxTLS to your platform."
+  }
+}

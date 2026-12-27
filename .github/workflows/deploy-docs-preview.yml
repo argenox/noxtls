@@ -1,12 +1,24 @@
-# Build a documentation preview on demand. It never deploys: the built site is
-# uploaded as a workflow artifact ("docs-preview") to download and open locally.
+# Build a documentation preview. It never deploys: the built site is uploaded as a
+# workflow artifact ("docs-preview") to download and open locally.
+# Runs on every pull request that touches the docs or the docs tooling, where it
+# gates the PR on the style check (scripts/check_docs_style.py), on the API
+# generator producing sane output, and on a successful site build. It can also be
+# started by hand for any branch or tag.
 # Production deploy remains deploy-docs.yml (push to main/master only), the only
 # workflow that holds pages: write / id-token: write or uses the github-pages
 # environment, so an arbitrary branch or tag can no longer replace the live site.
 
-name: Docs Preview (Manual)
+name: Docs Preview
 
 on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'scripts/check_docs_style.py'
+      - 'scripts/generate-api-docs-from-source.js'
+      - 'scripts/generate-release-notes.js'
+      - '.github/workflows/deploy-docs.yml'
+      - '.github/workflows/deploy-docs-preview.yml'
   workflow_dispatch:
     inputs:
       ref:
@@ -32,7 +44,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          # Empty on pull_request, which checks out the PR merge commit.
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -40,22 +53,37 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Doxygen
-        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
+      - name: Check docs style (em dashes, curly quotes, arrows, MDX-unsafe characters)
+        run: python3 scripts/check_docs_style.py docs/docs
 
-      - name: Create Doxygen output directory
-        run: mkdir -p build/doxygen
-
-      - name: Run Doxygen (XML)
-        run: doxygen Doxyfile
-
-      - name: Convert Doxygen XML to Markdown
-        run: node scripts/doxygen-xml-to-md.js build/doxygen/xml docs/docs/api
-
-      - name: Verify API docs were generated
+      - name: Generate API reference from source (scratch directory)
+        shell: bash
         run: |
-          grep -q '## API' docs/docs/api/common.md
-          test -f docs/docs/return-codes.md
+          mkdir -p "$RUNNER_TEMP/api-gen"
+          # --strict: fail when a committed generator-backed page differs from generator output.
+          # pkc is the one hand-written page among the generator's slugs.
+          node scripts/generate-api-docs-from-source.js . "$RUNNER_TEMP/api-gen/api" \
+            --include-manual --skip=pkc --check=docs/docs/api --strict | tee "$RUNNER_TEMP/api-gen/generator.log"
+
+      - name: Verify generated API reference
+        run: |
+          OUT="$RUNNER_TEMP/api-gen/api"
+          fail() { echo "ERROR: $1"; exit 1; }
+          for page in common aes_gcm aes_ccm chacha20_poly1305 sha256 sha3 certs utility; do
+            test -s "$OUT/$page.md" || fail "generator did not write $page.md"
+            grep -q '^## API$' "$OUT/$page.md" || fail "$page.md has no API section"
+          done
+          grep -q '^### `noxtls_aes_gcm_encrypt`$' "$OUT/aes_gcm.md" || fail "noxtls_aes_gcm_encrypt missing from aes_gcm.md"
+          grep -q '^### `noxtls_sha256_init`$' "$OUT/sha256.md" || fail "noxtls_sha256_init missing from sha256.md"
+          grep -q '^### `noxtls_sha256_finish`$' "$OUT/sha256.md" || fail "noxtls_sha256_finish missing from sha256.md"
+          grep -q '^### `noxtls_secure_zero`$' "$OUT/common.md" || fail "noxtls_secure_zero missing from common.md"
+          # A prototype line must start with a type, never with storage class, preprocessor or comment text.
+          if awk 'FNR==1{f=0} /^```/{f=!f; next} !f && /^(static |#[a-z]|\/\*)/{print FILENAME":"FNR": "$0; bad=1} END{exit !bad}' "$OUT"/*.md; then
+            fail "static, preprocessor or comment text leaked into the generated pages"
+          fi
+          count=$(cat "$OUT"/*.md | grep -c '^### `' || true)
+          echo "Generated $count function entries"
+          test "$count" -ge 150 || fail "only $count function entries generated"
 
       - name: Install and build Docusaurus
         working-directory: docs

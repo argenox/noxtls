@@ -1,0 +1,5 @@
+add_executable(dtls_psk_min main.c)
+target_link_libraries(dtls_psk_min PRIVATE noxtls_tls)
+if(WIN32)
+  target_link_libraries(dtls_psk_min PRIVATE ws2_32)
+endif()

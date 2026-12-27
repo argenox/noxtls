@@ -6,7 +6,7 @@ description: Fillable evidence template for customer procurement review of produ
 
 # CNSA 2.0 Procurement Evidence Record
 
-Use this template to collect verifiable evidence for one exact product and deployment. Replace every `<fill in>` field. Use `Not claimed`, `Not applicable`, or `Pending` where appropriate; do not leave an unknown status looking like a passed gate. Attach source documents or exact registry records. This record supports the procuring organization’s review but is not itself an authorization, certificate, or claim that NoxTLS or the product is CNSA-compliant.
+Use this template to collect verifiable evidence for one exact product and deployment. Replace every `<fill in>` field. Use `Not claimed`, `Not applicable`, or `Pending` where appropriate; do not leave an unknown status looking like a passed gate. Attach source documents or exact registry records. This record supports the procuring organization's review but is not itself an authorization, certificate, or claim that NoxTLS or the product is CNSA-compliant.
 
 ## A. Procurement item
 
@@ -49,8 +49,8 @@ Record answers with architecture documents and certificate references:
 
 1. What exact bytes and services are inside the claimed cryptographic module boundary? Is the NoxTLS library itself the validated module, part of a validated module, or outside the module boundary?
 2. Which component supplies each claimed cryptographic service: NoxTLS, an OS/provider API, a hardware module, accelerator, or another library?
-3. Is the product’s NoxTLS build the same source/binary, version, configuration, compiler and operational environment covered by the claimed validation? If porting guidance is relied upon, attach it and have the vendor/lab confirm the permitted environment.
-4. Is the required ML-KEM/ML-DSA implementation included in the CMVP certificate’s approved services and CAVP references? If not, state this plainly and ask the customer whether implementation-specific guidance or another validation route applies.
+3. Is the product's NoxTLS build the same source/binary, version, configuration, compiler and operational environment covered by the claimed validation? If porting guidance is relied upon, attach it and have the vendor/lab confirm the permitted environment.
+4. Is the required ML-KEM/ML-DSA implementation included in the CMVP certificate's approved services and CAVP references? If not, state this plainly and ask the customer whether implementation-specific guidance or another validation route applies.
 5. Are the requested services used in the exact FIPS-approved mode and documented configuration? Record any non-approved services, caveats, exclusions, or bypasses.
 6. Does the NIAP evaluation cover the procured product, version, platform, and actual deployment configuration? Identify the TOE boundary and any platform dependencies.
 

@@ -66,7 +66,7 @@ Do not substitute desktop stack measurements for a target. Different ABI, optimi
 
 On the actual target, measure whole-handshake latency and individual phases where instrumentation is available: key-share generation, server encapsulation/client decapsulation, certificate parsing and validation, ML-DSA signing/verification, and record processing. Record clock, power mode, cache state, temperature if relevant, transport, packet loss, retries, certificate sizes, and any crypto accelerator. Report the distribution across repeated runs and the slowest observed valid run; do not extrapolate timings from a different MCU family or host.
 
-Exercise the real transport path with the actual chain and record limits. Capture ClientHello size, certificate flight size, TCP buffering or DTLS fragmentation/retransmission behavior, and CRL storage/update overhead. Check the customer’s MTU and network equipment; a handshake that fits on a desktop link may fail on a constrained radio or proxy path.
+Exercise the real transport path with the actual chain and record limits. Capture ClientHello size, certificate flight size, TCP buffering or DTLS fragmentation/retransmission behavior, and CRL storage/update overhead. Check the customer's MTU and network equipment; a handshake that fits on a desktop link may fail on a constrained radio or proxy path.
 
 ## Results table
 

@@ -1,7 +1,7 @@
 ---
 sidebar_position: 7
-title: "TLS component"
-description: NoxTLS TLS 1.2/1.3 and DTLS 1.2/1.3 — protocol features, extensions, configuration, and API entry points.
+title: "TLS and DTLS protocol overview"
+description: Which TLS and DTLS versions, features and extensions NoxTLS implements, with links to the task guides and the API reference.
 keywords:
   - noxtls
   - tls 1.3
@@ -11,11 +11,11 @@ keywords:
   - handshake
 ---
 
-# TLS component
+# TLS and DTLS protocol overview
 
-The NoxTLS TLS component implements **Transport Layer Security (TLS)** and **Datagram TLS (DTLS)** for secure client and server connections over callback-based I/O (sockets, custom transports, or test harnesses).
+NoxTLS implements Transport Layer Security (TLS) and Datagram TLS (DTLS) for client and server connections over callback-based I/O: sockets, custom transports or test harnesses. This page lists what is implemented. For how to use it, start with the task guides listed at the end.
 
-**Default build profile:** TLS **1.2** and **1.3**, plus DTLS **1.2** and **1.3**. TLS 1.0 and 1.1 remain available when enabled in `noxtls_config.h` (`NOXTLS_FEATURE_TLS10`, `NOXTLS_FEATURE_TLS11`).
+The default build enables TLS 1.2 and 1.3 and DTLS 1.2 and 1.3. TLS 1.0 and 1.1 are available when enabled in `noxtls_config.h` (`NOXTLS_FEATURE_TLS10`, `NOXTLS_FEATURE_TLS11`).
 
 ## Protocol overview
 
@@ -34,10 +34,11 @@ The NoxTLS TLS component implements **Transport Layer Security (TLS)** and **Dat
 | Full handshake (1-RTT) | Client and server |
 | HelloRetryRequest | Supported |
 | KeyUpdate | Send and receive |
-| Session resumption | NewSessionTicket, PSK binder, external PSK |
-| 0-RTT early data | Client and server paths (some edge cases still under test) |
+| Session resumption | NewSessionTicket with single-use tickets, PSK binder |
+| External PSK | [tls13_set_external_psk](./api/tls13.md#tls13_set_external_psk), see [Pre-shared keys](./guides/psk.md) |
+| 0-RTT early data | Client and server. The server accepts it only after an explicit opt-in. See [Session resumption and 0-RTT](./guides/session-resumption.md). |
 | PSK modes | `psk_ke`, `psk_dhe_ke` (ECDHE-PSK) |
-| Client authentication (mTLS) | RSA, ECDSA, Ed25519, Ed448, ML-DSA (feature-gated) |
+| Client authentication (mTLS) | RSA, ECDSA, Ed25519, Ed448, and feature-gated ML-DSA, SLH-DSA and Falcon. See [Mutual TLS](./guides/mutual-tls.md). |
 | ALPN | Offer, select, and verify |
 | SNI | Client send and server validation |
 | Record Size Limit (RFC 8449) | Negotiation and send chunking |
@@ -58,7 +59,8 @@ The NoxTLS TLS component implements **Transport Layer Security (TLS)** and **Dat
 | Maximum fragment length (RFC 6066) | `noxtls_tls12_set_max_fragment_length` |
 | SNI, ALPN | Same extension framework as TLS 1.3 stack |
 | Raw public keys (RFC 7250) | Certificate type negotiation |
-| OCSP stapling (RFC 6066) | Client `status_request`, server CertificateStatus send/receive |
+| OCSP stapling (RFC 6066) | Client `status_request` with verification of the stapled response, server CertificateStatus |
+| Pre-shared keys | Not available. TLS 1.2 has no PSK cipher suites. DTLS 1.2 offers [EC-JPAKE](./ecjpake.md). |
 | Heartbeat (RFC 6520) | Extension and record handling (conformance still improving) |
 
 ## DTLS 1.2 features (RFC 6347)
@@ -109,18 +111,18 @@ DTLS 1.3 wire format and key derivation changed to align with RFC 9147. Peers bu
 |-----|---------|---------|---------|------|
 | 5746 | Secure renegotiation | Yes | N/A | N/A |
 | 6066 | SNI | Yes | Yes | Yes |
-| 6066 | Max fragment length | Yes | — | — |
-| 6066 | OCSP stapling | Yes | Partial / planned | — |
+| 6066 | Max fragment length | Yes | No | No |
+| 6066 | OCSP stapling | Yes | No | No |
 | 7366 | Encrypt-then-MAC | Yes | N/A | N/A |
 | 7627 | Extended Master Secret | Yes | N/A | N/A |
 | 5077 | Session tickets | Yes | Yes | Yes (TLS 1.3 path) |
 | 7301 | ALPN | Yes | Yes | Yes |
-| 8449 | Record size limit | — | Yes | Yes |
-| 9146 / 9147 | Connection ID | — | — | DTLS 1.3 |
-| 6520 | Heartbeat | Partial | — | — |
-| 7250 | Raw public keys | Yes | — | — |
+| 8449 | Record size limit | No | Yes | Yes |
+| 9146 / 9147 | Connection ID | No | No | DTLS 1.3 |
+| 6520 | Heartbeat | Partial | No | No |
+| 7250 | Raw public keys | Yes | No | No |
 
-Extension constants exist for SCT, certificate compression, delegated credentials, and token binding; dedicated handling is not yet complete. See the [TLS RFC feature analysis](https://github.com/argenox/noxtls/blob/main/tls-rfc-feature-implementation-analysis.md) in the repository for a full matrix.
+Extension constants exist for SCT, certificate compression, delegated credentials, and token binding; dedicated handling is not yet complete.
 
 ## Post-quantum TLS
 
@@ -133,80 +135,63 @@ See [Quantum crypto](./quantum-crypto), [TLS 1.3 PQC](./api/tls13_pqc), [ML-KEM]
 
 ## Architecture
 
-- **Base context** ([tls_context_t](./api/tls#tls_context_t)) holds role (client/server), version, I/O callbacks, and shared record state.
-- **Version-specific contexts** extend the base: [tls12_context_t](./api/tls12), [tls13_context_t](./api/tls13).
-- **I/O is callback-based:** implement [noxtls_tls_set_io_callbacks](./api/tls#noxtls_tls_set_io_callbacks) so the stack can read/write records on your transport.
-- **Server version negotiation:** [noxtls_tls_detect_version](./api/tls#noxtls_tls_detect_version) or [noxtls_tls_connection_accept](./api/tls_unified#noxtls_tls_connection_accept) on the unified connection type.
+- The base context ([tls_context_t](./api/tls.md#tls_context_t)) holds the role (client or server), version, I/O callbacks and shared record state.
+- Version-specific contexts extend the base: [tls12_context_t](./api/tls12.md) and [tls13_context_t](./api/tls13.md). A DTLS context is the same type, initialized with `noxtls_dtls12_context_init()` or `noxtls_dtls13_context_init()`.
+- The unified connection ([noxtls_tls_connection_t](./api/tls_unified.md#noxtls_tls_connection_t)) wraps one TLS 1.2 or TLS 1.3 context and negotiates the version.
+- I/O is callback-based. You implement a send and a receive function and register them with [noxtls_tls_set_io_callbacks](./api/tls.md#noxtls_tls_set_io_callbacks). The library never touches a socket.
+- A server that accepts several versions uses [noxtls_tls_connection_accept](./api/tls_unified.md#noxtls_tls_connection_accept), or [noxtls_tls_detect_version](./api/tls.md#noxtls_tls_detect_version) with version-specific contexts.
 
-## Typical usage
+## Which API to use
 
-### TLS client (TLS 1.2 or 1.3)
+| You need | Use |
+|----------|-----|
+| TLS over TCP, either version | [Unified API](./api/tls_unified.md) |
+| TLS 1.3 only, PSK, 0-RTT, exporters, connection diagnostics | [TLS 1.3 API](./api/tls13.md) |
+| TLS 1.2 only, OCSP stapling, raw public keys, renegotiation | [TLS 1.2 API](./api/tls12.md) |
+| DTLS | [DTLS 1.3](./api/dtls13.md) or [DTLS 1.2](./api/dtls12.md), with the [DTLS common API](./api/dtls.md) |
 
-1. [noxtls_tls12_context_init](./api/tls12#noxtls_tls12_context_init) or [noxtls_tls13_context_init](./api/tls13#noxtls_tls13_context_init).
-2. [noxtls_tls_set_io_callbacks](./api/tls#noxtls_tls_set_io_callbacks).
-3. Optional SNI on `ctx->server_name` / `server_name_len`. Since 0.3.0, `server_name` is `const uint8_t *`.
-4. Optional client cert: [noxtls_tls13_set_client_cert](./api/tls13#noxtls_tls13_set_client_cert) (or ECDSA / Ed25519 / ML-DSA variants).
-5. [noxtls_tls12_connect](./api/tls12#noxtls_tls12_connect) or [noxtls_tls13_connect](./api/tls13#noxtls_tls13_connect).
-6. [noxtls_tls12_send](./api/tls12#noxtls_tls12_send) / [noxtls_tls12_recv](./api/tls12#noxtls_tls12_recv) or TLS 1.3 equivalents.
-7. [noxtls_tls12_close](./api/tls12#noxtls_tls12_close) and context free.
+## Task guides
 
-### TLS server
+Step-by-step instructions with code are in the guides, not on this page.
 
-1. Initialize context, set I/O, load DER certificate and private key (RSA via [noxtls_tls12_set_server_private_rsa](./api/tls12#noxtls_tls12_set_server_private_rsa) or [noxtls_tls13_set_server_private_rsa](./api/tls13#noxtls_tls13_set_server_private_rsa); ECDSA via `noxtls_tls*_set_server_private_ecdsa`).
-2. Optional (TLS 1.2, new in 0.3.0): require client certificates and verify them against a dedicated trust domain with [noxtls_tls12_require_client_auth](./api/tls12#noxtls_tls12_require_client_auth) and [noxtls_tls12_set_client_verify_policy](./api/tls12#noxtls_tls12_set_client_verify_policy). Resumption is declined while a policy is set. After the handshake, read the accepted leaf with [noxtls_tls12_get_client_certificate](./api/tls12#noxtls_tls12_get_client_certificate).
-3. [noxtls_tls12_accept](./api/tls12#noxtls_tls12_accept) or [noxtls_tls13_accept](./api/tls13#noxtls_tls13_accept).
-
-### Unified API (TLS 1.2 + 1.3 auto-negotiation)
-
-Use [noxtls_tls_connection_t](./api/tls_unified#noxtls_tls_connection_t) for one handle per TCP connection:
-
-- Server: [noxtls_tls_connection_init](./api/tls_unified#noxtls_tls_connection_init), set cert/key, [noxtls_tls_connection_accept](./api/tls_unified#noxtls_tls_connection_accept).
-- Client: init, SNI, [noxtls_tls_connection_connect](./api/tls_unified#noxtls_tls_connection_connect) (TLS 1.3 first, then 1.2).
-- Data: [noxtls_tls_connection_send](./api/tls_unified#noxtls_tls_connection_send) / [noxtls_tls_connection_recv](./api/tls_unified#noxtls_tls_connection_recv).
-
-For a caller-polled TLS connection, select `TLS_IO_MODE_NON_BLOCKING`, set a
-bounded encrypted-output queue, and repeatedly call
-`noxtls_tls_connection_handshake()`. `NOXTLS_RETURN_WANT_READ` and
-`NOXTLS_RETURN_WANT_WRITE` are resumable states. Call
-`noxtls_tls_connection_flush()` when the socket becomes writable. Record input
-may arrive in arbitrary fragments and partial output remains queued without
-re-encrypting application data. For a version-specific TLS 1.2 integration,
-use `noxtls_tls12_connect_poll()` or `noxtls_tls12_accept_poll()`.
-
-### DTLS client or server
-
-1. [noxtls_dtls12_context_init](./api/dtls12#noxtls_dtls12_context_init) or [noxtls_dtls13_context_init](./api/dtls13#noxtls_dtls13_context_init).
-2. [noxtls_dtls_set_mtu](./api/dtls#noxtls_dtls_set_mtu) and [dtls_set_retransmit](./api/dtls#dtls_set_retransmit) on `ctx->base` (DTLS base inside the TLS context).
-3. [noxtls_tls13_connect](./api/tls13#noxtls_tls13_connect) / [noxtls_tls13_accept](./api/tls13#noxtls_tls13_accept) (or TLS 1.2 equivalents for DTLS 1.2).
-4. Application data via [noxtls_tls13_send](./api/tls13#noxtls_tls13_send) / [noxtls_tls13_recv](./api/tls13#noxtls_tls13_recv).
-
-## Interoperability testing
-
-| Harness | Purpose |
-|---------|---------|
-| tlsfuzzer | Scripted negative and edge-case tests — see `tlsfuzzer-script-status.md` in the repo |
+| Task | Guide |
+|------|-------|
+| First TLS client | [Your first TLS client](./start-here/tls-client.md) |
+| First TLS server | [Your first TLS server](./start-here/https-server.md) |
+| First DTLS endpoint | [Your first DTLS endpoint](./start-here/dtls-embedded.md), [DTLS 1.3 guide](./dtls13.md) |
+| Load trust anchors, hostname check, CRL, pinning | [Certificate verification](./guides/certificate-verification.md) |
+| Client certificates | [Mutual TLS](./guides/mutual-tls.md) |
+| Pre-shared keys | [Pre-shared keys](./guides/psk.md) |
+| Tickets and 0-RTT | [Session resumption and 0-RTT](./guides/session-resumption.md) |
+| Event loops, `WANT_READ` and `WANT_WRITE` | [Nonblocking I/O](./guides/nonblocking-io.md) |
+| Classify return codes, read alerts | [Error handling and return codes](./guides/error-handling.md) |
 
 ## Configuration
 
-- **Certificates:** DER in context; chain verification via [certs API](./api/certs). Enable `NOXTLS_FEATURE_CERT` and required PKC algorithms.
-- **Cipher preference:** [noxtls_tls13_set_prefer_chacha20](./api/tls13#noxtls_tls13_set_prefer_chacha20).
-- **PSK (TLS 1.3):** [noxtls_tls13_set_external_psk](./api/tls13#noxtls_tls13_set_external_psk).
-- **Buffer sizes:** `NOXTLS_TLS_MAX_RECORD_SIZE` and `NOXTLS_TLS_MAX_HANDSHAKE_SIZE` in [configuration guide](./configuration-guide).
-- **PQC:** `NOXTLS_CFG_FEATURE_ML_KEM`, `NOXTLS_CFG_FEATURE_ML_DSA`.
+| Setting | Where |
+|---------|-------|
+| Protocol versions and roles | `NOXTLS_CFG_FEATURE_TLS12`, `NOXTLS_CFG_FEATURE_TLS13`, `NOXTLS_CFG_FEATURE_DTLS`, see the [configuration guide](./configuration-guide.md) |
+| Certificates | DER in the context, chain verification through the [certificates API](./api/certs.md). Needs `NOXTLS_FEATURE_CERT` and the public-key algorithms of your chain. |
+| Cipher preference | [noxtls_tls13_set_prefer_chacha20](./api/tls13.md#noxtls_tls13_set_prefer_chacha20) |
+| External PSK (TLS 1.3) | [tls13_set_external_psk](./api/tls13.md#tls13_set_external_psk) |
+| Buffer sizes | `NOXTLS_TLS_MAX_RECORD_SIZE` and `NOXTLS_TLS_MAX_HANDSHAKE_SIZE`, described in [Memory usage](./memory-usage.md) |
+| Post-quantum | `NOXTLS_CFG_FEATURE_ML_KEM`, `NOXTLS_CFG_FEATURE_ML_DSA` |
+
+## Interoperability testing
+
+The TLS stack is exercised against OpenSSL, the BoringSSL test runner (BoGo) and tlsfuzzer scripts, in addition to the unit and loopback tests under `ut/`.
 
 ## API reference
 
-- **[TLS API (common)](./api/tls)** — Base context, I/O, alerts, version detection.
-- **[TLS API (unified)](./api/tls_unified)** — Single connection, auto TLS 1.2/1.3.
-- **[TLS 1.2 API](./api/tls12)** — TLS 1.2 context and stream transport APIs.
-- **[TLS 1.3 API](./api/tls13)** — TLS 1.3 context and stream transport APIs.
-- **[DTLS API](./api/dtls)** — MTU, retransmit, cookies, replay, ACK helpers.
-- **[DTLS 1.2 API](./api/dtls12)** — DTLS 1.2 initialization and datagram usage.
-- **[DTLS 1.3 API](./api/dtls13)** — DTLS 1.3 initialization and datagram usage.
-- **[DTLS 1.3 guide](./dtls13)** — DTLS 1.3 features and transport model.
+- [TLS API (common)](./api/tls.md): base context, I/O, alerts, version detection.
+- [TLS API (unified)](./api/tls_unified.md): single connection, automatic TLS 1.2 or 1.3.
+- [TLS 1.2 API](./api/tls12.md) and [TLS 1.3 API](./api/tls13.md): version-specific contexts.
+- [TLS 1.3 PQC](./api/tls13_pqc.md): post-quantum groups and signature schemes.
+- [DTLS API](./api/dtls.md), [DTLS 1.2 API](./api/dtls12.md), [DTLS 1.3 API](./api/dtls13.md).
+- [Return codes](./api/return_codes.md).
 
 ## Sample applications
 
-- [HTTPS client](./applications/app_https_client) and [HTTPS server](./applications/app_https_server) — TLS over TCP.
-- [TLS test](./applications/app_tls_test) — Demos and tests.
-- [DTLS PSK demo](./applications/app_dtls_psk_demo) and [DTLS PSK test](./applications/app_dtls_psk_test) — DTLS with PSK-oriented examples.
+- [HTTPS client](./applications/app_https_client) and [HTTPS server](./applications/app_https_server): TLS over TCP.
+- [TLS test](./applications/app_tls_test): Demos and tests.
+- [Your first DTLS endpoint](./start-here/dtls-embedded.md): a DTLS 1.3 PSK client and server over UDP. [DTLS PSK demo](./applications/app_dtls_psk_demo.md) and [DTLS PSK test](./applications/app_dtls_psk_test.md) walk through DTLS handshake messages in one process.

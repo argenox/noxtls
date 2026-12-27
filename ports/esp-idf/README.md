@@ -2,31 +2,24 @@
 
 [NoxTLS](https://noxtls.com) is a lightweight embedded TLS and cryptography library designed for constrained systems and IoT devices.
 
-The ESP-IDF port provides native integration with Espressif's ESP-IDF framework, including optional hardware acceleration support for cryptographic operations on supported ESP32 targets.
+The ESP-IDF port packages NoxTLS as an ESP-IDF component, with optional hardware acceleration for cryptographic operations on supported ESP32 targets.
 
 ## Overview
 
-This library enables you to add security and TLS support for viarios Espressif SoCs. It provde
+This component adds TLS, DTLS and cryptography to applications on Espressif SoCs. It provides:
 
-- **Fast**: Highly optimized math and cryptographic algorithms, with hardware acceleration where available, allow NoxTLS to outperform many other libraries in speed and efficiency.
-- **Broad Support**: NoxTLS is designed for seamless integration with a wide array of Espressif SoCs and ESP-IDF versions.
-- **Supported Features**:
-    - TLS 1.2 and 1.3
-    - X.509 certificate parsing and validation
-    - Elliptic Curve Cryptography (ECDSA, ECDH) and X25519/Ed25519
-    - RSA (sign, verify, encrypt, decrypt)
-    - SHA-256, SHA-512, and other hashing algorithms
-    - AES (ECB, CBC, CTR, GCM, CCM)
-    - HMAC, HKDF
-    - Hardware acceleration support (on capable chips)
-    - Non-blocking I/O and small RAM footprint
-    - Secure random number generation (hardware-backed if available)    
-- **RAM Download and Execution**: Capability to load binaries into RAM and execute them for flexible firmware updates and testing.
-- **Registers and Control**: Supports direct read/write access to device registers, changing transmission rates, and hardware reset functionalities.
+- **Protocols**: TLS 1.2 and 1.3, DTLS 1.2 and 1.3, in blocking or non-blocking I/O mode
+- **Certificates**: X.509 parsing and chain validation
+- **Public key**: ECDSA and ECDH on the NIST curves, X25519, Ed25519, RSA (sign, verify, encrypt, decrypt)
+- **Symmetric**: AES (ECB, CBC, CTR, GCM, CCM), ChaCha20-Poly1305
+- **Hashes and key derivation**: SHA-256, SHA-512 and other hashes, HMAC, HKDF
+- **Hardware acceleration**: AES, SHA, ECC and big-number peripherals on chips that have them, with a software fallback
+- **Random numbers**: a DRBG seeded from the ESP hardware random number generator
+- **Configuration**: features and buffer sizes are set through Kconfig, so you can trim flash and RAM use
 
 
 
-### Supported Target Devices (ESP device being flashed)
+### Supported Target Devices
 
 | Target          | Status |
 |:---------------:|:------:|
@@ -51,8 +44,8 @@ This library enables you to add security and TLS support for viarios Espressif S
 
 
 * Install ESP-IDF **5.0+** or **6.x** (tested with v5.5 and v6.0.1)
-* Start
-* Go to the `https_server` folder
+* Open an ESP-IDF terminal
+* Go to the `examples/https_server` folder and set the target:
 
     idf.py set-target esp32s3
 
@@ -60,7 +53,7 @@ We need to configure the SSID and Passphrase for your Access Point (AP) using me
 
     idf.py menuconfig
 
-Go to `NoxTLS HTTPS server example` and modify the WiFI SSID and WiFi password
+Go to `NoxTLS HTTPS server example` and set the WiFi SSID and WiFi password
 
 
 Exit and save the settings. Then we can build and flash
@@ -114,7 +107,7 @@ CONFIG_MBEDTLS_HARDWARE_SHA=y
 CONFIG_MBEDTLS_HARDWARE_AES=y
 ```
 
-`CONFIG_NOXTLS_ESP_HW_AES`, `CONFIG_NOXTLS_ESP_HW_SHA`, and the matching `CONFIG_MBEDTLS_HARDWARE_*` options depend on SoC capabilities (`SOC_AES_SUPPORTED`, `SOC_SHA_SUPPORTED`). Kconfig enables them by default only when the selected target has the peripheral. **Do not pin them in `sdkconfig.defaults` for multi-target projects** — use `idf.py set-target` and let Kconfig apply the right defaults, or add target-specific files such as `sdkconfig.defaults.esp32s3`.
+`CONFIG_NOXTLS_ESP_HW_AES`, `CONFIG_NOXTLS_ESP_HW_SHA`, and the matching `CONFIG_MBEDTLS_HARDWARE_*` options depend on SoC capabilities (`SOC_AES_SUPPORTED`, `SOC_SHA_SUPPORTED`). Kconfig enables them by default only when the selected target has the peripheral. **Do not pin them in `sdkconfig.defaults` for multi-target projects.** Use `idf.py set-target` and let Kconfig apply the right defaults, or add target-specific files such as `sdkconfig.defaults.esp32s3`.
 
 Link from application components with `REQUIRES esp-idf` (component folder name).
 
@@ -168,20 +161,20 @@ You must configure a trust anchor (X.509 CA) for production handshakes; see the 
 
 ## Kconfig and `noxtls_config.h`
 
-Each example includes its own configuration file for example [`examples/https_server/main/noxtls_config.h`](examples/https_server/main/noxtls_config.h), which can be overriden by the menuconfig.
+Each example includes its own configuration file, for example [`examples/https_server/main/noxtls_config.h`](examples/https_server/main/noxtls_config.h), which menuconfig can override.
 
 Configuration flow:
 
-1. **menuconfig / `sdkconfig`** — `CONFIG_NOXTLS_*` symbols (from [`noxtls_config_catalog.xml`](../../noxtls_config_catalog.xml)).
-2. **Generated `noxtls_config_features.h`** — written under the NoxTLS component build directory from `sdkconfig` via [`noxtls_esp_idf_config_header.cmake`](noxtls_esp_idf_config_header.cmake) (generated).
-3. **Example `main/noxtls_config.h`** — includes the generated features header and `noxtls_check_config.h`; may add example-only macros (e.g. `NOXTLS_APP_STATIC_BUFFER_SIZE`).
+1. **menuconfig / `sdkconfig`**: `CONFIG_NOXTLS_*` symbols (from [`noxtls_config_catalog.xml`](../../noxtls_config_catalog.xml)).
+2. **Generated `noxtls_config_features.h`**: written under the NoxTLS component build directory from `sdkconfig` via [`noxtls_esp_idf_config_header.cmake`](noxtls_esp_idf_config_header.cmake) (generated).
+3. **Example `main/noxtls_config.h`**: includes the generated features header and `noxtls_check_config.h`; may add example-only macros (e.g. `NOXTLS_APP_STATIC_BUFFER_SIZE`).
 
-Set `NOXTLS_APPLICATION_CONFIG_DIR` to your example’s `main/` directory in the project `CMakeLists.txt` **before** `project()` (see the bundled examples).
+Set `NOXTLS_APPLICATION_CONFIG_DIR` to your example's `main/` directory in the project `CMakeLists.txt` **before** `project()` (see the bundled examples).
 
 [`noxtls_esp_idf_kconfig.cmake`](noxtls_esp_idf_kconfig.cmake) (generated) also maps each `CONFIG_NOXTLS_*` symbol to:
 
 - a **`NOXTLS_CFG_*` CMake cache variable** (controls which `.c` files are compiled), and/or
-- **`target_compile_definitions(${COMPONENT_LIB} PUBLIC …)`** for header-only macros (buffer sizes, `NOXTLS_HAVE_TIME`, RSA tuning, and similar).
+- **`target_compile_definitions(${COMPONENT_LIB} PUBLIC ...)`** for header-only macros (buffer sizes, `NOXTLS_HAVE_TIME`, RSA tuning, and similar).
 
 ### Profile vs per-option tuning
 
@@ -200,7 +193,7 @@ Workaround: select `CONFIG_NOXTLS_PROFILE_DEFAULT=y` for any application that li
 
 ### Tuning RAM usage (buffer sizes)
 
-Integer tunables are grouped under **Component config → NoxTLS → NoxTLS library options → Buffer sizes and limits (RAM tuning)**.
+Integer tunables are grouped under **Component config > NoxTLS > NoxTLS library options > Buffer sizes and limits (RAM tuning)**.
 
 Example `sdkconfig.defaults` snippet for a footprint-conscious TLS 1.3 client:
 
@@ -219,9 +212,9 @@ CONFIG_NOXTLS_ECC_POINT_MUL_WINDOW_SIZE=0
 
 
 ## Further reading
-- [NoxTLS Website](https://noxtls.com) — Main Project Website and information
-- [NoxTLS Documentation](https://docs.noxtls.com) — Documentation on the NoxTLS Library
-- [Argenox](https://www.argenox.com) — 
-- [Porting Guide](../../docs/docs/porting-guide.md) — memory, entropy, and TLS transport
-- [Configuration Guide](../../docs/docs/configuration-guide.md) — feature macros and footprint tuning
+- [NoxTLS Website](https://noxtls.com): project website
+- [NoxTLS Documentation](https://docs.noxtls.com): guides and API reference
+- [Argenox](https://www.argenox.com): the company behind NoxTLS
+- [Porting Guide](../../docs/docs/porting-guide.md): memory, entropy, and TLS transport
+- [Configuration Guide](../../docs/docs/configuration-guide.md): feature macros and footprint tuning
 

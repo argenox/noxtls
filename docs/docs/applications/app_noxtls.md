@@ -1,7 +1,7 @@
 ---
 sidebar_position: 10
 title: NoxTLS CLI
-description: "NoxTLS NoxTLS CLI sample application: build, usage, and command-line options."
+description: "The noxtls command-line tool: message digests, AES encryption and decryption, key operations and X.509 file conversion in one executable."
 ---
 
 # NoxTLS CLI
@@ -25,16 +25,16 @@ noxtls [command] <parameters>
 
 ### Commands
 
-- **dgst** – Message digest generation.
-- **enc** – AES encryption.
-- **dec** – AES decryption.
-- **pkc** / **key** – Public/private key operations.
-- **cert** / **x509** – X.509 certificate and private-key file operations.
+- **dgst**: Message digest generation.
+- **enc**: AES encryption.
+- **dec**: AES decryption.
+- **pkc** / **key**: Public/private key operations.
+- **cert** / **x509**: X.509 certificate and private-key file operations.
 
 ### Switches
 
-- `-v` – Version
-- `-h` – Help
+- `-v`: Version
+- `-h`: Help
 
 Run a subcommand without parameters or with `--help` to list its supported
 algorithms or operations.

@@ -131,7 +131,7 @@
       ],
       "security": [],
       "security_recommendations": [
-        "Enable NOXTLS_TLS13_CNSA2_STRICT for CNSA 2.0 deployments."
+        "For CNSA 2.0 deployments, select the NOXTLS_TLS13_CNSA2_STRICT mode with noxtls_tls_connection_set_cnsa2_mode()."
       ]
     },
     {

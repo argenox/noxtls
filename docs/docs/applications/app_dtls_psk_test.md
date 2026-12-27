@@ -6,7 +6,7 @@ description: "NoxTLS DTLS PSK test sample application: build, usage, and command
 
 # DTLS PSK test
 
-DTLS PSK test — server and client in one process, exchange data and verify payloads.
+DTLS PSK test: server and client in one process, exchange data and verify payloads.
 
 Single-process test: runs DTLS server and client, exchanges application data
 both ways and verifies payloads. No required parameters; uses built-in PSK.
@@ -16,10 +16,10 @@ Single-process test: a DTLS server and client (PSK) exchange application data ov
 ## What it does
 
 1. Creates server and client DTLS contexts (DTLS 1.2, pre-shared key).
-2. Simulates UDP with two buffers (server↔client, client↔server).
+2. Simulates UDP with two buffers (server to client, client to server).
 3. Performs a minimal handshake (ClientHello, ServerHello).
-4. **Server → Client:** sends `MSG_SERVER_TO_CLIENT`; client receives and verifies.
-5. **Client → Server:** sends `MSG_CLIENT_TO_SERVER`; server receives and verifies.
+4. **Server to client:** sends `MSG_SERVER_TO_CLIENT`; client receives and verifies.
+5. **Client to server:** sends `MSG_CLIENT_TO_SERVER`; server receives and verifies.
 6. Exits 0 if all checks pass, 1 otherwise.
 
 ## Build
@@ -27,15 +27,14 @@ Single-process test: a DTLS server and client (PSK) exchange application data ov
 From the project root (with DTLS enabled, default):
 
 ```bash
-cmake -B build -DBUILD_DTLS=ON .
+cmake -S . -B build -DBUILD_DTLS=ON
 cmake --build build
 ```
 
 Then run:
 
 ```bash
-./build/applications/dtls_psk_test/dtls_psk_test   # Unix
-build\applications\dtls_psk_test\Debug\dtls_psk_test.exe   # Windows VS
+./binary/noxtls-dtls_psk_test
 ```
 
 ## Usage

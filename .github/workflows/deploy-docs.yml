@@ -1,9 +1,9 @@
-# Build docs (Doxygen XML → MD) and Docusaurus, then deploy to GitHub Pages (docs.noxtls.com)
-# Run from repository root (Doxyfile, docs/, scripts/ at root).
-# 1. Run Doxygen (XML only)
-# 2. Convert XML → Markdown (docs/docs/api/*.md and docs/docs/return-codes.md)
-# 3. Build Docusaurus
-# 4. Deploy
+# Build the Docusaurus site from the committed docs and deploy it to GitHub Pages (docs.noxtls.com).
+# Run from the repository root (docs/ and scripts/ at root).
+# 1. Run the API reference generator into a scratch directory and verify its output
+#    (the committed pages in docs/docs/api are what gets published; the job fails if they have drifted)
+# 2. Build Docusaurus
+# 3. Deploy
 
 name: Docs Build and Deployment
 
@@ -39,37 +39,34 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Doxygen
-        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
-
-      - name: Create Doxygen output directory
-        run: mkdir -p build/doxygen
-
-      - name: Run Doxygen (XML)
-        run: doxygen Doxyfile
-
-      - name: Verify Doxygen XML output
+      - name: Generate API reference from source (scratch directory)
+        shell: bash
         run: |
-          echo "XML files in build/doxygen/xml:"
-          ls -la build/doxygen/xml | head -30
-          echo "Count: $(find build/doxygen/xml -name '*.xml' | wc -l)"
-          test -f build/doxygen/xml/index.xml || (echo "ERROR: index.xml missing"; exit 1)
+          mkdir -p "$RUNNER_TEMP/api-gen"
+          # --strict: fail when a committed generator-backed page differs from generator output.
+          # pkc is the one hand-written page among the generator's slugs.
+          node scripts/generate-api-docs-from-source.js . "$RUNNER_TEMP/api-gen/api" \
+            --include-manual --skip=pkc --check=docs/docs/api --strict | tee "$RUNNER_TEMP/api-gen/generator.log"
 
-      - name: Convert Doxygen XML to Markdown
-        run: node scripts/doxygen-xml-to-md.js build/doxygen/xml docs/docs/api
-
-      - name: Verify API and return-codes docs were generated
+      - name: Verify generated API reference
         run: |
-          if ! grep -q '## API' docs/docs/api/common.md 2>/dev/null; then
-            echo "ERROR: API content not integrated - docs/docs/api/common.md still stub or empty"
-            cat docs/docs/api/common.md || true
-            exit 1
+          OUT="$RUNNER_TEMP/api-gen/api"
+          fail() { echo "ERROR: $1"; exit 1; }
+          for page in common aes_gcm aes_ccm chacha20_poly1305 sha256 sha3 certs utility; do
+            test -s "$OUT/$page.md" || fail "generator did not write $page.md"
+            grep -q '^## API$' "$OUT/$page.md" || fail "$page.md has no API section"
+          done
+          grep -q '^### `noxtls_aes_gcm_encrypt`$' "$OUT/aes_gcm.md" || fail "noxtls_aes_gcm_encrypt missing from aes_gcm.md"
+          grep -q '^### `noxtls_sha256_init`$' "$OUT/sha256.md" || fail "noxtls_sha256_init missing from sha256.md"
+          grep -q '^### `noxtls_sha256_finish`$' "$OUT/sha256.md" || fail "noxtls_sha256_finish missing from sha256.md"
+          grep -q '^### `noxtls_secure_zero`$' "$OUT/common.md" || fail "noxtls_secure_zero missing from common.md"
+          # A prototype line must start with a type, never with storage class, preprocessor or comment text.
+          if awk 'FNR==1{f=0} /^```/{f=!f; next} !f && /^(static |#[a-z]|\/\*)/{print FILENAME":"FNR": "$0; bad=1} END{exit !bad}' "$OUT"/*.md; then
+            fail "static, preprocessor or comment text leaked into the generated pages"
           fi
-          if ! test -f docs/docs/return-codes.md; then
-            echo "ERROR: docs/docs/return-codes.md was not generated from Doxygen (return_codes group)"
-            exit 1
-          fi
-          echo "API and return-codes docs generated from Doxygen successfully"
+          count=$(cat "$OUT"/*.md | grep -c '^### `' || true)
+          echo "Generated $count function entries"
+          test "$count" -ge 150 || fail "only $count function entries generated"
 
       - name: Install and build Docusaurus
         working-directory: docs

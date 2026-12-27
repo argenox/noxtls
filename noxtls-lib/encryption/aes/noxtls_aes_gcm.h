@@ -34,16 +34,31 @@ extern "C" {
 #endif
 
 /**
- * @brief AES-GCM authenticated encryption (SP 800-38D) with a 96-bit IV and a
- *        16-byte tag.
+ * @brief Encrypt and authenticate with AES-GCM (NIST SP 800-38D), 96-bit nonce and 128-bit tag.
  *
- * In-place operation: the output buffer may be exactly the input buffer
- * (output == input, e.g. TLS records encrypted/decrypted in place). Partially
- * overlapping buffers (output != input but overlapping) are not supported.
- * On any failure the output is wiped, so with in-place use a rejected record's
- * ciphertext is destroyed; no unauthenticated plaintext is ever returned.
- * Accelerator ports selected through the *_accel_port hooks must preserve
- * this exact-aliasing guarantee.
+ * @details One-shot AEAD: the whole message is processed in one call. The output buffer may be
+ *        exactly the input buffer (in place, as used for TLS records). Partially overlapping
+ *        buffers are not supported. Platform accelerator hooks must keep this guarantee. On any
+ *        failure ciphertext and tag are wiped.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce 12-byte nonce (IV). Must never repeat under the same key: one repeat exposes
+ *        the authentication key.
+ * @param[in] aad Additional authenticated data, aad_len bytes. Authenticated, not encrypted. May
+ *        be NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] plaintext Plaintext, plaintext_len bytes. Must not be NULL, even when plaintext_len
+ *        is 0.
+ * @param[in] plaintext_len Plaintext length in bytes.
+ * @param[out] ciphertext Caller-allocated buffer of plaintext_len bytes. Must not be NULL. May be
+ *        exactly plaintext.
+ * @param[out] tag Receives the 16-byte authentication tag. Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, nonce, plaintext,
+ *        ciphertext or tag is NULL, or aad is NULL with aad_len greater than 0.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. An accelerator hook error is passed
+ *        through.
  */
 noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t type,
                     const uint8_t *nonce,
@@ -53,17 +68,32 @@ noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
                     uint8_t *tag);
 
 /**
- * @brief AES-GCM authenticated decryption: the tag over AAD and the whole
- *        ciphertext is verified before any plaintext is written.
+ * @brief Verify and decrypt with AES-GCM (NIST SP 800-38D), 96-bit nonce and 128-bit tag.
  *
- * In-place operation: the output buffer may be exactly the input buffer
- * (output == input, e.g. TLS records encrypted/decrypted in place). Partially
- * overlapping buffers (output != input but overlapping) are not supported.
- * On any failure the output is wiped, so with in-place use a rejected record's
- * ciphertext is destroyed; no unauthenticated plaintext is ever returned.
- * Accelerator ports selected through the *_accel_port hooks must preserve
- * this exact-aliasing guarantee.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA on tag mismatch, or an error.
+ * @details The tag over the AAD and the whole ciphertext is verified in constant time before any
+ *        plaintext is written. The output buffer may be exactly the input buffer (in place, as
+ *        used for TLS records). Partially overlapping buffers are not supported. Platform
+ *        accelerator hooks must keep this guarantee. On any failure the output is wiped, so with
+ *        in-place use a rejected ciphertext is destroyed; no unauthenticated plaintext is ever
+ *        returned.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce 12-byte nonce used for encryption.
+ * @param[in] aad Additional authenticated data, aad_len bytes, identical to the encryption call.
+ *        May be NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] ciphertext Ciphertext, ciphertext_len bytes (without the tag). Must not be NULL, even
+ *        when ciphertext_len is 0.
+ * @param[in] ciphertext_len Ciphertext length in bytes.
+ * @param[in] tag 16-byte authentication tag to verify.
+ * @param[out] plaintext Caller-allocated buffer of ciphertext_len bytes. Must not be NULL. May be
+ *        exactly ciphertext.
+ * @return NOXTLS_RETURN_SUCCESS when the tag is valid and plaintext is written.
+ *        NOXTLS_RETURN_BAD_DATA on tag mismatch (plaintext wiped). NOXTLS_RETURN_NULL if key,
+ *        nonce, ciphertext, plaintext or tag is NULL, or aad is NULL with aad_len greater than 0.
+ *        NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build,
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t type,
                     const uint8_t *nonce,

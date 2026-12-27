@@ -9,7 +9,7 @@ import {
   OG_IMAGE,
   SITE_NAME,
   SITE_URL,
-} from './seo-defaults';
+} from './seo-defaults.js';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
@@ -27,6 +27,12 @@ const config = {
   onBrokenLinks: 'warn',
   onBrokenAnchors: 'warn',
   trailingSlash: false,
+
+  // Parse .md as CommonMark and .mdx as MDX. A stray "<" or "{" in a .md page then renders as text
+  // instead of failing the build as a JSX parse error. Pages that need JSX must use the .mdx extension.
+  markdown: {
+    format: 'detect',
+  },
 
   i18n: {
     defaultLocale: 'en',
@@ -97,13 +103,13 @@ const config = {
           {
             title: 'Documentation',
             items: [
-              { label: 'Introduction', to: '/docs/intro' },
-              { label: 'Getting Started', to: '/docs/getting-started' },
+              { label: 'What is NoxTLS', to: '/docs/start-here/what-is-noxtls' },
+              { label: 'Quickstart', to: '/docs/start-here/quickstart' },
               { label: 'Architecture', to: '/docs/architecture' },
               { label: 'Security', to: '/docs/security' },
               { label: 'Security Reporting', to: '/docs/security-reporting' },
-              { label: 'Crypto API', to: '/docs/api' },
-              { label: 'Applications', to: '/docs/applications' },
+              { label: 'API Reference', to: '/docs/api' },
+              { label: 'Sample Applications', to: '/docs/applications' },
               { label: 'Release Notes', to: '/docs/release-notes' },
               { label: 'Project', to: '/docs/project' },
             ],
@@ -111,7 +117,7 @@ const config = {
           {
             title: 'Get the Code',
             items: [
-              { label: 'Build from source', to: '/docs/getting-started' },
+              { label: 'Build from source', to: '/docs/start-here/quickstart' },
               { label: 'GitHub', href: 'https://github.com/argenox/noxtls' },
             ],
           },

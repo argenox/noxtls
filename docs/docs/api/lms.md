@@ -238,7 +238,7 @@ uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type);
 
 Verification is stateless, uses no heap, and its stack use does not depend on the parameter set:
 about 1.0 to 1.3 KB on Cortex-M4. The public key is trusted input. The signature is untrusted and
-parsed strictly: exact length, typecodes equal to the public key's, q < 2^h, and Nspk = L - 1.
+parsed strictly: exact length, typecodes equal to the public key's, q &lt; 2^h, and Nspk = L - 1.
 
 ### `noxtls_hss_verify`
 
@@ -310,7 +310,7 @@ Generates a key pair. The top tree is derived from I and SEED as in RFC 8554 App
 - `private_key`: at least `NOXTLS_HSS_PRIVATE_KEY_LEN` bytes; receives the blob with counter 0.
 
 Pass NULL for both in production; the library then uses an AES-256 CTR_DRBG seeded from the
-configured entropy source (see [DRBG](/docs/api/drbg)). Explicit `seed` and `id` exist for known
+configured entropy source (see [DRBG](./drbg.md)). Explicit `seed` and `id` exist for known
 answer tests (RFC 8554 and ACVP vectors). Never reuse a seed for a second key: the same seed gives the
 same one-time keys.
 

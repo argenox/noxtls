@@ -1,33 +1,39 @@
 ---
-sidebar_position: 10
 title: Project
-description: "NoxTLS documentation: Project."
+description: "NoxTLS project information: where releases are published, how the documentation is versioned, and the steps maintainers follow for a release."
 ---
 
 # Project
 
-This page summarizes project-level information for `noxtls`: release model, maintenance workflow, and documentation lifecycle.
+This page covers project-level information for NoxTLS: the release model and the documentation lifecycle.
 
 ## Release model
 
-- Source of truth for releases: [GitHub Releases](https://github.com/argenox/noxtls/releases)
-- Current docs are maintained in the default docs tree (`docs/docs`).
-- Versioned snapshots are created after release documentation is finalized.
+- Releases are published on [GitHub Releases](https://github.com/argenox/noxtls/releases). The release tag matches the version in `noxtls_version.h`.
+- [Release notes](./release-notes.md) list the changes, fixes and known issues for the version you are reading.
+- Security fixes are described per release. See [security reporting](./security-reporting.md) for how to report a vulnerability.
+
+## Documentation versions
+
+- The docs in `docs/docs` describe the current release.
+- Each release has a frozen snapshot. Use the version dropdown in the navigation bar to read the docs for an older release.
 
 ## Documentation lifecycle
 
-1. Update docs for code changes (APIs, guides, release notes).
-2. Run docs build and link checks.
-3. Update `docs/changelog.json`.
-4. Generate release notes content.
-5. Create version snapshot for the release.
+Maintainers follow these steps for a release:
 
-See [`docs/VERSIONING.md`](https://github.com/argenox/noxtls/blob/master/docs/VERSIONING.md) (maintainer workflow) and [Release Notes](/docs/release-notes).
+1. Update the docs for the code changes: API pages, guides and release notes.
+2. Run `python3 scripts/check_docs_style.py` and build the site to check links.
+3. Add the release to `docs/changelog.json`.
+4. Generate the release notes with `node scripts/generate-release-notes.js .`.
+5. Create the version snapshot.
 
-## Scope areas
+The full procedure is in [`docs/VERSIONING.md`](https://github.com/argenox/noxtls/blob/master/docs/VERSIONING.md). The API reference pipeline is described in the [API reference](./api/README.md#how-the-pages-are-maintained).
 
-- TLS/DTLS protocol stack
-- X.509 and certificate tooling
-- Symmetric and message-digest primitives
-- PKC including classical and post-quantum (ML-KEM / ML-DSA)
-- Embedded integration and applications
+## Scope
+
+- TLS 1.0 to 1.3 and DTLS 1.2 and 1.3
+- X.509 certificates and certificate tooling
+- Symmetric ciphers, message digests, MAC and key derivation
+- Public key cryptography, classical and post-quantum
+- Embedded integration: ports, hardware acceleration and sample applications

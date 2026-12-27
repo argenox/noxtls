@@ -39,26 +39,36 @@
 
 #if NOXTLS_FEATURE_AES_ACCEL_NI
 /**
- * @brief Encrypt one AES block with the AES-NI backend.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when AES-NI is unavailable.
+ * @brief Encrypt one 16-byte AES block with the x86 AES-NI backend.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the CPU has no AES-NI; the caller then uses the software
+ *        implementation.
  */
 noxtls_return_t noxtls_aes_accel_ni_encrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
                                                    noxtls_aes_type_t type);
 /**
- * @brief Decrypt one AES block with the AES-NI backend.
- * @param key AES key bytes for the selected key size.
- * @param data Input ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when AES-NI is unavailable.
+ * @brief Decrypt one 16-byte AES block with the x86 AES-NI backend.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the CPU has no AES-NI; the caller then uses the software
+ *        implementation.
  */
 noxtls_return_t noxtls_aes_accel_ni_decrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
@@ -68,26 +78,36 @@ noxtls_return_t noxtls_aes_accel_ni_decrypt_block(const uint8_t *key,
 
 #if NOXTLS_FEATURE_AES_ACCEL_APPLE
 /**
- * @brief Encrypt one AES block with the Apple Silicon ARMv8 AES backend.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when ARMv8 AES is unavailable.
+ * @brief Encrypt one 16-byte AES block with the Apple Silicon ARMv8 AES backend.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when ARMv8 AES instructions are unavailable; the caller then
+ *        uses the software implementation.
  */
 noxtls_return_t noxtls_aes_accel_apple_encrypt_block(const uint8_t *key,
                                                       const uint8_t *data,
                                                       uint8_t *output,
                                                       noxtls_aes_type_t type);
 /**
- * @brief Decrypt one AES block with the Apple Silicon ARMv8 AES backend.
- * @param key AES key bytes for the selected key size.
- * @param data Input ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when ARMv8 AES is unavailable.
+ * @brief Decrypt one 16-byte AES block with the Apple Silicon ARMv8 AES backend.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when ARMv8 AES instructions are unavailable; the caller then
+ *        uses the software implementation.
  */
 noxtls_return_t noxtls_aes_accel_apple_decrypt_block(const uint8_t *key,
                                                       const uint8_t *data,
@@ -96,10 +116,40 @@ noxtls_return_t noxtls_aes_accel_apple_decrypt_block(const uint8_t *key,
 #endif /* NOXTLS_FEATURE_AES_ACCEL_APPLE */
 
 #if NOXTLS_FEATURE_STM32_HW_AES_ONLY
+/**
+ * @brief Encrypt one 16-byte AES block with the STM32 CRYP/AES peripheral (builds with
+ *        NOXTLS_FEATURE_STM32_HW_AES_ONLY).
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the peripheral cannot serve the request; the caller then
+ *        uses the software implementation.
+ */
 noxtls_return_t noxtls_aes_accel_stm32_encrypt_block(const uint8_t *key,
                                                       const uint8_t *data,
                                                       uint8_t *output,
                                                       noxtls_aes_type_t type);
+/**
+ * @brief Decrypt one 16-byte AES block with the STM32 CRYP/AES peripheral (builds with
+ *        NOXTLS_FEATURE_STM32_HW_AES_ONLY).
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the peripheral cannot serve the request; the caller then
+ *        uses the software implementation.
+ */
 noxtls_return_t noxtls_aes_accel_stm32_decrypt_block(const uint8_t *key,
                                                       const uint8_t *data,
                                                       uint8_t *output,
@@ -108,13 +158,18 @@ noxtls_return_t noxtls_aes_accel_stm32_decrypt_block(const uint8_t *key,
 #endif /* NOXTLS_FEATURE_STM32_HW_AES_ONLY */
 
 /**
- * @brief Encrypt one AES block with the active platform acceleration hook.
- * @param key AES key bytes for the selected key size.
- * @param data Input plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when no platform backend is available.
+ * @brief Encrypt one 16-byte AES block with the platform acceleration hook.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the port has no AES backend; the caller then uses the
+ *        software implementation.
  */
 noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
@@ -122,13 +177,18 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
                                                      noxtls_aes_type_t type);
 
 /**
- * @brief Decrypt one AES block with the active platform acceleration hook.
- * @param key AES key bytes for the selected key size.
- * @param data Input ciphertext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param output Output plaintext block of NOXTLS_AES_BLOCK_LENGTH bytes.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         or NOXTLS_RETURN_NOT_SUPPORTED when no platform backend is available.
+ * @brief Decrypt one 16-byte AES block with the platform acceleration hook.
+ *
+ * @details Raw single-block primitive used by the mode implementations. Applications should call a
+ *        mode function instead.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] data Input block, NOXTLS_AES_BLOCK_LENGTH (16) bytes.
+ * @param[out] output Output block, 16 bytes. Caller-allocated.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the port has no AES backend; the caller then uses the
+ *        software implementation.
  */
 noxtls_return_t noxtls_aes_accel_port_decrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
@@ -136,15 +196,16 @@ noxtls_return_t noxtls_aes_accel_port_decrypt_block(const uint8_t *key,
                                                      noxtls_aes_type_t type);
 
 /**
- * @brief Encrypt a sequence of contiguous AES blocks with one platform setup.
- * @param key AES key bytes for the selected key size.
- * @param input Contiguous input blocks (`block_count * NOXTLS_AES_BLOCK_LENGTH` bytes).
- * @param output Contiguous output blocks (`block_count * NOXTLS_AES_BLOCK_LENGTH` bytes).
- * @param block_count Number of 16-byte blocks to process.
- * @param type AES key size selector.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for null inputs,
- *         NOXTLS_RETURN_NOT_SUPPORTED when no platform backend is available, or
- *         NOXTLS_RETURN_INVALID_KEY_SIZE for unknown key sizes.
+ * @brief Encrypt a run of contiguous 16-byte AES blocks (ECB order) with one platform setup.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] input Input blocks, block_count * 16 bytes.
+ * @param[out] output Output blocks, block_count * 16 bytes. Caller-allocated.
+ * @param[in] block_count Number of 16-byte blocks.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a pointer is NULL.
+ *        NOXTLS_RETURN_NOT_SUPPORTED when the port has no AES backend.
+ *        NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
  */
 noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
                                                       const uint8_t *input,
@@ -153,9 +214,23 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
                                                       noxtls_aes_type_t type);
 
 /**
- * @brief Platform hook for AES-GCM encryption.
- * @return NOXTLS_RETURN_SUCCESS when platform AEAD path succeeded,
- *         NOXTLS_RETURN_NOT_SUPPORTED to use software GCM, or other errors.
+ * @brief Platform hook: whole AES-GCM encryption in hardware.
+ *
+ * @details Called first by noxtls_aes_gcm_encrypt with the same arguments (12-byte nonce, 16-byte
+ *        tag). A port implementation must accept ciphertext equal to plaintext (in place).
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce 12-byte nonce.
+ * @param[in] aad Additional authenticated data, or NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] plaintext Plaintext, plaintext_len bytes.
+ * @param[in] plaintext_len Plaintext length in bytes.
+ * @param[out] ciphertext Receives plaintext_len bytes.
+ * @param[out] tag Receives the 16-byte tag.
+ * @return NOXTLS_RETURN_SUCCESS when the hardware path produced ciphertext and tag.
+ *        NOXTLS_RETURN_NOT_SUPPORTED to make the caller run software GCM. Any other code is
+ *        returned to the application.
  */
 noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
                                                    noxtls_aes_type_t type,
@@ -168,9 +243,24 @@ noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
                                                    uint8_t *tag);
 
 /**
- * @brief Platform hook for AES-GCM decryption.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_BAD_DATA on auth failure,
- *         NOXTLS_RETURN_NOT_SUPPORTED to use software GCM, or other errors.
+ * @brief Platform hook: whole AES-GCM verification and decryption in hardware.
+ *
+ * @details Called first by noxtls_aes_gcm_decrypt with the same arguments. A port implementation
+ *        must accept plaintext equal to ciphertext (in place) and must not leave unauthenticated
+ *        plaintext in the output on failure.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce 12-byte nonce.
+ * @param[in] aad Additional authenticated data, or NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] ciphertext Ciphertext, ciphertext_len bytes.
+ * @param[in] ciphertext_len Ciphertext length in bytes.
+ * @param[in] tag 16-byte tag to verify.
+ * @param[out] plaintext Receives ciphertext_len bytes.
+ * @return NOXTLS_RETURN_SUCCESS when the tag is valid. NOXTLS_RETURN_BAD_DATA on tag mismatch.
+ *        NOXTLS_RETURN_NOT_SUPPORTED to make the caller run software GCM. Any other code is
+ *        returned to the application.
  */
 noxtls_return_t noxtls_aes_gcm_decrypt_accel_port(const uint8_t *key,
                                                    noxtls_aes_type_t type,
@@ -191,22 +281,22 @@ typedef enum
 } noxtls_aes_accel_mode_t;
 
 /**
- * @brief Optional platform hook: a whole ECB / CBC / CTR request in hardware.
+ * @brief Platform hook: a whole ECB, CBC or CTR request in hardware.
  *
- * Called by noxtls_aes_{en,de}crypt_{ecb,cbc,ctr}() when NOXTLS_PORT_AES_MODE_ACCEL
- * is set (common/noxtls_accel_port.h).
- *
- * @param[in]  mode    Cipher mode.
- * @param[in]  decrypt Non-zero to decrypt (ignored by CTR).
- * @param[in]  key     Key bytes.
- * @param[in]  type    AES key size selector.
- * @param[in]  iv      IV / initial counter block (16 bytes; NULL for ECB, or for a zero CBC IV).
- * @param[in]  input   Input.
- * @param[in]  len     Bytes.
- * @param[out] output  Output (may equal @p input).
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED to run the mode in
- *         software, or NOXTLS_RETURN_FAILED (hardware error after output was written).
+ * @details Called by the one-shot ECB, CBC and CTR functions when NOXTLS_PORT_AES_MODE_ACCEL is
+ *        set (see common/noxtls_accel_port.h).
+ * @param[in] mode NOXTLS_AES_ACCEL_MODE_ECB, NOXTLS_AES_ACCEL_MODE_CBC or
+ *        NOXTLS_AES_ACCEL_MODE_CTR.
+ * @param[in] decrypt Non-zero to decrypt. Ignored for CTR.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] iv 16-byte IV or initial counter block. NULL for ECB, or for an all-zero CBC IV.
+ * @param[in] input Input, len bytes.
+ * @param[in] len Length in bytes.
+ * @param[out] output Receives len bytes. May be exactly input.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NOT_SUPPORTED to run the mode in
+ *        software. NOXTLS_RETURN_FAILED on a hardware error after output was written.
  */
 noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode,
                                             uint8_t decrypt,
@@ -218,11 +308,26 @@ noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode,
                                             uint8_t *output);
 
 /**
- * @brief Optional platform hook: AES-CCM encryption (NIST SP 800-38C).
+ * @brief Platform hook: AES-CCM encryption in hardware (NIST SP 800-38C).
  *
- * Same parameters as noxtls_aes_ccm_encrypt(); called when NOXTLS_PORT_AES_MODE_ACCEL is set.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED to use software, or another error.
+ * @details Called by noxtls_aes_ccm_encrypt after argument validation when
+ *        NOXTLS_PORT_AES_CCM_ACCEL is set. Parameters have the meaning documented for
+ *        noxtls_aes_ccm_encrypt.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce Nonce, nonce_len bytes.
+ * @param[in] nonce_len Nonce length in bytes, 7 to 13.
+ * @param[in] aad Additional authenticated data, or NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] plaintext Plaintext, plaintext_len bytes.
+ * @param[in] plaintext_len Plaintext length in bytes.
+ * @param[out] ciphertext Receives plaintext_len bytes. May be exactly plaintext.
+ * @param[out] tag Receives tag_len bytes.
+ * @param[in] tag_len Tag length in bytes (even, 4 to 16).
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NOT_SUPPORTED to use the software
+ *        implementation. Any other code is returned to the application after ciphertext and tag
+ *        are wiped.
  */
 noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
                                                   const uint8_t *nonce, uint32_t nonce_len,
@@ -232,12 +337,26 @@ noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes
                                                   uint8_t *tag, uint32_t tag_len);
 
 /**
- * @brief Optional platform hook: AES-CCM decryption and verification (NIST SP 800-38C).
+ * @brief Platform hook: AES-CCM verification and decryption in hardware (NIST SP 800-38C).
  *
- * Same parameters as noxtls_aes_ccm_decrypt(); called when NOXTLS_PORT_AES_MODE_ACCEL is set.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA (tag mismatch, plaintext
- *         wiped), NOXTLS_RETURN_NOT_SUPPORTED to use software, or another error.
+ * @details Called by noxtls_aes_ccm_decrypt after argument validation when
+ *        NOXTLS_PORT_AES_CCM_ACCEL is set. Parameters have the meaning documented for
+ *        noxtls_aes_ccm_decrypt.
+ * @param[in] key AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or
+ *        NOXTLS_AES_256_BIT. Not retained.
+ * @param[in] type Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+ * @param[in] nonce Nonce, nonce_len bytes.
+ * @param[in] nonce_len Nonce length in bytes, 7 to 13.
+ * @param[in] aad Additional authenticated data, or NULL when aad_len is 0.
+ * @param[in] aad_len AAD length in bytes.
+ * @param[in] ciphertext Ciphertext, ciphertext_len bytes.
+ * @param[in] ciphertext_len Ciphertext length in bytes.
+ * @param[in] tag Tag to verify, tag_len bytes.
+ * @param[in] tag_len Tag length in bytes (even, 4 to 16).
+ * @param[out] plaintext Receives ciphertext_len bytes. May be exactly ciphertext.
+ * @return NOXTLS_RETURN_SUCCESS when the tag is valid. NOXTLS_RETURN_BAD_DATA on tag mismatch,
+ *        with plaintext wiped. NOXTLS_RETURN_NOT_SUPPORTED to use the software implementation. Any
+ *        other code is returned to the application.
  */
 noxtls_return_t noxtls_aes_ccm_decrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
                                                   const uint8_t *nonce, uint32_t nonce_len,

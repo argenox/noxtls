@@ -118,25 +118,29 @@ typedef struct
 } noxtls_ed25519_keypair_t;
 
 /**
- * @brief Expand a 32-byte seed into a reusable keypair context (cached A / s / prefix).
+ * @brief Expand a 32-byte seed into a reusable keypair context for repeated signing.
  *
- * @param[out] keypair Keypair context to fill.
- * @param[in] seed 32-byte private seed (RFC 8032).
- *
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @details Caches the clamped scalar, the hash prefix and the public key A = [s]B, so
+ * noxtls_ed25519_sign_keypair() does not recompute A for every signature. The context holds
+ * secret material: wipe it with noxtls_secure_zero() when done.
+ * @param[out] keypair Keypair context to fill. Caller-allocated.
+ * @param[in] seed Private seed, 32 bytes. Copied.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
+ *         code if hashing or the scalar multiplication fails.
  */
 noxtls_return_t noxtls_ed25519_keypair_from_seed(noxtls_ed25519_keypair_t *keypair,
                                                  const uint8_t *seed);
 
 /**
- * @brief Sign with a prepared keypair without recomputing A = [s]B.
+ * @brief Sign a message with a prepared keypair context (PureEdDSA, same output as noxtls_ed25519_sign()).
  *
- * @param[in] keypair Prepared keypair from `noxtls_ed25519_keypair_from_seed`.
- * @param[in] noxtls_message Message bytes (may be NULL if message_len is 0).
+ * @param[in] keypair Keypair context from noxtls_ed25519_keypair_from_seed().
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
  * @param[in] message_len Message length in bytes.
- * @param[out] signature Output 64-byte signature (R || S).
- *
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @param[out] signature Receives the signature R || S, 64 bytes. Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
+ *         NOXTLS_RETURN_NOT_INITIALIZED if the keypair was not prepared. Another error code if
+ *         hashing or the scalar arithmetic fails.
  */
 noxtls_return_t noxtls_ed25519_sign_keypair(const noxtls_ed25519_keypair_t *keypair,
                                            const uint8_t *noxtls_message,
@@ -144,30 +148,41 @@ noxtls_return_t noxtls_ed25519_sign_keypair(const noxtls_ed25519_keypair_t *keyp
                                            uint8_t *signature);
 
 /**
- * @brief Generate an Ed25519 key pair using the library DRBG.
- * @param private_key Output 32-byte seed (little-endian).
- * @param public_key Output 32-byte public key encoding.
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @brief Generate an Ed25519 key pair: draw a 32-byte seed from the PKC DRBG and derive the public key.
+ *
+ * @details Requires an entropy source (see noxtls_pkc_rng_generate()).
+ * @param[out] private_key Receives the private seed, 32 bytes. Caller-allocated. Secret: wipe
+ *            after use.
+ * @param[out] public_key Receives the public key, 32 bytes (encoded point). Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. The DRBG or
+ *         entropy error, or NOXTLS_RETURN_FAILED, if random generation or derivation fails. On
+ *         failure the seed is wiped.
  */
 noxtls_return_t noxtls_ed25519_generate_key(uint8_t *private_key,
                                             uint8_t *public_key);
 
 /**
  * @brief Derive the public key from a 32-byte private seed (RFC 8032).
- * @param private_key Input 32-byte seed (little-endian).
- * @param public_key Output 32-byte public key encoding.
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ *
+ * @param[in] private_key Private seed, 32 bytes.
+ * @param[out] public_key Receives the public key, 32 bytes (encoded point). Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
+ *         code if hashing or the scalar multiplication fails.
  */
 noxtls_return_t noxtls_ed25519_public_key(const uint8_t *private_key,
                                           uint8_t *public_key);
 
 /**
- * @brief Sign a noxtls_message with Ed25519 (PureEdDSA, RFC 8032).
- * @param private_key Input 32-byte seed.
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Output 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @brief Sign a message with Ed25519 (PureEdDSA, RFC 8032).
+ *
+ * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
+ * is recomputed from the seed on every call.
+ * @param[in] private_key Private seed, 32 bytes.
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[out] signature Receives the signature R || S, 64 bytes. Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another
+ *         error code if hashing or the scalar arithmetic fails.
  */
 noxtls_return_t noxtls_ed25519_sign(const uint8_t *private_key,
                                     const uint8_t *noxtls_message,
@@ -175,52 +190,90 @@ noxtls_return_t noxtls_ed25519_sign(const uint8_t *private_key,
                                     uint8_t *signature);
 
 /**
- * @brief Verify an Ed25519 signature (RFC 8032).
- * @param public_key Input 32-byte public key encoding.
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Input 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
+ * @brief Verify an Ed25519 signature (PureEdDSA, RFC 8032).
+ *
+ * @param[in] public_key Public key, 32 bytes (encoded point).
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[in] signature Signature R || S, 64 bytes.
+ * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers.
+ *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
+ *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
  */
 noxtls_return_t noxtls_ed25519_verify(const uint8_t *public_key,
                                       const uint8_t *noxtls_message,
                                       uint32_t message_len,
                                       const uint8_t *signature);
 
+/**
+ * @brief Start a streaming Ed25519 verification when the message is not available in one buffer.
+ *
+ * @details Copies the public key and signature into the context and starts the SHA-512 computation
+ * over R, A and the message. Feed the message with noxtls_ed25519_verify_stream_update() and get the
+ * verdict from noxtls_ed25519_verify_stream_final(). Only the pure variant is supported.
+ * @param[out] ctx Verification context. Caller-allocated. Any previous content is overwritten.
+ * @param[in] public_key Public key, 32 bytes. Copied.
+ * @param[in] signature Signature R || S, 64 bytes. Copied.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
+ *         code if the hash cannot be started.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_init(noxtls_ed25519_verify_stream_ctx_t *ctx,
                                                   const uint8_t *public_key,
                                                   const uint8_t *signature);
+/**
+ * @brief Feed the next message bytes to a streaming Ed25519 verification.
+ *
+ * @param[in,out] ctx Context started with noxtls_ed25519_verify_stream_init().
+ * @param[in] message_part Message bytes, in order. May be NULL only if message_part_len is 0.
+ * @param[in] message_part_len Length of message_part in bytes. 0 is allowed and does nothing.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL or message_part is
+ *         NULL with a non-zero length. NOXTLS_RETURN_FAILED if the context is not initialized.
+ *         Otherwise the hash update error.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_update(noxtls_ed25519_verify_stream_ctx_t *ctx,
                                                     const uint8_t *message_part,
                                                     uint32_t message_part_len);
+/**
+ * @brief Finish a streaming Ed25519 verification and return the verdict.
+ *
+ * @details Do not act on any of the streamed data before this function returns
+ * NOXTLS_RETURN_SUCCESS. Start again with noxtls_ed25519_verify_stream_init() to verify another message.
+ * @param[in,out] ctx Context that has received the whole message.
+ * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL if ctx is NULL.
+ *         NOXTLS_RETURN_FAILED if the context is not initialized or the signature is invalid.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_final(noxtls_ed25519_verify_stream_ctx_t *ctx);
 
 /**
- * @brief Optional platform hook: verify an Ed25519 signature from k = SHA-512(dom || R || A || M).
+ * @brief Platform hook: verify an Ed25519 signature from k = SHA-512(dom || R || A || M).
  *
- * Implemented by the selected accelerator port when NOXTLS_PORT_ED25519_ACCEL is
- * set (common/noxtls_accel_port.h). Called after the S < L check (RFC 8032 §5.1.7).
- *
- * @param[in] public_key Public key A (32 bytes).
- * @param[in] signature  Signature R || S (64 bytes).
- * @param[in] k_digest   SHA-512 digest k (64 bytes, not reduced).
- *
- * @return NOXTLS_RETURN_SUCCESS (valid), NOXTLS_RETURN_FAILED (invalid), or
- *         NOXTLS_RETURN_NOT_SUPPORTED to verify in software.
+ * @details Implemented by the selected accelerator port when NOXTLS_PORT_ED25519_ACCEL is set
+ * (common/noxtls_accel_port.h). Called after the S below L check (RFC 8032 section 5.1.7).
+ * Applications call noxtls_ed25519_verify() instead of this function.
+ * @param[in] public_key Public key A, 32 bytes.
+ * @param[in] signature Signature R || S, 64 bytes.
+ * @param[in] k_digest SHA-512 digest k, 64 bytes, not reduced.
+ * @return NOXTLS_RETURN_SUCCESS if valid. NOXTLS_RETURN_FAILED if invalid.
+ *         NOXTLS_RETURN_NOT_SUPPORTED to make the caller verify in software.
  */
 noxtls_return_t noxtls_ed25519_verify_accel_port(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
                                                  const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE],
                                                  const uint8_t k_digest[NOXTLS_ED25519_SHA512_DIGEST_BYTES]);
 
 /**
- * @brief Verify an Ed25519 signature over two concatenated message parts.
- * @param public_key Input 32-byte public key encoding.
- * @param message_part_a First message segment bytes.
- * @param message_part_a_len First segment length in bytes.
- * @param message_part_b Second message segment bytes.
- * @param message_part_b_len Second segment length in bytes.
- * @param signature Input 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
+ * @brief Verify an Ed25519 signature over the concatenation of two message parts.
+ *
+ * @details Equivalent to noxtls_ed25519_verify() over message_part_a followed by message_part_b,
+ * without the caller having to join the buffers.
+ * @param[in] public_key Public key, 32 bytes.
+ * @param[in] message_part_a First message segment. May be NULL only if its length is 0.
+ * @param[in] message_part_a_len First segment length in bytes.
+ * @param[in] message_part_b Second message segment. May be NULL only if its length is 0.
+ * @param[in] message_part_b_len Second segment length in bytes.
+ * @param[in] signature Signature R || S, 64 bytes.
+ * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_FAILED or another error
+ *         code otherwise. Treat every value other than NOXTLS_RETURN_SUCCESS as an invalid
+ *         signature.
  */
 noxtls_return_t noxtls_ed25519_verify_split(const uint8_t *public_key,
                                             const uint8_t *message_part_a,
@@ -230,14 +283,18 @@ noxtls_return_t noxtls_ed25519_verify_split(const uint8_t *public_key,
                                             const uint8_t *signature);
 
 /**
- * @brief Sign with Ed25519ctx (RFC 8032): dom2(0, context) prepended to SHA-512 inputs.
- * @param private_key Input 32-byte seed.
- * @param context Context string (must be non-NULL if context_len is in 1..NOXTLS_ED25519_CONTEXT_MAX).
- * @param context_len Context length in bytes (1 through NOXTLS_ED25519_CONTEXT_MAX).
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Output 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @brief Sign with Ed25519ctx (RFC 8032): a context string is bound into the signature.
+ *
+ * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
+ * is recomputed from the seed on every call.
+ * @param[in] private_key Private seed, 32 bytes.
+ * @param[in] context Context string. Must not be NULL.
+ * @param[in] context_len Context length in bytes, 1 to NOXTLS_ED25519_CONTEXT_MAX (255).
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[out] signature Receives the signature R || S, 64 bytes. Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. NOXTLS_RETURN_INVALID_PARAM if context_len is 0 or above NOXTLS_ED25519_CONTEXT_MAX. Another
+ *         error code if hashing or the scalar arithmetic fails.
  */
 noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t *private_key,
                                        const uint8_t *context,
@@ -247,14 +304,17 @@ noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t *private_key,
                                        uint8_t *signature);
 
 /**
- * @brief Verify Ed25519ctx signature (RFC 8032).
- * @param public_key Input 32-byte public key encoding.
- * @param context Context string used when signing.
- * @param context_len Context length in bytes (1 through NOXTLS_ED25519_CONTEXT_MAX).
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Input 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
+ * @brief Verify an Ed25519ctx signature (RFC 8032) made with the same context string.
+ *
+ * @param[in] public_key Public key, 32 bytes (encoded point).
+ * @param[in] context Context string. Must not be NULL.
+ * @param[in] context_len Context length in bytes, 1 to NOXTLS_ED25519_CONTEXT_MAX (255).
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[in] signature Signature R || S, 64 bytes.
+ * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers. NOXTLS_RETURN_INVALID_PARAM if context_len is 0 or above NOXTLS_ED25519_CONTEXT_MAX.
+ *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
+ *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
  */
 noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t *public_key,
                                          const uint8_t *context,
@@ -264,12 +324,16 @@ noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t *public_key,
                                          const uint8_t *signature);
 
 /**
- * @brief Sign with Ed25519ph (RFC 8032): PH(M) = SHA-512(M); dom2(1, "") prepended to hash inputs.
- * @param private_key Input 32-byte seed.
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Output 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ * @brief Sign with Ed25519ph (RFC 8032): the SHA-512 digest of the message is signed with an empty context.
+ *
+ * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
+ * is recomputed from the seed on every call.
+ * @param[in] private_key Private seed, 32 bytes.
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[out] signature Receives the signature R || S, 64 bytes. Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another
+ *         error code if hashing or the scalar arithmetic fails.
  */
 noxtls_return_t noxtls_ed25519ph_sign(const uint8_t *private_key,
                                       const uint8_t *noxtls_message,
@@ -277,12 +341,15 @@ noxtls_return_t noxtls_ed25519ph_sign(const uint8_t *private_key,
                                       uint8_t *signature);
 
 /**
- * @brief Verify Ed25519ph signature (RFC 8032).
- * @param public_key Input 32-byte public key encoding.
- * @param noxtls_message Message bytes (may be NULL if message_len is 0).
- * @param message_len Message length in bytes.
- * @param signature Input 64-byte signature (R || S).
- * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if invalid, or another error code.
+ * @brief Verify an Ed25519ph signature (RFC 8032) over the original message.
+ *
+ * @param[in] public_key Public key, 32 bytes (encoded point).
+ * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
+ * @param[in] message_len Message length in bytes.
+ * @param[in] signature Signature R || S, 64 bytes.
+ * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers.
+ *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
+ *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
  */
 noxtls_return_t noxtls_ed25519ph_verify(const uint8_t *public_key,
                                         const uint8_t *noxtls_message,

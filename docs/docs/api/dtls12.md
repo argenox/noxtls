@@ -1,7 +1,7 @@
 ---
 sidebar_position: 18
 title: DTLS 1.2
-description: "NoxTLS DTLS 1.2 API: datagram context initialization and TLS 1.2 handshake over UDP."
+description: "NoxTLS DTLS 1.2 API reference: context initialization and the TLS 1.2 functions used over a datagram transport."
 keywords:
   - noxtls
   - dtls 1.2
@@ -38,9 +38,48 @@ noxtls_return_t noxtls_dtls12_context_init(tls12_context_t *ctx, tls_role_t role
 
 Initialize a TLS 1.2 context for DTLS 1.2 operation.
 
-**Returns:** [noxtls_return_t](./return_codes).
+**Returns:** as [noxtls_tls12_context_init](./tls12.md#noxtls_tls12_context_init).
 
-## Handshake and Data
+Defaults after init: MTU 1500, anti-amplification factor 3, retransmission budget 4 attempts, initial retransmission timer 1000 ms.
+
+## Minimal example
+
+A complete translation unit: a DTLS 1.2 client handshake. The receive callback returns one datagram, or 0 when none arrived within its timeout. DTLS 1.2 authenticates with certificates (or EC-JPAKE). It has no PSK cipher suites.
+
+```c
+#include <string.h>
+#include "noxtls_common.h"
+#include "noxtls_tls_common.h"
+#include "noxtls_dtls_common.h"
+#include "noxtls_tls12.h"
+
+extern int32_t udp_send_cb(void *user, const uint8_t *data, uint32_t len);
+extern int32_t udp_recv_cb(void *user, uint8_t *data, uint32_t len);  /* 0: no datagram yet */
+extern uint64_t now_ms_cb(void *user);                                /* monotonic milliseconds */
+
+noxtls_return_t dtls12_client_connect(tls12_context_t *ctx, void *udp, const char *host)
+{
+    noxtls_return_t rc = noxtls_dtls12_context_init(ctx, TLS_ROLE_CLIENT);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    (void)noxtls_tls_set_io_callbacks(&ctx->base.base, udp_send_cb, udp_recv_cb, udp);
+    (void)noxtls_tls_set_time_callback(&ctx->base.base, now_ms_cb);
+    (void)noxtls_dtls_set_mtu(&ctx->base, 1200U);
+    (void)dtls_set_retransmit(&ctx->base, 1000U, 2000U, 5U);
+
+    ctx->server_name = (const uint8_t *)host;      /* borrowed */
+    ctx->server_name_len = (uint16_t)strlen(host);
+
+    rc = noxtls_tls12_connect(ctx);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_tls12_context_free(ctx);
+    }
+    return rc;
+}
+```
+
+## Handshake and data
 
 After initialization, use the TLS 1.2 handshake and data functions on the same context:
 
@@ -50,17 +89,12 @@ After initialization, use the TLS 1.2 handshake and data functions on the same c
 - [noxtls_tls12_recv](./tls12#noxtls_tls12_recv)
 - [noxtls_tls12_close](./tls12#noxtls_tls12_close)
 
-## Typical Setup
+## Related functions
 
-```c
-tls12_context_t ctx;
+See the [DTLS common API](./dtls.md) for record, fragmentation, cookie, and replay helper functions.
 
-noxtls_dtls12_context_init(&ctx, TLS_ROLE_CLIENT);
-noxtls_tls_set_io_callbacks(&ctx.base.base, send_cb, recv_cb, user_data);
-noxtls_dtls_set_mtu(&ctx.base, 1200);
-dtls_set_retransmit(&ctx.base, 1000, 2000, 5);
+## See also
 
-noxtls_tls12_connect(&ctx);
-```
-
-See [DTLS common API](./dtls) for record, fragmentation, cookie, and replay helper functions.
+- [TLS 1.2 API](./tls12.md)
+- [DTLS common API](./dtls.md)
+- [EC-JPAKE](../ecjpake.md)

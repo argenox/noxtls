@@ -1,84 +1,130 @@
 ---
 sidebar_position: 3
-title: AES - ECB
-description: "NoxTLS AES - ECB C API reference for embedded TLS, DTLS, and cryptography."
+title: "AES ECB"
+description: "AES ECB C API reference for NoxTLS: functions, parameters and return values."
 ---
 
-# AES - ECB
+# AES ECB
 
-AES ECB (Electronic Codebook) is the simplest mode of operation for the AES block cipher. In ECB mode, the data to be encrypted is divided into 16-byte (128-bit) blocks. Each block is independently encrypted using the same key, meaning the same plaintext block will always produce the same ciphertext block.
+AES-ECB (Electronic Codebook, NIST SP 800-38A) encrypts each 16-byte block independently with the same key. It has no IV and no chaining. Use it for a single block or as the building block of another construction. Do not use it for messages.
 
-**How it works:**  
-- Each plaintext block is encrypted separately and independently.  
-- No Initialization Vector (IV) is used.  
-- Encryption and decryption of each block can be done in parallel.
+## Header and build flags
 
-**Security Implications:**  
-ECB mode should generally be avoided except for very specific use cases. Because identical plaintext blocks are encrypted into identical ciphertext blocks, patterns in the plaintext remain visible in the ciphertext. This makes ECB mode vulnerable to pattern analysis and information leakage—not suitable for encrypting structured or sensitive data.
+```c
+#include "noxtls_aes.h"
+```
 
-**Recommended Use Cases:**  
-- Encrypting exactly one block of data (e.g., encrypting keys for key wrapping).
-- Situations where deterministic encryption is required for a single block.
-- Debugging or testing cryptographic implementations.
+| Item | Value |
+|---|---|
+| CMake options | `NOXTLS_CFG_FEATURE_AES` (default ON), `NOXTLS_CFG_FEATURE_AES_ECB` (default ON) |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-**Never use ECB** for encrypting more than one block of structured or sensitive data, files, or disk sectors, as it provides no semantic security.
+Each key size has its own switch: `NOXTLS_CFG_FEATURE_AES_128`, `NOXTLS_CFG_FEATURE_AES_192`, `NOXTLS_CFG_FEATURE_AES_256` (all default ON). A call with a disabled key size returns `NOXTLS_RETURN_NOT_SUPPORTED`.
 
+## Sizes and types
 
-### When to use
+| Item | Size |
+|---|---|
+| Key | 16, 24 or 32 bytes, selected with `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT` or `NOXTLS_AES_256_BIT` |
+| Block | `NOXTLS_AES_BLOCK_LENGTH` = 16 bytes |
+| Input | A multiple of 16 bytes. Other lengths return `NOXTLS_RETURN_INVALID_BLOCK_SIZE`. No padding is added or removed. |
+| Output | Same length as the input. Caller-allocated. May be the input buffer (in place). |
+| IV | None. The `iv` argument is ignored; pass `NULL`. |
 
-- **Single-block encryption** where you need to encrypt exactly one 16-byte block (e.g. key wrapping, some legacy protocols).
-- **Deterministic encryption** where the same plaintext must always produce the same ciphertext (e.g. searchable encryption with careful design).
-- **Testing or debugging** of block-cipher behavior only.
+The functions are one-shot and keep no state. The expanded key lives on the stack during the call and is wiped before return.
 
-### What to be careful of
+## Example
 
-- **Do not use for bulk data or multiple blocks.** ECB encrypts each block independently, so identical plaintext blocks produce identical ciphertext blocks. This leaks structure and patterns (e.g. repeated headers, blank areas in images).
-- **No authentication.** ECB provides confidentiality only; it does not detect tampering or forgery.
-- **No IV.** There is no randomization; same key + same plaintext always yields same ciphertext.
+```c
+/* AES-128-ECB single block, FIPS 197 Appendix C.1 known answer. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_aes.h"
 
-### Practical deployment
+int main(void)
+{
+    static const uint8_t key[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+    static const uint8_t plain[16] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+    static const uint8_t expected[16] = {
+        0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+        0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a };
+    uint8_t cipher[16];
+    uint8_t back[16];
 
-- Prefer **AES-GCM**, **AES-CCM**, or **ChaCha20-Poly1305** for general-purpose encryption (authenticated, no pattern leakage).
-- If you must use ECB (e.g. compatibility), use it only for a single block or with a higher-level scheme (e.g. NIST key wrapping) that defines safe usage.
-- Never use ECB for file or disk encryption, or for any data longer than one block without a standardized construction.
+    /* data_len must be a multiple of 16. The iv argument is unused. */
+    if (noxtls_aes_encrypt_ecb(key, plain, sizeof(plain), NULL, cipher, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (noxtls_aes_decrypt_ecb(key, cipher, sizeof(cipher), NULL, back, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if ((memcmp(cipher, expected, 16) != 0) || (memcmp(back, plain, 16) != 0)) {
+        return 1;
+    }
+    printf("AES-128-ECB ok\n");
+    return 0;
+}
+```
+
+## Security notes
+
+- Identical plaintext blocks give identical ciphertext blocks, so ECB leaks structure in any data longer than one block.
+- ECB gives no integrity protection. An attacker can reorder, drop or replay blocks.
+- Valid uses: one-block operations such as key wrapping primitives or deriving a mask, and test vectors.
+- For messages, use [AES GCM](./aes_gcm.md), [AES CCM](./aes_ccm.md) or [ChaCha20-Poly1305](./chacha20_poly1305.md).
+
+## See also
+
+- [AES](./aes.md) for the streaming interface and shared types
+- [AES Key Wrap](./aes_keywrap.md), which is built on single-block ECB
 
 ## API
 
 ### `noxtls_aes_encrypt_ecb`
 
 ```c
-noxtls_return_t noxtls_aes_encrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t* iv, uint8_t* output, noxtls_aes_type_t type);
+noxtls_return_t noxtls_aes_encrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Encrypts data in ECB mode. Each 16-byte block is encrypted independently. No IV is used; `iv` may be NULL.
+Encrypt whole blocks with AES-ECB (NIST SP 800-38A section 6.1).
+
+Each 16-byte block is encrypted independently. No padding is added. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
 
 **Parameters:**
 
-- `key` — pointer to the encryption key (16, 24, or 32 bytes for AES-128, AES-192, AES-256)
-- `data` — pointer to the plaintext to be encrypted
-- `data_len` — length of the plaintext in bytes (must be a multiple of 16)
-- `iv` — not used in ECB; may be NULL
-- `output` — output buffer where the ciphertext will be written
-- `type` — AES variant: `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT`, or `NOXTLS_AES_256_BIT`
+- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
+- `data` (in): Plaintext, data_len bytes.
+- `data_len` (in): Length of data in bytes.
+- `iv` (in): Unused. Pass NULL.
+- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
+- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success
+**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
 
 ### `noxtls_aes_decrypt_ecb`
 
 ```c
-noxtls_return_t noxtls_aes_decrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t* iv, uint8_t* output, noxtls_aes_type_t type);
+noxtls_return_t noxtls_aes_decrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Decrypts data in ECB mode. Each 16-byte block is decrypted independently. No IV is used; `iv` may be NULL.
+Decrypt whole blocks with AES-ECB (NIST SP 800-38A section 6.1).
+
+Inverse of noxtls_aes_encrypt_ecb. No padding is removed. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
 
 **Parameters:**
 
-- `key` — pointer to the decryption key (16, 24, or 32 bytes for AES-128, AES-192, AES-256)
-- `data` — pointer to the ciphertext to be decrypted
-- `data_len` — length of the ciphertext in bytes (must be a multiple of 16)
-- `iv` — not used in ECB; may be NULL
-- `output` — output buffer where the plaintext will be written
-- `type` — AES variant: `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT`, or `NOXTLS_AES_256_BIT`
+- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
+- `data` (in): Ciphertext, data_len bytes.
+- `data_len` (in): Length of data in bytes.
+- `iv` (in): Unused. Pass NULL.
+- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
+- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success; otherwise a specific [return code](/docs/api/return_codes).
+**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
 

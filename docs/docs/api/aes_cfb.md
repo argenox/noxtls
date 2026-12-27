@@ -1,44 +1,110 @@
 ---
 sidebar_position: 6
-title: AES CFB
-description: "NoxTLS AES CFB C API reference for embedded TLS, DTLS, and cryptography."
+title: "AES CFB"
+description: "AES CFB C API reference for NoxTLS: functions, parameters and return values."
 ---
 
 # AES CFB
 
-AES CFB (Cipher Feedback) is a mode in which the previous ciphertext block (or the IV for the first block) is encrypted to produce a keystream, which is XORed with the plaintext. The result becomes the next ciphertext block and the input to the next encryption. No padding is required for the plaintext; partial blocks are supported (CFB can be used with a smaller feedback size, e.g. CFB-8). Decryption is sequential—you cannot skip to an arbitrary block without processing previous blocks.
+AES-CFB (Cipher Feedback, NIST SP 800-38A) with 128-bit feedback (CFB128). The previous ciphertext block is encrypted to produce the keystream for the next block. There is no padding. NoxTLS provides it for interoperability with existing formats.
 
-**How it works:**  
-- The IV (or a previous ciphertext block) is encrypted with the block cipher to produce a keystream block.  
-- The keystream is XORed with the plaintext to produce ciphertext.  
-- That ciphertext block is then used as the next “feedback” input for the following block.  
-- Decryption uses the same structure: encrypt the incoming ciphertext block, XOR with ciphertext to get plaintext.
+## Header and build flags
 
-**Security implications:**  
-CFB provides confidentiality and removes block-level pattern leakage when the IV is unique. It does **not** provide authentication; ciphertext can be modified. Reusing (key, IV) for two messages can leak information. Use an AEAD or Encrypt-then-MAC if integrity is required. Error propagation depends on the CFB variant (e.g. CFB-128 vs CFB-8).
+```c
+#include "noxtls_aes.h"
+```
 
-**Recommended use cases:**  
-- Legacy or protocol compatibility when CFB is mandated.  
-- Streaming encryption with arbitrary-length data when a feedback-style mode is required and CTR is not available.
+| Item | Value |
+|---|---|
+| CMake options | `NOXTLS_CFG_FEATURE_AES` (default ON), `NOXTLS_CFG_FEATURE_AES_CFB` (default ON) |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-**Prefer** AES-GCM, AES-CTR (with MAC), or ChaCha20-Poly1305 for new designs; use CFB mainly for interoperability.
+Each key size has its own switch: `NOXTLS_CFG_FEATURE_AES_128`, `NOXTLS_CFG_FEATURE_AES_192`, `NOXTLS_CFG_FEATURE_AES_256` (all default ON). A call with a disabled key size returns `NOXTLS_RETURN_NOT_SUPPORTED`.
 
-### When to use
+## Sizes and types
 
-- **Streaming encryption** with arbitrary-length data when you need a mode that uses the block cipher in a feedback style (e.g. legacy compatibility, some protocols).
-- **Situations where CTR is not available** but you need non-padded encryption.
+| Item | Size |
+|---|---|
+| Key | 16, 24 or 32 bytes, selected with `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT` or `NOXTLS_AES_256_BIT` |
+| Block | `NOXTLS_AES_BLOCK_LENGTH` = 16 bytes |
+| IV | 16 bytes, required. `NULL` returns `NOXTLS_RETURN_INVALID_PARAM`. |
+| Feedback width | 128 bits (CFB128). CFB1 and CFB8 are not implemented. |
+| Input | Any length. |
+| Output | Same length as the input. May be the input buffer (in place). |
 
-### What to be careful of
+The one-shot interface has an encrypt function only. CFB decryption is a different operation from encryption, so decrypt with the streaming interface: `noxtls_aes_init` with `NOXTLS_AES_CFB` and `NOXTLS_AES_OP_DECRYPT`, as the example shows.
 
-- **IV must be unique.** As with CTR, reusing (key, IV) with different plaintexts can leak information. Use a random or otherwise unique IV per encryption.
-- **No authentication.** CFB does not detect tampering. Use an AEAD or Encrypt-then-MAC if you need integrity.
-- **Sequential.** Decryption is sequential; you cannot skip to an arbitrary block without processing previous blocks. For random access, CTR is usually preferred.
-- **Error propagation.** In some variants, a bit error in ciphertext can affect subsequent blocks; implementors should be aware of the variant in use.
+## Example
 
-### Practical deployment
+```c
+/* AES-128-CFB128: one-shot encrypt, streaming decrypt. First block checked against NIST SP 800-38A F.3.13. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_aes.h"
 
-- For new designs, prefer **AES-GCM**, **AES-CTR** (with a MAC), or **ChaCha20-Poly1305**. Use CFB mainly for interoperability with existing systems.
-- If you use CFB: (1) generate a random 16-byte IV per encryption; (2) add authentication (e.g. Encrypt-then-MAC) and verify before decrypting; (3) document whether you use CFB-1, CFB-8, or CFB-128 and stick to it.
+int main(void)
+{
+    static const uint8_t key[16] = {
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+        0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c };
+    /* Use a unique IV per message. Fixed here to match the vector. */
+    static const uint8_t iv[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+    static const uint8_t msg[21] = {
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
+        0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        'h', 'e', 'l', 'l', 'o' };
+    static const uint8_t expected_block0[16] = {
+        0x3b, 0x3f, 0xd9, 0x2e, 0xb7, 0x2d, 0xad, 0x20,
+        0x33, 0x34, 0x49, 0xf8, 0xe8, 0x3c, 0xfb, 0x4a };
+    uint8_t cipher[sizeof(msg)];
+    uint8_t plain[sizeof(msg)];
+
+    /* Any length works: no padding. */
+    if (noxtls_aes_encrypt_cfb(key, msg, sizeof(msg), iv, cipher, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (memcmp(cipher, expected_block0, 16) != 0) {
+        return 1;
+    }
+    /* There is no one-shot CFB decrypt. Use the streaming API with NOXTLS_AES_OP_DECRYPT. */
+    {
+        noxtls_aes_context_t ctx;
+        uint32_t out_len = 0;
+        uint32_t fin_len = 0;
+
+        if (noxtls_aes_init(&ctx, key, iv, NOXTLS_AES_128_BIT, NOXTLS_AES_CFB, NOXTLS_AES_OP_DECRYPT) != NOXTLS_RETURN_SUCCESS) {
+            return 1;
+        }
+        if (noxtls_aes_update(&ctx, cipher, sizeof(cipher), plain, &out_len) != NOXTLS_RETURN_SUCCESS) {
+            noxtls_aes_free(&ctx);
+            return 1;
+        }
+        /* final writes nothing for CFB and wipes the context. */
+        if ((noxtls_aes_final(&ctx, NULL, &fin_len) != NOXTLS_RETURN_SUCCESS) || (out_len != sizeof(cipher))) {
+            return 1;
+        }
+    }
+    if (memcmp(plain, msg, sizeof(msg)) != 0) {
+        return 1;
+    }
+    printf("AES-128-CFB128 ok\n");
+    return 0;
+}
+```
+
+## Security notes
+
+- Use a unique IV for every message under one key. Reusing an IV leaks the XOR of the first plaintext blocks and more for equal prefixes.
+- CFB does not detect modification. Authenticate the IV and ciphertext with [HMAC](./hmac.md) and verify before you decrypt.
+- For new designs use [AES GCM](./aes_gcm.md) or [ChaCha20-Poly1305](./chacha20_poly1305.md).
+
+## See also
+
+- [AES](./aes.md) for the streaming interface used for CFB decryption
 
 ## API
 
@@ -48,16 +114,18 @@ CFB provides confidentiality and removes block-level pattern leakage when the IV
 noxtls_return_t noxtls_aes_encrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-AES Encrypt in CFB Mode  Cipher Feedback mode: The previous ciphertext block (or IV for first block) is encrypted to produce a keystream, which is XORed with the plaintext. Supports arbitrary-length data.
+Encrypt with AES-CFB128 (NIST SP 800-38A section 6.3, 128-bit feedback).
+
+Any length is accepted and no padding is used. There is no one-shot CFB decrypt function: decrypt with the streaming API (noxtls_aes_init with NOXTLS_AES_CFB and NOXTLS_AES_OP_DECRYPT). The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
 
 **Parameters:**
 
-- `key` — is a pointer to the encryption key
-- `data` — is a pointer to the plaintext to be encrypted
-- `data_len` — is the length of the plaintext in bytes
-- `iv` — is the Initialization Vector (16 bytes). Required.
-- `output` — is the output buffer where the encrypted plaintext will be placed
-- `type` — is the AES variant, 128, 192, 256
+- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
+- `data` (in): Plaintext, data_len bytes.
+- `data_len` (in): Length of data in bytes.
+- `iv` (in): 16-byte IV. Required. Must be unique per message under one key.
+- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
+- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success; otherwise a specific [return code](/docs/api/return_codes).
+**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
 

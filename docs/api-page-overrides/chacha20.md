@@ -1,16 +1,98 @@
-### When to use
+ChaCha20 (RFC 8439) is a stream cipher with a 256-bit key, a 96-bit nonce and a 32-bit block counter. It XORs a keystream with the data, so encryption and decryption are the same operation and there is no padding. It is fast in plain software and needs no tables, which makes it a good fit for microcontrollers without AES hardware.
 
-- **Stream cipher encryption** when you need confidentiality for arbitrary-length data without padding (e.g. custom protocols, compatibility with ChaCha20-based designs).
-- **Software-heavy or constrained environments** where AES hardware acceleration is not available; ChaCha20 is typically fast in software.
-- **When you need a PRNG-like keystream** that can be generated from (key, nonce, counter) and XORed with plaintext.
+ChaCha20 on its own gives no integrity protection. For almost every use, call the AEAD on the [ChaCha20-Poly1305](./chacha20_poly1305.md) page instead.
 
-### What to be careful of
+## Header and build flags
 
-- **Nonce must never repeat.** Reusing (key, nonce) for two messages allows an attacker to recover plaintext. Use a 12-byte nonce (96 bits) and ensure uniqueness (e.g. counter or random with limited use per key).
-- **No authentication.** ChaCha20 alone does not detect tampering. For authenticated encryption, use **ChaCha20-Poly1305** (AEAD) instead.
-- **Counter.** The counter is 64-bit; do not encrypt more than 2^64 bytes per (key, nonce). For very long streams, segment with different nonces.
+```c
+#include "noxtls_chacha20.h"
+```
 
-### Practical deployment
+| Item | Value |
+|---|---|
+| CMake option | `NOXTLS_CFG_FEATURE_CHACHA20_POLY1305` (default ON). ChaCha20 has no separate switch. |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-- Prefer **ChaCha20-Poly1305** for most use cases so you get authentication in one API. Use raw ChaCha20 only when you are building a custom AEAD or need only confidentiality and will add a MAC separately.
-- If using raw ChaCha20: (1) use a unique 12-byte nonce per encryption; (2) combine with a MAC (e.g. Encrypt-then-MAC with Poly1305 or HMAC-SHA256) and verify before decrypting; (3) limit the amount of data per (key, nonce) to stay within counter limits.
+## Sizes and types
+
+| Item | Size |
+|---|---|
+| Key | `NOXTLS_CHACHA20_KEY_SIZE` = 32 bytes |
+| Nonce | `NOXTLS_CHACHA20_NONCE_SIZE` = 12 bytes |
+| Block counter | 32 bits. The `counter` parameter is a `uint64_t`, and values above `UINT32_MAX` return `NOXTLS_RETURN_INVALID_PARAM`. |
+| Keystream block | `NOXTLS_CHACHA20_BLOCK_SIZE` = 64 bytes |
+| Maximum data per (key, nonce) | 2^32 blocks of 64 bytes (256 GiB) from counter 0. When the counter would wrap, the call fails and the output is zeroed. |
+| `noxtls_chacha20_context_t` | Streaming context. Caller-allocated, 132 bytes. Holds the key. |
+| Output | Same length as the input. May be the input buffer (in place). |
+
+`noxtls_chacha20_encrypt` and `noxtls_chacha20_decrypt` are one-shot and wipe their internal context. With the streaming pair `noxtls_chacha20_init` and `noxtls_chacha20_process`, you own the context: wipe it with `noxtls_secure_zero` when the stream ends. There is no final or free function.
+
+## Example
+
+```c
+/* ChaCha20: RFC 8439 section 2.4.2 vector (first 16 ciphertext bytes), then chunked streaming. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_chacha20.h"
+#include "noxtls_memory.h"
+
+int main(void)
+{
+    static const uint8_t nonce[NOXTLS_CHACHA20_NONCE_SIZE] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a, 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t msg[] =
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, "
+        "sunscreen would be it.";
+    static const uint8_t expected_start[16] = {
+        0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
+        0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81 };
+    uint8_t key[NOXTLS_CHACHA20_KEY_SIZE];
+    uint8_t cipher[sizeof(msg) - 1U];
+    uint8_t plain[sizeof(msg) - 1U];
+    uint32_t len = (uint32_t)sizeof(msg) - 1U;
+    noxtls_chacha20_context_t ctx;
+
+    for (size_t i = 0; i < sizeof(key); i++) {
+        key[i] = (uint8_t)i;
+    }
+
+    /* One-shot, block counter starting at 1 as in the RFC example. */
+    if (noxtls_chacha20_encrypt(key, nonce, 1U, msg, len, cipher) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (memcmp(cipher, expected_start, sizeof(expected_start)) != 0) {
+        return 1;
+    }
+
+    /* Streaming decrypt in two chunks with the same key, nonce and counter. */
+    if (noxtls_chacha20_init(&ctx, key, nonce, 1U) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if ((noxtls_chacha20_process(&ctx, cipher, plain, 50U) != NOXTLS_RETURN_SUCCESS) ||
+        (noxtls_chacha20_process(&ctx, &cipher[50], &plain[50], len - 50U) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_secure_zero(&ctx, sizeof(ctx));
+        return 1;
+    }
+    noxtls_secure_zero(&ctx, sizeof(ctx));      /* the context holds the key */
+
+    if (memcmp(plain, msg, len) != 0) {
+        return 1;
+    }
+    printf("ChaCha20 ok, %u bytes\n", (unsigned)len);
+    return 0;
+}
+```
+
+## Security notes
+
+- A (key, nonce) pair must never be reused with an overlapping counter range. Reuse reveals the XOR of the plaintexts.
+- Use a message counter as the nonce when you can. A random 96-bit nonce is acceptable for a limited number of messages per key.
+- ChaCha20 does not detect modification. Flipping a ciphertext bit flips the same plaintext bit. Use [ChaCha20-Poly1305](./chacha20_poly1305.md), or authenticate the nonce and ciphertext with [HMAC](./hmac.md).
+- RFC 8439 AEAD reserves block counter 0 for the Poly1305 key and starts the payload at 1. Follow that layout only if you are building a compatible AEAD yourself.
+
+## See also
+
+- [ChaCha20-Poly1305](./chacha20_poly1305.md)
+- [DRBG](./drbg.md) to generate keys and nonces

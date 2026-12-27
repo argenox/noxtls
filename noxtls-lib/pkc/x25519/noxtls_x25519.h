@@ -57,37 +57,55 @@ extern "C" {
 #define NOXTLS_X25519_DRBG_ENTROPY_SEED_BYTES 48U
 
 /**
- * @brief Clamp a 32-byte scalar for X25519 in place (RFC 7748).
- * @param k Little-endian scalar buffer (`NOXTLS_X25519_KEY_SIZE` bytes).
- * @return None.
+ * @brief Clamp a 32-byte scalar for X25519 in place (RFC 7748 section 5).
+ *
+ * @details The other functions clamp a private copy of the scalar themselves, so calling this is
+ * optional. It is useful when you want to store private keys in clamped form.
+ * @param[in,out] k Scalar, NOXTLS_X25519_KEY_SIZE (32) bytes, little-endian. Must not be NULL.
  */
 void noxtls_x25519_clamp_scalar(uint8_t *k);
 
 /**
- * @brief Compute public key from private key: X25519(private_key, 9) (RFC 7748).
- * @param private_key 32-byte little-endian private key (should already be clamped for keygen output).
- * @param public_key 32-byte little-endian public u-coordinate output.
- * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
+ * @brief Derive the public key from a private key: X25519(private_key, 9) (RFC 7748).
+ *
+ * @param[in] private_key Private key, 32 bytes, little-endian. Clamped internally; the caller's
+ *            buffer is not modified.
+ * @param[out] public_key Receives the public u coordinate, 32 bytes, little-endian.
+ *            Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
+ *         code if the scalar multiplication fails (the output is wiped).
  */
 noxtls_return_t noxtls_x25519_public_key(const uint8_t *private_key,
                                         uint8_t *public_key);
 
 /**
- * @brief Compute shared secret: X25519(private_key, peer_public_key) (RFC 7748).
- * @param private_key 32-byte little-endian private key.
- * @param peer_public_key 32-byte little-endian peer public key.
- * @param shared_secret 32-byte little-endian shared secret output.
- * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
+ * @brief Compute the shared secret X25519(private_key, peer_public_key) (RFC 7748).
+ *
+ * @details The all-zero result that a low-order peer point produces is rejected, as RFC 7748
+ * section 6 recommends. Feed the secret to a KDF. Do not use it directly as a key.
+ * @param[in] private_key Local private key, 32 bytes, little-endian. Clamped internally.
+ * @param[in] peer_public_key Peer public u coordinate, 32 bytes, little-endian.
+ * @param[out] shared_secret Receives the shared secret, 32 bytes, little-endian.
+ *            Caller-allocated. Secret: wipe after use.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
+ *         NOXTLS_RETURN_BAD_DATA if the result is all zero (low-order peer point). Another error
+ *         code if the scalar multiplication fails. On failure the output is wiped.
  */
 noxtls_return_t noxtls_x25519_shared_secret(const uint8_t *private_key,
                                             const uint8_t *peer_public_key,
                                             uint8_t *shared_secret);
 
 /**
- * @brief Generate a random key pair (DRBG), clamp private key, derive public key.
- * @param private_key Output 32-byte little-endian private key.
- * @param public_key Output 32-byte little-endian public key.
- * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
+ * @brief Generate a random key pair: draw 256 bits from the PKC DRBG, clamp, derive the public key.
+ *
+ * @details Requires an entropy source (see noxtls_pkc_rng_generate()).
+ * @param[out] private_key Receives the clamped private key, 32 bytes, little-endian.
+ *            Caller-allocated. Secret: wipe after use.
+ * @param[out] public_key Receives the public u coordinate, 32 bytes, little-endian.
+ *            Caller-allocated.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. The DRBG or
+ *         entropy error, or NOXTLS_RETURN_FAILED, if random generation or the scalar
+ *         multiplication fails. On failure the private key is wiped.
  */
 noxtls_return_t noxtls_x25519_generate_key(uint8_t *private_key,
                                            uint8_t *public_key);

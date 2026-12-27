@@ -9,7 +9,7 @@ This page describes the security issues fixed in NoxTLS 0.3.0. Use it to decide 
 
 NoxTLS 0.3.0 fixes 26 security issues: two rated Critical, fourteen High, seven Medium, and three Low. Fourteen of them (four High and all of the Medium and Low issues) were found by a final round of fuzz testing, code review, and interoperability testing before release.
 
-No CVE identifiers have been assigned to these issues. To report a suspected vulnerability, see [Security Reporting](./security-reporting.md).
+No CVE identifiers have been assigned to these issues. To report a suspected vulnerability, see [Reporting a vulnerability](./security-reporting.md). For the following release, see [Security fixes in 0.4.0](./security-fixes-0.4.0.md).
 
 ## How to read this page
 
@@ -135,7 +135,7 @@ No CVE identifiers have been assigned to these issues. To report a suspected vul
 - **Origin:** Origin not determined.
 - **Impact:** The TLS 1.2 session cache is shared by the whole process, and the server's resumption check looked only for an explicit client-verification policy. A client that obtained a session on a connection without client authentication, for example from another server context in the same process, could resume that session on a server that requires client certificates. It then completed the handshake without presenting or proving possession of a certificate.
 - **Fix:** A server that requests or requires client certificates never resumes a session, so every connection authenticates the client. Session-cache entries are also bound to a SHA-256 hash of the issuing server's certificates, the negotiated protocol version, and the certificate type, so a session issued under one server configuration is not resumed under another.
-- **Action:** **Behaviour change.** Every connection to such a server is a full handshake, so plan for the extra CPU time and latency on constrained servers. Clients that offer a session simply fall back to a full handshake, as the protocol allows.
+- **Action:** **Behaviour change.** Every connection to such a server is a full handshake, so plan for the extra CPU time and latency on constrained servers. Clients that offer a session fall back to a full handshake, as the protocol allows.
 
 ### TLS 1.2 Finished accepted without record protection
 

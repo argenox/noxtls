@@ -199,86 +199,176 @@ typedef struct
 /* These functions replace malloc, free, calloc, realloc throughout the library */
 
 /**
- * @brief Allocate memory
- * 
- * @param size Number of bytes to allocate
- * @return Pointer to allocated memory, or NULL on failure
+ * @brief Allocate a block of memory from the configured NoxTLS allocator.
+ *
+ * @details The backend is chosen at build time: the C library heap (default), the
+ * static buffer pool (NOXTLS_USE_STATIC_BUFFERS) or static memory regions
+ * (NOXTLS_CONFIG_STATIC_MEMORY). The contents of the block are not initialized.
+ * A failure is recorded and can be read with noxtls_mem_get_last_error().
+ * @param[in] size Number of bytes to allocate. Zero returns NULL.
+ * @return Pointer to the block, aligned for any object type on the host heap and to
+ *         8 bytes in the static backends. NULL when size is zero or no memory is
+ *         available. Release it with noxtls_free().
  */
 void *noxtls_malloc(size_t size);
 
 /**
- * @brief Free allocated memory
- * 
- * @param ptr Pointer to memory to free (can be NULL)
+ * @brief Release a block obtained from noxtls_malloc(), noxtls_calloc() or noxtls_realloc().
+ *
+ * @details The static backends clear the whole block before it is reused. The host
+ * backend clears it first when the C library can report the block size (macOS,
+ * Linux, Android, Windows). With static memory, a pointer into a fixed region or
+ * a released region is ignored.
+ * @param[in] ptr Block to release. NULL is a no-op. The pointer must not be used afterwards.
  */
 void noxtls_free(void *ptr);
 
 /**
- * @brief Allocate and zero-initialize memory
- * 
- * @param nmemb Number of elements
- * @param size Size of each element
- * @return Pointer to allocated memory, or NULL on failure
+ * @brief Allocate a zero-filled array.
+ *
+ * @param[in] nmemb Number of elements.
+ * @param[in] size Size of each element in bytes.
+ * @return Pointer to nmemb times size zeroed bytes. NULL when the product overflows
+ *         size_t (recorded as NOXTLS_MEM_FAILURE_SIZE_OVERFLOW), when the static
+ *         backends are asked for zero bytes, or when no memory is available.
+ *         Release it with noxtls_free().
  */
 void *noxtls_calloc(size_t nmemb, size_t size);
 
 /**
- * @brief Reallocate memory
- * 
- * @param ptr Pointer to previously allocated memory (can be NULL)
- * @param size New size in bytes
- * @return Pointer to reallocated memory, or NULL on failure
+ * @brief Change the size of a block, moving it when needed.
+ *
+ * @details The contents are preserved up to the smaller of the old and new sizes.
+ * When the block moves, the old block is cleared before it is released (static
+ * backends always, host backend when the C library reports the block size). A
+ * block that shrinks in place has its discarded tail cleared in the static backends.
+ * @param[in] ptr Block to resize, or NULL to allocate a new block.
+ * @param[in] size New size in bytes. Zero frees ptr and returns NULL.
+ * @return Pointer to the resized block, which may differ from ptr. NULL on failure,
+ *         in which case ptr is still valid and unchanged.
  */
 void *noxtls_realloc(void *ptr, size_t size);
 
 /** Location-aware allocation entry points used by the public macros below. */
+/**
+ * @brief noxtls_malloc() with the caller's source location for failure diagnostics.
+ *
+ * @details Normally reached through the NOXTLS_MALLOC macro, which fills in the
+ * location. The strings are stored by pointer in the last-error record, so they
+ * must have static storage duration.
+ * @param[in] size Number of bytes to allocate. Zero returns NULL.
+ * @param[in] file Source file name with static storage duration, or NULL.
+ * @param[in] line Source line number, or 0.
+ * @param[in] function Function name with static storage duration, or NULL.
+ * @return Pointer to the block, or NULL on failure. Release it with noxtls_free().
+ */
 void *noxtls_malloc_at(size_t size, const char *file, uint32_t line, const char *function);
+/**
+ * @brief noxtls_calloc() with the caller's source location for failure diagnostics.
+ *
+ * @details Normally reached through the NOXTLS_CALLOC macro.
+ * @param[in] nmemb Number of elements.
+ * @param[in] size Size of each element in bytes.
+ * @param[in] file Source file name with static storage duration, or NULL.
+ * @param[in] line Source line number, or 0.
+ * @param[in] function Function name with static storage duration, or NULL.
+ * @return Pointer to zeroed memory, or NULL on overflow or allocation failure.
+ */
 void *noxtls_calloc_at(size_t nmemb, size_t size, const char *file, uint32_t line, const char *function);
+/**
+ * @brief noxtls_realloc() with the caller's source location for failure diagnostics.
+ *
+ * @details Normally reached through the NOXTLS_REALLOC macro.
+ * @param[in] ptr Block to resize, or NULL to allocate a new block.
+ * @param[in] size New size in bytes. Zero frees ptr and returns NULL.
+ * @param[in] file Source file name with static storage duration, or NULL.
+ * @param[in] line Source line number, or 0.
+ * @param[in] function Function name with static storage duration, or NULL.
+ * @return Pointer to the resized block, or NULL on failure with ptr unchanged.
+ */
 void *noxtls_realloc_at(void *ptr, size_t size, const char *file, uint32_t line, const char *function);
 
 /**
- * Copy the most recent allocation failure diagnostic.
+ * @brief Copy the most recent allocation failure diagnostic.
  *
+ * @details The record is module-wide, not per thread, and a later successful
+ * allocation does not clear it. Call noxtls_mem_clear_last_error() before an
+ * operation when only failures from that operation matter. The string pointers in
+ * the record refer to static storage and must not be freed.
+ * @param[out] info Caller-allocated structure that receives the record. Zeroed when no failure is recorded.
  * @return NOXTLS_RETURN_SUCCESS when a failure is available,
  *         NOXTLS_RETURN_NOT_INITIALIZED when none has been recorded, or
- *         NOXTLS_RETURN_NULL when @p info is NULL.
+ *         NOXTLS_RETURN_NULL when info is NULL.
  */
 noxtls_return_t noxtls_mem_get_last_error(noxtls_mem_error_info_t *info);
 
-/** Clear the module-wide saved allocation failure diagnostic. */
+/**
+ * @brief Clear the module-wide saved allocation failure diagnostic.
+ */
 void noxtls_mem_clear_last_error(void);
 
 /* Static Buffer Management Functions */
 
 /**
- * @brief Initialize static buffer memory allocator
- * 
- * @param buffer Pre-allocated buffer to use (can be NULL to use internal allocation)
- * @param buffer_size Size of the buffer in bytes
- * @return NOXTLS_RETURN_SUCCESS on success, error code on failure
- * 
- * Note: If buffer is NULL, an internal buffer of size buffer_size will be allocated.
- *       If buffer_size is 0, NOXTLS_STATIC_BUFFER_SIZE will be used.
+ * @brief Give the static allocator its pool. A no-op with the host heap backend.
+ *
+ * @details Static buffer pool (NOXTLS_USE_STATIC_BUFFERS): call once before the
+ * first allocation. A NULL buffer selects the built-in pool of
+ * NOXTLS_STATIC_BUFFER_SIZE bytes, and a buffer_size of 0 means
+ * NOXTLS_STATIC_BUFFER_SIZE. If the call is skipped, the first allocation
+ * initializes the built-in pool. Static memory (NOXTLS_CONFIG_STATIC_MEMORY):
+ * replaces the global arena, which is allowed only while it holds no live block.
+ * A NULL buffer selects the built-in arena of NOXTLS_STATIC_GLOBAL_POOL_SIZE bytes.
+ * Host heap: nothing is stored and the call succeeds.
+ * @param[in] buffer Caller-owned pool, or NULL for the built-in pool. The library keeps the pointer: the memory must stay valid and must not be used by the caller until noxtls_mem_cleanup(). With static memory it must be 8-byte aligned.
+ * @param[in] buffer_size Size of buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success. Static buffer pool: NOXTLS_RETURN_FAILED
+ *         when already initialized, when the size is not larger than one block
+ *         header, or when buffer is NULL and buffer_size exceeds
+ *         NOXTLS_STATIC_BUFFER_SIZE. Static memory: NOXTLS_RETURN_FAILED while the
+ *         global arena has live blocks, NOXTLS_RETURN_INVALID_PARAM for a
+ *         misaligned or zero-size buffer.
  */
 noxtls_return_t noxtls_mem_init(uint8_t *buffer, size_t buffer_size);
 
 /**
- * @brief Cleanup static buffer memory allocator
- * 
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @brief Shut the static allocator down. A no-op with the host heap backend.
+ *
+ * @details Static buffer pool: the whole pool, including blocks still allocated,
+ * is cleared to zero and the allocator returns to the uninitialized state, so every
+ * pointer obtained from it becomes invalid. Static memory: only checks that the
+ * global arena holds no live block and changes nothing.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when the static
+ *         buffer pool was not initialized, or when the static memory global arena
+ *         still has live blocks.
  */
 noxtls_return_t noxtls_mem_cleanup(void);
 
 /**
- * @brief Get memory usage statistics
- * 
- * @param total_allocated Output: Total bytes allocated
- * @param total_used Output: Total bytes currently in use
- * @param max_used Output: Maximum bytes used at peak
- * @return NOXTLS_RETURN_SUCCESS on success
+ * @brief Read usage counters of the static allocator.
+ *
+ * @details Static buffer pool: counters of the pool. Static memory: capacity,
+ * current top and high-water mark of the global arena (connection regions are read
+ * with noxtls_mem_region_get_stats()). The host heap backend keeps no counters.
+ * @param[out] total_allocated Receives the total bytes allocated (static memory: the arena capacity). May be NULL.
+ * @param[out] total_used Receives the bytes currently in use. May be NULL.
+ * @param[out] max_used Receives the peak bytes in use. May be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when the static
+ *         buffer pool is not initialized, and always with the host heap backend
+ *         (the outputs are then set to 0).
  */
 noxtls_return_t noxtls_mem_get_stats(size_t *total_allocated, size_t *total_used, size_t *max_used);
 
+/**
+ * @brief Read per-bucket counters of the static buffer pool.
+ *
+ * @details Meaningful only with NOXTLS_USE_STATIC_BUFFERS in the bucket or hybrid
+ * allocator mode. The other backends have no buckets.
+ * @param[out] stats Caller-allocated structure that receives the allocator mode, the bucket table and the fallback heap usage.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when stats is NULL,
+ *         when the pool is not initialized, and always with the host heap and
+ *         static memory backends.
+ */
 noxtls_return_t noxtls_mem_get_bucket_stats(noxtls_mem_bucket_stats_t *stats);
 
 #if NOXTLS_CONFIG_STATIC_MEMORY
@@ -426,41 +516,114 @@ typedef struct
 } noxtls_mem_region_stats_t;
 
 /**
- * Prepare and register a region over @p base, which is wiped. @p base must be aligned
- * to NOXTLS_MEM_REGION_ALIGN.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM, or
- *         NOXTLS_RETURN_NOT_ENOUGH_MEMORY when NOXTLS_STATIC_MAX_REGIONS are registered.
+ * @brief Prepare a static memory region over a caller buffer and register it.
+ *
+ * @details Static memory builds only. The buffer is wiped. Connection regions are
+ * normally created for you by the connection memory API; call this directly only
+ * for custom regions.
+ * @param[out] region Caller-allocated region descriptor. The library keeps the pointer until noxtls_mem_region_deinit() or noxtls_mem_region_unregister().
+ * @param[in] base Region storage, capacity bytes, aligned to NOXTLS_MEM_REGION_ALIGN (8). Caller-owned and kept by the library while the region is registered.
+ * @param[in] capacity Size of base in bytes. Must be non-zero. An arena is limited to UINT32_MAX bytes.
+ * @param[in] kind NOXTLS_MEM_REGION_ARENA or NOXTLS_MEM_REGION_FIXED.
+ * @param[in] name Diagnostic name with static storage duration, reported in allocation failures. May be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when region or base is
+ *         NULL. NOXTLS_RETURN_INVALID_PARAM for a misaligned base, zero capacity,
+ *         unknown kind or oversized arena. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when
+ *         NOXTLS_STATIC_MAX_REGIONS regions are already registered.
  */
 noxtls_return_t noxtls_mem_region_init(noxtls_mem_region_t *region, uint8_t *base, size_t capacity,
                                        uint8_t kind, const char *name);
-/** Wipe the whole region with noxtls_secure_zero() and mark it released. Frees of
- *  pointers into it become no-ops and an arena no longer allocates. */
+/**
+ * @brief Wipe a region and mark it released, keeping it registered.
+ *
+ * @details The whole storage is cleared with noxtls_secure_zero(). Afterwards
+ * noxtls_free() on a pointer into the region does nothing and an arena no longer
+ * allocates.
+ * @param[in,out] region Region to release. NULL is a no-op.
+ */
 void noxtls_mem_region_release(noxtls_mem_region_t *region);
-/** Wipe the region and remove it from the registry. */
+/**
+ * @brief Wipe a region and remove it from the registry.
+ *
+ * @details The storage and the descriptor are both cleared. The caller may reuse
+ * the storage afterwards.
+ * @param[in,out] region Region to remove. NULL is a no-op.
+ */
 void noxtls_mem_region_deinit(noxtls_mem_region_t *region);
-/** Remove a released region from the registry without touching its storage, which
- *  release already wiped and which another region may use now (a handshake part shared
- *  by several connections). An unreleased region is wiped as noxtls_mem_region_deinit()
- *  does. */
+/**
+ * @brief Remove a region from the registry without touching storage that was already released.
+ *
+ * @details For a released region only the descriptor is cleared: the storage was
+ * wiped by noxtls_mem_region_release() and another region may be using it now (a
+ * handshake part shared by several connections). A region that was not released is
+ * wiped as noxtls_mem_region_deinit() does.
+ * @param[in,out] region Region to remove. NULL is a no-op.
+ */
 void noxtls_mem_region_unregister(noxtls_mem_region_t *region);
-/** 1 when [@p base, @p base + @p len) overlaps a registered region that is not released. */
+/**
+ * @brief Test whether a byte range overlaps a registered region that is still live.
+ *
+ * @param[in] base First byte of the range. Not dereferenced.
+ * @param[in] len Length of the range in bytes.
+ * @return 1 when the range intersects a registered region that is not released.
+ *         0 otherwise, and when base is NULL or len is 0.
+ */
 int noxtls_mem_region_overlaps_live(const void *base, size_t len);
-/** Copy a region's counters. */
+/**
+ * @brief Copy the usage counters of one region.
+ *
+ * @param[in] region Region to read.
+ * @param[out] stats Caller-allocated structure that receives capacity, used and peak bytes, live bytes, live blocks and the allocation count.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when region or stats is NULL.
+ */
 noxtls_return_t noxtls_mem_region_get_stats(const noxtls_mem_region_t *region,
                                             noxtls_mem_region_stats_t *stats);
-/** 1 when @p ptr lies inside @p region. */
+/**
+ * @brief Test whether a pointer lies inside a region's storage.
+ *
+ * @param[in] region Region to test against.
+ * @param[in] ptr Pointer to test. Not dereferenced.
+ * @return 1 when ptr is inside the region. 0 otherwise, and when region or ptr is NULL.
+ */
 int noxtls_mem_region_contains(const noxtls_mem_region_t *region, const void *ptr);
 
-/** Make @p scope active; returns the previously active scope (NULL: global arena). */
+/**
+ * @brief Make an allocation scope active.
+ *
+ * @details While a scope is active, noxtls_malloc() and related calls allocate
+ * from its current region. The library enters a connection's scope around each
+ * API call on that connection. Pair every call with noxtls_mem_scope_exit().
+ * The active scope is process-wide unless NOXTLS_STATIC_MEMORY_THREAD_LOCAL is defined.
+ * @param[in] scope Scope to activate, kept by pointer until the matching exit. NULL selects the global arena.
+ * @return The previously active scope, or NULL when the global arena was active.
+ */
 noxtls_mem_scope_t *noxtls_mem_scope_enter(noxtls_mem_scope_t *scope);
-/** Restore the scope returned by noxtls_mem_scope_enter(). */
+/**
+ * @brief Restore the scope that was active before noxtls_mem_scope_enter().
+ *
+ * @param[in] previous Value returned by the matching noxtls_mem_scope_enter(). NULL selects the global arena.
+ */
 void noxtls_mem_scope_exit(noxtls_mem_scope_t *previous);
 
-/** The global arena used outside any scope. */
+/**
+ * @brief Get the global arena used outside any scope.
+ *
+ * @return Pointer to the library-owned global region descriptor. Never NULL. Use it
+ *         with noxtls_mem_region_get_stats(). Do not deinitialize it.
+ */
 noxtls_mem_region_t *noxtls_mem_global_region(void);
-/** Payload bytes live in every registered arena (leak checks). */
+/**
+ * @brief Sum the live payload bytes of every registered arena.
+ *
+ * @return Bytes currently allocated across all arena regions. Use it for leak
+ *         checks: the value returns to its starting point when everything is freed.
+ */
 size_t noxtls_mem_static_live_bytes(void);
-/** Successful arena allocations since start-up, all regions. */
+/**
+ * @brief Count successful arena allocations since start-up, across all regions.
+ *
+ * @return Number of allocations. Compare two readings to prove that a code path allocates nothing.
+ */
 size_t noxtls_mem_static_allocation_count(void);
 #endif /* NOXTLS_CONFIG_STATIC_MEMORY */
 

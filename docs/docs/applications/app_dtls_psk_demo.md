@@ -1,56 +1,43 @@
 ---
-sidebar_position: 6
 title: DTLS PSK demo
-description: "NoxTLS DTLS PSK demo sample application: build, usage, and command-line options."
+description: "In-process DTLS 1.2 and DTLS 1.3 handshake walkthrough that prints each message; it does not perform a PSK handshake."
 ---
 
 # DTLS PSK demo
 
-DTLS 1.2/1.3 PSK handshake demo.
+`dtls_psk_demo` runs a DTLS client and server in one process and prints each handshake step. Use it to see the DTLS message flow, fragmentation and reassembly. It is not a PSK example, despite its name:
 
-Runs an in-process DTLS server and client with PSK. Optional arguments:
---chacha use ChaCha20-Poly1305; --aes use AES-GCM; 1.2 or 12 for DTLS 1.2;
-1.3 or 13 for DTLS 1.3. Default is AES-GCM and DTLS 1.2.
+- The DTLS 1.2 path runs a full ECDHE handshake with a server certificate when the build includes the certificate data, and a simplified exchange otherwise. NoxTLS has no TLS 1.2 or DTLS 1.2 PSK cipher suites.
+- The DTLS 1.3 path is a simplified walkthrough that sends a ClientHello and describes the remaining flight. It does not call `tls13_set_external_psk`.
 
-DTLS PSK Demo
+For a working DTLS 1.3 PSK client and server over UDP, use [Your first DTLS endpoint](../start-here/dtls-embedded.md) and its source in `applications/examples/dtls_psk_min`. PSK configuration is covered in [Pre-shared keys](../guides/psk.md).
 
-This demo exercises the DTLS 1.2/1.3 handshake plumbing with PSK.
-It is intended as a functional smoke test and a starting point for interop checks.
+## Building
 
-Build
-- Configure and build the demo target via the top-level CMake.
-- The target name is `dtls_psk_demo`.
+The demo is built with the other samples when `BUILD_APPLICATIONS` is ON. The target name is `dtls_psk_demo` and the executable goes to `binary/`.
 
-Interop Test Hooks (OpenSSL)
-The demo itself does not open sockets; it is a logic-level handshake example.
-For wire-level interop, use the library in your own UDP transport and verify
-against OpenSSL:
+## Usage
 
-DTLS 1.2 server (OpenSSL):
-`openssl s_server -dtls1_2 -psk 0102030405060708 -psk_identity test -cipher PSK-AES128-CCM8 -accept 4444`
+```sh
+dtls_psk_demo [--chacha|--aes] [1.2|1.3]
+```
 
-DTLS 1.2 client (OpenSSL):
-`openssl s_client -dtls1_2 -psk 0102030405060708 -psk_identity test -cipher PSK-AES128-CCM8 -connect 127.0.0.1:4444`
+| Argument | Effect |
+| --- | --- |
+| none | Run the DTLS 1.2 demo, then the DTLS 1.3 demo. |
+| `1.2` or `12` | Run only the DTLS 1.2 demo. |
+| `1.3` or `13` | Run only the DTLS 1.3 demo. |
+| `--chacha` | Prefer ChaCha20-Poly1305 in the DTLS 1.3 demo. |
+| `--aes` | Prefer AES-GCM in the DTLS 1.3 demo (default). |
 
-DTLS 1.3 server (OpenSSL 3.x):
-`openssl s_server -dtls1_3 -psk 0102030405060708 -psk_identity test -ciphersuites TLS_AES_128_GCM_SHA256 -accept 4444`
-
-DTLS 1.3 client (OpenSSL 3.x):
-`openssl s_client -dtls1_3 -psk 0102030405060708 -psk_identity test -ciphersuites TLS_AES_128_GCM_SHA256 -connect 127.0.0.1:4444`
-
-Runtime cipher preference (TLS/DTLS 1.3)
-- `dtls_psk_demo --chacha [1.2|1.3]` — prefer ChaCha20-Poly1305.
-- `dtls_psk_demo --aes [1.2|1.3]` — prefer AES-GCM (default).
-When using the full handshake API (`tls13_context_t`, `noxtls_tls13_connect` / `noxtls_tls13_accept`), call `noxtls_tls13_set_prefer_chacha20(ctx, 1)` before the handshake to prefer ChaCha, or `noxtls_tls13_set_prefer_chacha20(ctx, 0)` for AES-GCM.
-
-DTLS Configuration APIs
-The DTLS context exposes tuning functions (timeouts, MTU, ACK ranges,
-anti-amplification limits). See `noxtls-lib/tls/noxtls_dtls_common.h`.
+Any other argument prints the usage line and exits.
 
 ## Examples
 
-dtls_psk_demo
-dtls_psk_demo 1.3
-dtls_psk_demo --chacha 1.2
-dtls_psk_demo --aes 1.3
+```sh
+./binary/dtls_psk_demo
+./binary/dtls_psk_demo 1.3
+./binary/dtls_psk_demo --chacha 1.3
+```
 
+In your own code, select the TLS 1.3 or DTLS 1.3 cipher preference with `noxtls_tls13_set_prefer_chacha20(ctx, 1)` for ChaCha20-Poly1305 or `noxtls_tls13_set_prefer_chacha20(ctx, 0)` for AES-GCM before the handshake. DTLS timeouts, MTU, ACK ranges and anti-amplification limits are set through the functions in `noxtls-lib/tls/noxtls_dtls_common.h`; see the [DTLS API](../api/dtls.md).

@@ -1,112 +1,170 @@
 ---
-sidebar_position: 4
-description: "NoxTLS documentation: security."
+title: Security Considerations
+description: "The NoxTLS security posture: default protocol policy, what the library verifies, per-feature risks for 0-RTT, PSK, stateful signatures and post-quantum algorithms, known limitations, and where fixes are announced."
 ---
 
-# Security
+# Security considerations
 
-## General
+This page describes what NoxTLS does by default, what it leaves to your application, and the specific risks of individual features. It assumes release 0.4.0.
 
-Security for systems is mostly about disciplined operations, not only algorithm choice. A strong design can still fail if secrets leak through logs, outdated dependencies are shipped, or a permissive runtime configuration is used in production. Treat security as a lifecycle activity that starts at development time and continues through deployment, monitoring, and incident handling.
+To report a vulnerability, see [Reporting a vulnerability](./security-reporting.md). Fixed issues are listed per release in [Security fixes in 0.4.0](./security-fixes-0.4.0.md) and [Security fixes in 0.3.0](./security-fixes-0.3.0.md).
 
-Production deployments should run with secure defaults, least privilege, and strict separation between environments. Development and staging are useful for testing controls, but they must not reuse production credentials or trust anchors. Teams should also define clear ownership for patching, key management, and certificate operations so that urgent remediation can happen quickly.
+## Default policy
 
-At a minimum, apply the following baseline controls:
+A build with no options set behaves as follows.
 
-- Use current, supported TLS versions and strong cipher suites in production.
-- Keep the library and toolchain updated and apply security advisories.
-- Store keys and secrets in secure storage where available, and avoid logging or exposing them.
-- Run services with least privilege and isolate cryptographic operations from non-trusted components where practical.
-- Require explicit opt-in for weaker or legacy behavior.
-- Review third-party dependencies regularly, pin versions where appropriate, and remove unused packages.
-- Enable auditing for authentication, key management, and configuration changes to support incident response.
-- Document an incident process, including key compromise handling and certificate revocation procedures.
+| Area | Default |
+|---|---|
+| Protocol versions | TLS 1.3, TLS 1.2, DTLS 1.3 and DTLS 1.2 are built. TLS 1.0 and TLS 1.1 are not. |
+| TLS 1.2 cipher suites | Forward-secret AEAD suites only: ECDHE-ECDSA, ECDHE-RSA and DHE-RSA with AES-GCM, ChaCha20-Poly1305 or AES-CCM. CBC, static-RSA and 3DES suites are refused even when an application allowlist names them. |
+| SHA-1 signatures in TLS 1.2 | Not offered, accepted or produced |
+| Server certificate | Always verified by a client. The chain must end at a configured trust anchor. With no anchor configured, verification fails. |
+| Hostname | Checked against the certificate when the client sets a server name |
+| Validity dates | Checked when `NOXTLS_HAVE_TIME=1` (the default) |
+| Client certificates | Not requested unless the server asks for them. When presented, the chain must validate. |
+| 0-RTT early data | Off. A server accepts none until it opts in. |
+| Entropy | A source failure fails the operation. The library never substitutes predictable bytes. |
+| Side-channel profile | `balanced`: constant-time secret comparisons, table-free AES and table-free GHASH |
+| Post-quantum algorithms | Not built |
+| Key log and record dump | Not built |
 
-For vulnerability intake and coordinated disclosure workflow, see [Security Reporting](/docs/security-reporting).
+The switches that weaken these defaults are all explicit build options. They are listed in the [configuration reference](./configuration-guide.md#tls-12-secure-defaults-and-legacy-compatibility).
 
-## Cryptography
+## What the profiles select
 
-Modern cryptography is reliable when it is selected and integrated correctly. The main risk is often misuse, such as weak random generation, missing authentication, or bypassed certificate checks. Choose standard primitives, avoid custom protocol behavior, and make secure verification logic mandatory in production paths.
+A profile is an algorithm selection. It is not a certification.
 
-Core cryptographic expectations:
+| Profile | Security-relevant effect |
+|---|---|
+| `default` | The table above, with every classical algorithm available to applications, including legacy ones such as MD5, SHA-1, DES and RC4 for direct use |
+| `minimal_tls_client` | Removes legacy hashes and ciphers, RSA, DH and the server role. The smallest attack surface for a client. |
+| `tls_server_pki` | Removes legacy hashes and ciphers and finite-field DH |
+| `fips_like_profile` | Keeps AES, SHA-2, RSA and NIST-curve ECC. Removes ChaCha20-Poly1305, X25519, Ed25519 and legacy algorithms. The library is not FIPS 140 validated. |
+| `cnsa2_tls13` | TLS 1.3 only with ML-KEM, ML-DSA, AES-256-GCM and SHA-384. Every TLS 1.3 context in the build is strict. See [CNSA 2.0 integration](./cnsa2-integration.md). |
 
-- Prefer **authenticated encryption** (for example, AES-GCM or ChaCha20-Poly1305) when both confidentiality and integrity are required.
-- Use a cryptographically secure DRBG for key and nonce generation.
-- Validate certificate chains and host names in TLS clients, and do not disable verification in production.
+Exact feature lists are in the [configuration reference](./configuration-guide.md#profiles).
 
-### TLS 1.2 suite policy (secure by default)
+## What your application must do
 
-NoxTLS uses a secure-by-default TLS 1.2 cipher-suite posture:
+The library cannot do these for you.
 
-- TLS 1.2 / DTLS 1.2 offer and negotiate only forward-secret AEAD suites (ECDHE-ECDSA, ECDHE-RSA, DHE-RSA with AES-GCM, ChaCha20-Poly1305, AES-CCM, AES-CCM_8). CBC-mode, static-RSA key exchange and 3DES suites are refused, also when an application allowlist names them.
-- SHA-1 signatures are neither offered, accepted nor produced in TLS 1.2. A client that omits signature_algorithms (RFC 5246 implicit SHA-1) fails with `handshake_failure`.
+1. Provide entropy on targets with no operating system, and prove that it works. See [Entropy and RNG](./guides/entropy.md).
+2. Configure trust anchors. There is no built-in CA bundle.
+3. Provide the time, or decide consciously to run without it. With `NOXTLS_HAVE_TIME=0`, expired certificates are accepted.
+4. Set the server name on every client connection. Without it there is no hostname check.
+5. Install the DRBG lock before a second thread uses the library. See [Threading](./guides/threading.md).
+6. Protect private keys, PSKs and exported sessions at rest. The library holds them in RAM and wipes them when contexts are freed. Storage is yours.
+7. Check every return code. A handshake that returns anything other than `NOXTLS_RETURN_SUCCESS` has not authenticated the peer.
 
-Enable the legacy algorithms only when interoperability with older peers is required, and scope that exception tightly:
+## Per-feature considerations
 
-```bash
-cmake -S noxtls -B noxtls/build-legacy \
-  -DNOXTLS_CFG_TLS12_ENABLE_LEGACY_CIPHER_SUITES=ON \
-  -DNOXTLS_CFG_TLS12_ENABLE_SHA1_SIGNATURES=ON
-cmake --build noxtls/build-legacy
-```
+### Certificate verification
 
-For non-CMake builds, set `NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES=1` and/or `NOXTLS_TLS12_ENABLE_SHA1_SIGNATURES=1` in `noxtls_config.h` (or equivalent compiler defines). TLS 1.0 / 1.1, when built, keep their CBC suites and MD5/SHA-1 signatures for connections of those versions only.
+- The global trust store is process-wide and has no lock. Set it once at start-up. Do not replace it while a handshake is running.
+- Revocation is checked only when you supply a CRL (`noxtls_tls_connection_set_verify_crl()`). By default a chain level with no applicable CRL passes. Call `noxtls_x509_set_crl_require_coverage(1)` or set `require_crl_coverage` in a verify policy to fail in that case.
+- When a server requires client certificates under an explicit verify policy, the client leaf must permit client authentication in its Extended Key Usage. This is enforced from 0.4.0.
+- A server that disables client chain validation with `noxtls_tls13_set_client_chain_verify_disabled()` must validate or pin the received certificate itself. Proof of key possession still runs.
 
-For full build-time configuration options and profile guidance, see the [Configuration Guide](/docs/configuration-guide).
+Details are in [Certificate verification](./guides/certificate-verification.md) and [Mutual TLS](./guides/mutual-tls.md).
 
-### Post-quantum deployment guidance
+### 0-RTT early data
 
-When enabling PQC features:
+Early data can be replayed by an attacker who captures the first flight. TLS 1.3 gives it no replay protection of its own.
 
-- Treat current PQ TLS IDs as interoperability/prototyping values unless standards-track assignments are locked for your deployment target.
-- Prefer hybrid migration paths (`X25519+ML-KEM`) during staged rollout where compatibility is required.
-- Keep a compatibility fallback policy (classical groups/signatures) for peers that do not negotiate PQ paths.
-- Track cryptographic agility in your certificate and key-management process so algorithm transitions remain operationally safe.
+- A server accepts early data only after `noxtls_tls13_set_max_early_data_size()` with a non-zero size.
+- From 0.4.0 a session ticket is consumed on first use, which limits replay to a single acceptance per ticket on one server process. It does not help across several servers that share ticket keys.
+- Send only idempotent requests as early data. Never send a request that changes state.
 
-### Side-channel security
+See [Session resumption](./guides/session-resumption.md).
 
-Side-channel attacks recover secret information from implementation behavior instead of breaking the underlying math. Common examples include timing leakage, cache effects, memory access patterns, and observable error behavior. These attacks are practical in some environments, especially on shared hardware or multi-tenant systems.
+### Pre-shared keys
 
-Reduce this risk by using constant-time implementations for secret-dependent operations, avoiding data-dependent branches and table lookups on secret material, and keeping the cryptographic boundary small. In higher assurance environments, isolate sensitive workloads from untrusted code and validate side-channel assumptions on each target platform.
+- A PSK is a symmetric secret. Use at least 16 random bytes from a cryptographic source. A password is not a PSK. For password-based pairing use [SPAKE2+](./spake2p.md) or [EC-JPAKE](./ecjpake.md).
+- In TLS 1.3 the PSK identity travels in the ClientHello without encryption. Do not put a device serial number or a user name in it if those are sensitive.
+- `TLS13_PSK_KE_MODE_PSK_DHE_KE` adds an ephemeral key exchange and gives forward secrecy. `TLS13_PSK_KE_MODE_PSK_KE` does not: a PSK disclosed later exposes every recorded session.
+- Give each device its own PSK. A key shared by a fleet lets one extracted device impersonate the server to all the others.
 
-NoxTLS supports build-time side-channel profiles through `NOXTLS_SIDECHANNEL_PROFILE`:
+See [Pre-shared keys](./guides/psk.md).
 
-- `performance`: legacy behavior (opt-in for speed-focused builds): T-table software AES and table GHASH, both of which index memory with secret-dependent values.
-- `balanced`: default profile; constant-time secret comparisons in core verification paths and the table-free constant-time software AES core (`NOXTLS_AES_CONSTANT_TIME=1`). AES-GCM still uses the 4-bit GHASH table.
-- `constant_time_strict`: `balanced` plus the constant-time GHASH (`NOXTLS_GCM_TABLE_BITS=0`) and whole-table constant-time S-box access for the legacy ciphers ARIA, Camellia and RC4 (`NOXTLS_LEGACY_CIPHER_CONSTANT_TIME=1`). The build fails if these settings are overridden to table versions.
+### Sessions and tickets
 
-Not covered by any profile: big-number and elliptic-curve code paths follow their own hardening settings, and hardware accelerator ports inherit the timing behaviour of the hardware. DES/3DES use branch-free bit handling and whole-table S-box scans in every profile.
+An exported session (`noxtls_tls13_session_export()`) contains the resumption secret. Store it with the same care as a private key, and delete it when the server certificate or trust policy changes. From 0.4.0 a TLS 1.2 ticket is bound to the server name it was issued for.
 
-For production systems exposed to shared or hostile environments, prefer `constant_time_strict` and treat `performance` as an explicit exception.
+### AEAD nonces in direct crypto use
 
-### Key security
+When you call the cipher functions yourself, nonce handling is your responsibility. Never encrypt two messages with the same key and nonce in AES-GCM, AES-CCM or ChaCha20-Poly1305. One repeat in GCM reveals the authentication key. Use a counter that you persist, or a fresh key per session. On decryption, use the plaintext only after the function returns `NOXTLS_RETURN_SUCCESS`.
 
-Key management usually determines the real security level of a deployment. Even strong algorithms provide little protection if private keys are copied broadly, rotated infrequently, or retained after compromise. Treat keys as controlled assets with explicit lifecycle and access policy.
+TLS and DTLS records manage their own nonces. DTLS 1.3 enforces the AEAD usage limits and the 48-bit sequence space from 0.4.0.
 
-Keys should be generated from approved CSPRNG or DRBG sources and sized according to current standards. Private keys should be protected in hardware-backed stores such as HSM, TPM, or secure element devices when available, with tightly restricted export paths. Implement lifecycle controls for creation, activation, rotation, revocation, backup, and secure destruction. Separate long-term identity keys from ephemeral session keys, prefer ephemeral key exchange for forward secrecy, and never hardcode keys in source code, firmware images, or default configuration.
+### Stateful signatures: LMS, HSS and XMSS
 
-### Memory security
+Each one-time key may sign once. Signing two messages with the same one-time key breaks the scheme.
 
-Secrets are vulnerable while they are in memory, even if they are encrypted at rest. Bugs, crash dumps, debug tooling, and accidental telemetry can expose key material or plaintext. For C and systems-level code, memory discipline is a first-class security control.
+- The signer state must be written to non-volatile storage before the signature leaves the device. The LMS API refuses to sign without a persistence callback.
+- Never restore a private key from a backup or clone it to a second device.
+- `NOXTLS_RETURN_KEY_EXHAUSTED` means the key has no one-time keys left. Plan the key capacity for the life of the product.
 
-Minimize the in-memory lifetime of secrets and wipe sensitive buffers immediately after use. Avoid unnecessary copies of key material, and pass references or opaque handles where practical. Disable core dumps and similar diagnostics on systems that process secrets in production. Use static and dynamic analysis to detect buffer misuse and undefined behavior, and ensure logs, crash reports, and telemetry redact secret-containing fields by default.
+See [LMS](./api/lms.md) and [XMSS](./api/xmss.md). For firmware signing under CNSA 2.0 see [CNSA 2.0 firmware integration](./cnsa2-firmware-integration.md).
 
-## Build and deployment
+### Post-quantum algorithms
 
-Build and release choices have direct security impact. Compiler warnings, sanitizer coverage, and reproducible release processes help prevent vulnerable artifacts from reaching production. Security hardening should be applied consistently across CI and local release workflows.
+- ML-KEM, ML-DSA and SLH-DSA follow the published FIPS standards. HQC follows the HQC team's v5.1.0 specification, and its FIPS standard is pending. Falcon follows the round 3 specification, and its FIPS standard is also pending.
+- The HQC groups in TLS 1.3 and DTLS 1.3 use private-use codepoints `0xFE50` to `0xFE58`. Both peers must agree on that mapping, and it can change when codepoints are assigned.
+- Falcon signing uses constant-time software IEEE-754 arithmetic from 0.4.0.
+- During a migration, prefer a hybrid group such as X25519 with ML-KEM, so that the session stays protected if either component fails.
 
-Build with warnings enabled and fix or document any suppressions. For additional hardening, consider `-DWARNINGS_AS_ERRORS=ON`, release builds with optimizations, and removal of debug symbols from production binaries when operationally appropriate.
+See the [post-quantum overview](./quantum-crypto.md).
 
-For API details, see the [Crypto API](/docs/api).
+### Legacy algorithms
 
-## Security reporting and lifecycle
+MD4, MD5, SHA-1, DES, 3DES and RC4 exist for interoperability with old formats and peers. Do not use them in new designs. TLS 1.0 and TLS 1.1 are off by default and, when built, use only CBC suites with MD5 or SHA-1 signatures. The two TLS 1.2 legacy switches re-enable CBC, static-RSA and SHA-1. Each one restores a known weakness, including the CBC padding-oracle class.
 
-- Use private reporting channels for suspected vulnerabilities.
-- Include affected version(s), deployment context, and minimal reproduction data in reports.
-- Prepare coordinated fixes across code, tests, and docs/release notes.
-- Publish mitigations and affected-range guidance once patches are available.
+### Side channels
 
-See:
+`NOXTLS_SIDECHANNEL_PROFILE` controls secret-dependent timing in the software ciphers and comparisons. The `performance` profile uses lookup tables indexed by secret data and is not safe where an attacker can measure cache timing or share the CPU. The [configuration reference](./configuration-guide.md#side-channel-profiles) lists what each profile selects.
 
-- [Security Reporting](/docs/security-reporting)
-- [Release Notes](/docs/release-notes)
+Limits of the profile:
+
+- It covers the symmetric ciphers and secret comparisons. Big-number and elliptic-curve code have their own hardening.
+- Power and electromagnetic analysis are out of scope for the software implementations. Use a hardware accelerator with countermeasures, or a secure element, when the attacker can probe the device.
+- A hardware accelerator port inherits the timing behaviour of the hardware.
+
+### Secrets in memory
+
+- Contexts are wiped when they are freed. Call the matching free function on every path, including error paths.
+- The AES block core and the X25519 ladder overwrite the stack they used, because compilers spill secret state there.
+- Use `noxtls_secure_zero()` for your own key buffers. A plain `memset()` before a buffer goes out of scope can be removed by the compiler.
+- With build-time sized memory, the handshake region is wiped and released when the handshake completes. See [Static memory](./static-memory.md).
+
+### Debugging features
+
+- The key log (`NOXTLS_FEATURE_KEYLOG=1`) writes TLS 1.3 traffic secrets to a file. Anyone with that file can decrypt the captured sessions. Never enable it in a production build.
+- The record dump (`NOXTLS_TLS_RECORD_DUMP=1`) writes record bytes to a file.
+- `noxtls_debug_printf()` output does not include secrets or traffic keys at any level, but it does include handshake messages, which contain certificates and identities.
+
+### Secure elements
+
+With an ATECC608, the device private key never leaves the chip and ECDHE can run inside it. The chip does not protect the session keys, which are in MCU RAM for the life of the connection. See [ATECC608 secure element](./atecc608-secure-element.md).
+
+## Known limitations
+
+- NoxTLS is not validated or certified under FIPS 140, Common Criteria, ISO 26262 or IEC 61508. MISRA C:2025 status is documented in [MISRA C:2025](./misra-c.md).
+- There is no internal locking. Thread safety depends on the rules in [Threading](./guides/threading.md).
+- The TLS 1.2 server session caches are process-global and are not covered by the DRBG lock.
+- Certificate revocation requires CRLs that your application fetches and supplies. The library does not fetch CRLs or OCSP responses over the network.
+- No resistance to power analysis or fault injection is claimed for the software implementations.
+
+## Build recommendations
+
+- Build release firmware with `NOXTLS_DEBUG_PRINTF_STDIO=OFF`, `NOXTLS_FEATURE_KEYLOG=0` and `NOXTLS_TLS_RECORD_DUMP=0`. All three are the defaults.
+- Keep `NOXTLS_SIDECHANNEL_PROFILE` at `balanced` or `constant_time_strict`.
+- Compile out what you do not use. A feature that is not built cannot be negotiated or attacked. See [Footprint tuning](./guides/footprint-tuning.md).
+- Use `-DWARNINGS_AS_ERRORS=ON` in CI, and run the unit tests in the configuration you ship.
+- For a CNSA 2.0 deployment, set the mode to `NOXTLS_TLS13_CNSA2_STRICT` with `noxtls_tls_connection_set_cnsa2_mode()`, or build the `cnsa2_tls13` profile.
+
+## Staying current
+
+Security fixes ship in normal releases and are summarized in the [release notes](./release-notes.md). Each release with security fixes has its own page:
+
+- [Security fixes in 0.4.0](./security-fixes-0.4.0.md)
+- [Security fixes in 0.3.0](./security-fixes-0.3.0.md)

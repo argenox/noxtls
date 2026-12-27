@@ -1,7 +1,7 @@
 ---
 sidebar_position: 15
 title: TLS 1.0
-description: "NoxTLS TLS 1.0 C API reference for embedded TLS, DTLS, and cryptography."
+description: "NoxTLS TLS 1.0 API reference: legacy wrappers over the TLS 1.2 context, with the security limits of TLS 1.0."
 ---
 
 # TLS 1.0
@@ -26,43 +26,119 @@ TLS 1.0 CBC uses the last ciphertext block of the previous record as the next IV
 
 Alias of `tls12_context_t` specialized for TLS 1.0 operation.
 
+## Header and enablement
+
+Header: `noxtls_tls10.h`. The functions exist only when the library is built with `NOXTLS_FEATURE_TLS10=1`. It is off by default.
+
 ## API
+
+Every function is a thin wrapper over the TLS 1.2 function of the same name and returns the same codes. The configuration setters of the [TLS 1.2 API](./tls12.md) apply to a `tls10_context_t` unchanged, because it is the same type.
 
 ### Core lifecycle and I/O
 
-- `noxtls_tls10_context_init`
-- `noxtls_tls10_context_free`
-- `noxtls_tls10_connect`
-- `noxtls_tls10_accept`
-- `noxtls_tls10_send`
-- `noxtls_tls10_recv`
-- `noxtls_tls10_close`
+#### `noxtls_tls10_context_init`
+
+```c
+noxtls_return_t noxtls_tls10_context_init(tls10_context_t *ctx, tls_role_t role);
+```
+
+Initialize a context for TLS 1.0. `role` is `TLS_ROLE_CLIENT` or `TLS_ROLE_SERVER`. Set I/O callbacks on `ctx->base.base` before the handshake.
+
+**Returns:** as [noxtls_tls12_context_init_with_version](./tls12.md#noxtls_tls12_context_init_with_version).
+
+#### `noxtls_tls10_context_free`
+
+```c
+noxtls_return_t noxtls_tls10_context_free(tls10_context_t *ctx);
+```
+
+Free the context and wipe its secrets.
+
+**Returns:** as [noxtls_tls12_context_free](./tls12.md#noxtls_tls12_context_free).
+
+#### `noxtls_tls10_connect`
+
+```c
+noxtls_return_t noxtls_tls10_connect(tls10_context_t *ctx);
+```
+
+Run the client handshake.
+
+**Returns:** as [noxtls_tls12_connect](./tls12.md#noxtls_tls12_connect).
+
+#### `noxtls_tls10_accept`
+
+```c
+noxtls_return_t noxtls_tls10_accept(tls10_context_t *ctx);
+```
+
+Run the server handshake. Set the server certificate and key first.
+
+**Returns:** as [noxtls_tls12_accept](./tls12.md#noxtls_tls12_accept).
+
+#### `noxtls_tls10_send`
+
+```c
+noxtls_return_t noxtls_tls10_send(tls10_context_t *ctx, const uint8_t *data, uint32_t len);
+```
+
+Send `len` bytes of application data.
+
+**Returns:** as [noxtls_tls12_send](./tls12.md#noxtls_tls12_send).
+
+#### `noxtls_tls10_recv`
+
+```c
+noxtls_return_t noxtls_tls10_recv(tls10_context_t *ctx, uint8_t *data, uint32_t *len);
+```
+
+Receive application data. `len` is the buffer capacity on entry and the bytes read on return.
+
+**Returns:** as [noxtls_tls12_recv](./tls12.md#noxtls_tls12_recv).
+
+#### `noxtls_tls10_close`
+
+```c
+noxtls_return_t noxtls_tls10_close(tls10_context_t *ctx);
+```
+
+Send `close_notify`.
+
+**Returns:** as [noxtls_tls12_close](./tls12.md#noxtls_tls12_close).
 
 ### Client handshake steps
 
-- `noxtls_tls10_send_client_hello`
-- `noxtls_tls10_recv_server_hello`
-- `noxtls_tls10_recv_certificate`
-- `noxtls_tls10_recv_server_key_exchange`
-- `noxtls_tls10_recv_server_hello_done`
-- `noxtls_tls10_send_client_key_exchange`
-- `noxtls_tls10_send_change_cipher_spec`
-- `noxtls_tls10_send_finished`
-- `noxtls_tls10_recv_change_cipher_spec`
-- `noxtls_tls10_recv_finished`
+Called in this order by the connect function. Each takes the context and returns `noxtls_return_t`.
+
+```c
+noxtls_return_t noxtls_tls10_send_client_hello(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_server_hello(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_certificate(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_server_key_exchange(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_server_hello_done(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_client_key_exchange(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_change_cipher_spec(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_finished(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_change_cipher_spec(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_finished(tls10_context_t *ctx);
+```
 
 ### Server handshake steps
 
-- `noxtls_tls10_recv_client_hello`
-- `noxtls_tls10_send_server_hello`
-- `noxtls_tls10_send_certificate`
-- `noxtls_tls10_send_server_key_exchange`
-- `noxtls_tls10_send_server_hello_done`
-- `noxtls_tls10_recv_client_key_exchange`
-- `noxtls_tls10_recv_change_cipher_spec_client`
-- `noxtls_tls10_recv_finished_client`
-- `noxtls_tls10_send_change_cipher_spec_server`
-- `noxtls_tls10_send_finished_server`
+Called in this order by the accept function. Each takes the context and returns `noxtls_return_t`.
 
-For shared structures and record constants, see [TLS (common)](/docs/api/tls).
+```c
+noxtls_return_t noxtls_tls10_recv_client_hello(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_server_hello(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_certificate(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_server_key_exchange(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_server_hello_done(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_client_key_exchange(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_change_cipher_spec_client(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_recv_finished_client(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_change_cipher_spec_server(tls10_context_t *ctx);
+noxtls_return_t noxtls_tls10_send_finished_server(tls10_context_t *ctx);
+```
+
+For shared structures and record constants, see [TLS (common)](./tls.md).
 

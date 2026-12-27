@@ -1,7 +1,6 @@
 ---
-sidebar_position: 11
 title: STM32WB5x Hardware Backend
-description: "NoxTLS documentation: the STM32WB55 (P-NUCLEO-WB55) AES1, PKA and RNG backend, its HSEM locking against the CPU2 wireless stack, and the settings an application must provide."
+description: "The STM32WB55 (P-NUCLEO-WB55) AES1, PKA and RNG backend, its HSEM locking against the CPU2 wireless stack, and the settings an application must provide."
 ---
 
 # STM32WB5x hardware backend

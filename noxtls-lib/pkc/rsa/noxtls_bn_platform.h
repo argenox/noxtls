@@ -57,16 +57,48 @@ typedef struct {
     noxtls_bn_platform_mod_exp_fn  mod_exp;
 } noxtls_bn_platform_ops_t;
 
-/** Register hooks (NULL clears). Only one provider at a time. */
+/**
+ * @brief Register platform big-integer hooks for modular reduction and modular exponentiation.
+ *
+ * @details Only one provider is active at a time. The big-integer code in noxtls_bignum.c tries the
+ * registered hook first and falls back to the portable C implementation when the hook is absent
+ * or returns NOXTLS_RETURN_NOT_SUPPORTED. Not thread safe: register once at startup before any
+ * PKC call.
+ * @param[in] ops Hook table, or NULL to clear the registration. Either member may be NULL. The
+ *            pointer is stored, not copied: the table must stay valid until it is cleared.
+ */
 void noxtls_bn_platform_register(const noxtls_bn_platform_ops_t *ops);
 
-/** Dispatch helpers used from noxtls_bignum.c */
+/**
+ * @brief Dispatch a modular reduction to the registered platform hook (used by noxtls_bignum.c).
+ *
+ * @param[out] out Receives dividend mod modulus, modulus_len bytes, big-endian.
+ * @param[in] dividend Dividend, big-endian.
+ * @param[in] dividend_len Length of dividend in bytes.
+ * @param[in] modulus Modulus, big-endian.
+ * @param[in] modulus_len Length of modulus in bytes.
+ * @return The hook result, or NOXTLS_RETURN_NOT_SUPPORTED when no mod hook is registered. On
+ *         NOXTLS_RETURN_NOT_SUPPORTED the caller uses the portable implementation.
+ */
 noxtls_return_t noxtls_bn_platform_try_mod(uint8_t *out,
                                            const uint8_t *dividend,
                                            uint32_t dividend_len,
                                            const uint8_t *modulus,
                                            uint32_t modulus_len);
 
+/**
+ * @brief Dispatch a modular exponentiation to the registered platform hook (used by noxtls_bignum.c).
+ *
+ * @param[out] out Receives base^exponent mod modulus, modulus_len bytes, big-endian.
+ * @param[in] base Base, modulus_len bytes, big-endian.
+ * @param[in] exponent Exponent, big-endian. May be secret: a hook used for private-key operations
+ *            must be constant time.
+ * @param[in] exponent_len Length of exponent in bytes.
+ * @param[in] modulus Modulus, big-endian.
+ * @param[in] modulus_len Length of modulus in bytes.
+ * @return The hook result, or NOXTLS_RETURN_NOT_SUPPORTED when no mod_exp hook is registered. On
+ *         NOXTLS_RETURN_NOT_SUPPORTED the caller uses the portable implementation.
+ */
 noxtls_return_t noxtls_bn_platform_try_mod_exp(uint8_t *out,
                                                const uint8_t *base,
                                                const uint8_t *exponent,

@@ -296,10 +296,12 @@ static noxtls_return_t sha3_init_common(noxtls_sha3_ctx_t * ctx, noxtls_hash_alg
 }
 
 /**
- * @brief Initialize SHA3-224
+ * @brief Start a new SHA3-224 computation (FIPS 202).
  *
- * @param ctx SHA-3 context
- * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
+ * @details Zeroes the context and selects a rate of 144 bytes and a 28-byte digest. Call it
+ * again to reuse the context for another message.
+ * @param[out] ctx Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
  */
 noxtls_return_t noxtls_sha3_224_init(noxtls_sha3_ctx_t * ctx)
 {

@@ -27,7 +27,7 @@ Built as part of the main project when `BUILD_APPLICATIONS` is ON:
 ```bash
 cmake -B build
 cmake --build build
-# Executable: build/applications/base64/base64 (or base64.exe on Windows)
+# Executable: binary/noxtls-base64 (noxtls-base64.exe on Windows)
 ```
 
 ## Usage

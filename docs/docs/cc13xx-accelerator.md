@@ -1,7 +1,6 @@
 ---
-sidebar_position: 10
 title: CC13xx Accelerator Callbacks
-description: "NoxTLS documentation: selecting and binding the CC13xx AES and P-256 accelerator callback ports, and the concurrency contract."
+description: "Selecting and binding the CC13xx AES, P-256 and X25519 accelerator callback ports, and the concurrency contract."
 ---
 
 # CC13xx accelerator callbacks

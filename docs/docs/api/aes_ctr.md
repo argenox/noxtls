@@ -1,44 +1,96 @@
 ---
 sidebar_position: 5
-title: AES CTR
-description: "NoxTLS AES CTR C API reference for embedded TLS, DTLS, and cryptography."
+title: "AES CTR"
+description: "AES CTR C API reference for NoxTLS: functions, parameters and return values."
 ---
 
 # AES CTR
 
-AES CTR (Counter mode) turns the block cipher into a stream cipher: a counter block (typically built from a nonce and an incrementing value) is encrypted to produce a keystream block, which is XORed with the plaintext. No padding is required—plaintext can be any length. Encryption and decryption are the same operation, and blocks can be processed in parallel or in random order.
+AES-CTR (Counter mode, NIST SP 800-38A) encrypts a 16-byte counter block to produce a keystream and XORs it with the data. There is no padding, and the same function encrypts and decrypts.
 
-**How it works:**  
-- A 16-byte counter block is formed (e.g. nonce in the high bytes, counter in the low bytes).  
-- Each counter value is encrypted to produce 16 bytes of keystream, which are XORed with the next 16 bytes of plaintext.  
-- The counter is incremented for each block; it must never repeat for the same key.  
-- Decryption is identical: same keystream XOR with ciphertext.
+## Header and build flags
 
-**Security implications:**  
-CTR provides confidentiality and hides patterns, but **nonce/IV must never repeat** under the same key. Reusing (key, nonce) lets an attacker XOR two ciphertexts and recover plaintext. CTR does **not** provide authentication; use an AEAD (e.g. AES-GCM) or Encrypt-then-MAC. Prevent counter overflow (e.g. do not encrypt more than 2^32 blocks per nonce if the counter is 32 bits).
+```c
+#include "noxtls_aes.h"
+```
 
-**Recommended use cases:**  
-- Streaming or arbitrary-length data without padding (e.g. disk encryption, protocols that need random access).  
-- When you need parallel or random-access decryption and will add authentication separately.
+| Item | Value |
+|---|---|
+| CMake options | `NOXTLS_CFG_FEATURE_AES` (default ON), `NOXTLS_CFG_FEATURE_AES_CTR` (default ON) |
+| CMake target | `noxtls_encryption` |
+| Return type | `noxtls_return_t`, see [return codes](./return_codes.md) |
 
-**Prefer** AES-GCM or ChaCha20-Poly1305 for most applications; use raw CTR only when you need its structure and combine it with a MAC.
+Each key size has its own switch: `NOXTLS_CFG_FEATURE_AES_128`, `NOXTLS_CFG_FEATURE_AES_192`, `NOXTLS_CFG_FEATURE_AES_256` (all default ON). A call with a disabled key size returns `NOXTLS_RETURN_NOT_SUPPORTED`.
 
-### When to use
+## Sizes and types
 
-- **Streaming or arbitrary-length data** where you need confidentiality without padding (e.g. disk encryption, some protocols).
-- **Parallel or random access:** CTR mode allows encrypting/decrypting any block without processing previous blocks, which can help performance and random-access scenarios.
+| Item | Size |
+|---|---|
+| Key | 16, 24 or 32 bytes, selected with `NOXTLS_AES_128_BIT`, `NOXTLS_AES_192_BIT` or `NOXTLS_AES_256_BIT` |
+| Block | `NOXTLS_AES_BLOCK_LENGTH` = 16 bytes |
+| Counter block (`iv`) | 16 bytes, required. The whole block is incremented as a 128-bit big-endian integer after each 16 bytes of data. |
+| Input | Any length. |
+| Output | Same length as the input. May be the input buffer (in place). |
 
-### What to be careful of
+There is one function, `noxtls_aes_encrypt_ctr`. Call it again with the same key and counter block to decrypt. For data that arrives in chunks, use the streaming interface on the [AES](./aes.md) page with `NOXTLS_AES_CTR`.
 
-- **Nonce/IV must never repeat.** Reusing the same (key, nonce/IV) for two messages is catastrophic: an attacker can XOR the two ciphertexts and recover plaintext. Use a unique nonce per encryption (e.g. counter, or random with enough bits that collision is negligible).
-- **No authentication.** CTR does not detect tampering. Flipping bits in ciphertext flips the same bits in plaintext. Always use an AEAD (e.g. AES-GCM) or a separate MAC (Encrypt-then-MAC) for authenticated encryption.
-- **Counter overflow.** The IV/nonce is typically 16 bytes; the top bytes are often used as a block counter. Ensure the counter never wraps for a single key (do not encrypt more than 2^32 blocks per key/nonce if the counter is 32 bits).
+## Example
 
-### Practical deployment
+```c
+/* AES-128-CTR encrypt and decrypt. First block checked against NIST SP 800-38A F.5.1. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "noxtls_aes.h"
 
-- Prefer **AES-GCM** or **ChaCha20-Poly1305** for most use cases; they provide authentication and avoid nonce-reuse pitfalls in a single API.
-- If using raw CTR: (1) use a 96- or 128-bit nonce and a counter that never repeats; (2) combine with a MAC (e.g. Encrypt-then-MAC with HMAC-SHA256) and verify before decrypting; (3) enforce a maximum message length per (key, nonce) to prevent counter wrap.
-- Good for disk or storage encryption where the “sector index” is the nonce and each sector is encrypted once.
+int main(void)
+{
+    static const uint8_t key[16] = {
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+        0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c };
+    /* Initial counter block. Never reuse a (key, counter block) pair. */
+    static const uint8_t counter[16] = {
+        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff };
+    static const uint8_t msg[21] = {
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
+        0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        'h', 'e', 'l', 'l', 'o' };
+    static const uint8_t expected_block0[16] = {
+        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26,
+        0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d, 0xb6, 0xce };
+    uint8_t cipher[sizeof(msg)];
+    uint8_t plain[sizeof(msg)];
+
+    /* Any length works: no padding. */
+    if (noxtls_aes_encrypt_ctr(key, msg, sizeof(msg), counter, cipher, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (memcmp(cipher, expected_block0, 16) != 0) {
+        return 1;
+    }
+    /* CTR decryption is the same call with the same key and counter block. */
+    if (noxtls_aes_encrypt_ctr(key, cipher, sizeof(cipher), counter, plain, NOXTLS_AES_128_BIT) != NOXTLS_RETURN_SUCCESS) {
+        return 1;
+    }
+    if (memcmp(plain, msg, sizeof(msg)) != 0) {
+        return 1;
+    }
+    printf("AES-128-CTR ok\n");
+    return 0;
+}
+```
+
+## Security notes
+
+- A (key, counter block) pair must never be used twice. Two messages encrypted with overlapping counter ranges reveal the XOR of their plaintexts.
+- A common layout is a per-message nonce in the leading 8 to 12 bytes and a block counter that starts at zero in the trailing bytes. A message of n bytes consumes ceil(n / 16) counter values.
+- CTR does not detect modification. Flipping a ciphertext bit flips the same plaintext bit. Add [HMAC](./hmac.md) or [AES-CMAC](./aes_cmac.md) over the nonce and ciphertext, or use [AES GCM](./aes_gcm.md).
+
+## See also
+
+- [AES](./aes.md) for the streaming interface and shared types
+- [AES GCM](./aes_gcm.md) for CTR with built-in authentication
 
 ## API
 
@@ -48,16 +100,18 @@ CTR provides confidentiality and hides patterns, but **nonce/IV must never repea
 noxtls_return_t noxtls_aes_encrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-AES Encrypt in CTR Mode  Counter Mode: A counter is encrypted to produce a keystream, which is XORed with the plaintext. Supports arbitrary-length data.
+Encrypt or decrypt with AES-CTR (NIST SP 800-38A section 6.5).
+
+CTR is its own inverse: call the same function with the same key and counter block to decrypt. The whole 16-byte counter block is incremented as one 128-bit big-endian integer after each block. Any length is accepted and no padding is used. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
 
 **Parameters:**
 
-- `key` — is a pointer to the encryption key
-- `data` — is a pointer to the plaintext to be encrypted
-- `data_len` — is the length of the plaintext in bytes
-- `iv` — is the Initialization Vector (16 bytes) used as the initial counter. Required.
-- `output` — is the output buffer where the encrypted plaintext will be placed
-- `type` — is the AES variant, 128, 192, 256
+- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
+- `data` (in): Input (plaintext or ciphertext), data_len bytes.
+- `data_len` (in): Length of data in bytes.
+- `iv` (in): 16-byte initial counter block. Required. A (key, counter block) pair must never be reused, including the counter ranges consumed by earlier messages.
+- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
+- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
 
-**Returns:** [noxtls_return_t](/docs/api/return_codes): [NOXTLS_RETURN_SUCCESS](/docs/api/return_codes) on success; otherwise a specific [return code](/docs/api/return_codes).
+**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data, output or iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
 

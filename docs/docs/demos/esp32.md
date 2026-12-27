@@ -1,7 +1,7 @@
 ---
 sidebar_position: 1
 title: ESP32
-description: Run NoxTLS on ESP32 with ESP-IDF, hardware acceleration, and benchmark examples.
+description: Use NoxTLS on ESP32 chips with ESP-IDF. Add the component, enable hardware acceleration, and build the HTTPS server example.
 keywords:
   - esp32
   - esp-idf
@@ -10,120 +10,125 @@ keywords:
   - embedded
 ---
 
-# NoxTLS ESP32 Support
+# ESP32
 
-NoxTLS provides robust fast TLS and cryptographic capabilities for ESP32 and other Espressif microcontrollers through a dedicated ESP-IDF component. The library is designed for portability, efficient resource use, and hardware acceleration on supported ESP chips.
+NoxTLS runs on Espressif chips as an ESP-IDF component. The component adds the library to your project, connects the hardware random number generator as the entropy source, and can use the AES, SHA, ECC and big-number accelerators of the chip.
 
-With ESP-IDF integration, NoxTLS enables secure communications with TLS 1.3, TLS 1.2, and DTLS (Datagram TLS), supporting a broad set of cipher suites, modern algorithms (AES-GCM, ChaCha20-Poly1305, ECDHE, Ed25519/Ed448, X25519/X448), and X.509 certificate handling.
-
-**Key features and benefits:**
-
-- **ESP-IDF compatibility:** Works with ESP-IDF 5.x and 6.x, supporting all mainstream ESP32 variations (ESP32, S2, S3, C3, C2, C5, C6, C61).
-- **Hardware acceleration:** Utilizes chip-specific accelerators for significant performance improvements in AES, SHA-256, ECC, and ECDSA, while retaining portable fallbacks for unsupported operations.
-- **Compact and configurable:** Feature selection is highly customizable via Kconfig or project-local `noxtls_config.h`, letting you optimize for footprint and memory constraints.
-- **Reference examples:** In-tree ESP-IDF examples (benchmark, TLS client/server, etc.) demonstrate setup, acceleration, and integration with ESP-IDF build tooling.
-- **Component registry:** NoxTLS is available via the ESP Component Registry, enabling simple integration into projects via `idf.py` and manifest (`idf_component.yml`).
-
-This makes NoxTLS an excellent choice for secure embedded applications requiring high assurance, performance, and maintainability on ESP32 hardware, from IoT products to development and test tools.
-
-
-## NoxTLS ESP32 Component
-
-NoxTLS integrates with **ESP-IDF** as an extra component. On ESP32 targets the library can use on-chip accelerators for AES, SHA-256, ECC, and ECDSA when enabled in your build.
+The component manifest lists the targets `esp32`, `esp32s2`, `esp32s3`, `esp32c2`, `esp32c3`, `esp32c5`, `esp32c6`, `esp32c61` and `esp32p4`. They are not equally tested. The [ESP-IDF port README](https://github.com/argenox/noxtls/blob/master/ports/esp-idf/README.md) has the current status of each target.
 
 ## Prerequisites
 
-- [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/) installed (v5.x to v6.0.1 and above)
-- USB serial port for `idf.py flash monitor`
-- Target chip selected with `idf.py set-target` (e.g. `esp32`, `esp32s3`)
+- ESP-IDF 5.0 or newer. The port is tested with 5.5 and 6.0.1.
+- A board and a USB serial connection for `idf.py flash monitor`.
 
+## Add NoxTLS to a project
 
-## HTTPS Server Demo
+1. Add the dependency. Either run:
 
-The NoxTLS repository includes a full-featured **HTTPS server demo** designed for ESP32 and other supported targets using ESP-IDF. This application demonstrates modern TLS 1.3 server mode (with fallback to TLS 1.2), certificate/key provisioning, and secure HTTP endpoint delivery with TLS diagnostics.
+   ```bash
+   idf.py add-dependency "argenox/noxtls^0.4.0"
+   ```
 
-**Location:**  
-[`applications/https_server`](../../../applications/https_server/README.md)
+   or add it to the `idf_component.yml` of your main component:
 
-**Key features of the demo:**
-- Listens for incoming HTTPS connections using NoxTLS on your selected ESP32 variant
-- Supports standard TLS 1.3 cipher suites, including AES-GCM and ChaCha20-Poly1305, with on-chip acceleration if available
-- Accepts configurable certificate and private key files (PEM or DER), enabling both ECDSA and RSA authentication
-- Diagnostic webpage includes negotiated cipher, protocol, and handshake details, showcasing NoxTLS library output
-- Start/stop via ESP-IDF project console (`idf.py flash monitor`)
+   ```yaml
+   dependencies:
+     argenox/noxtls: "^0.4.0"
+   ```
 
-**See demo build and usage details in [applications/https_server/README.md](../../../applications/https_server/README.md)**
+2. Enable the library in `sdkconfig.defaults` or `idf.py menuconfig`:
 
-This README includes step-by-step instructions for compiling, flashing, configuring network/port, and supplying certificates and private keys suited for your ESP32 board and network.
+   ```ini
+   CONFIG_NOXTLS=y
+   CONFIG_NOXTLS_PROFILE_DEFAULT=y
+   CONFIG_NOXTLS_USE_ESP_ENTROPY=y
+   ```
 
+3. Include the headers you use. There is no umbrella header.
 
-### Add NoxTLS as a component to your project
+   ```c
+   #include "noxtls_common.h"
+   #include "noxtls_esp_idf.h"
+   #include "noxtls_tls_common.h"
+   #include "noxtls_tls13.h"
+   ```
 
-The easiest way to integrate NoxTLS to your project is to use the [NoxTLS ESP Component](https://components.espressif.com/components/argenox/noxtls) from the ESP-IDF Registry
+4. Select features and buffer sizes under Component config, NoxTLS in `menuconfig`. The options mirror the macros in [`noxtls_config.h`](https://github.com/argenox/noxtls/blob/master/noxtls_config.h). The [Configuration reference](../configuration-guide.md) describes them.
 
-1. **Create (or update) `idf_component.yml` in your ESP-IDF project root:**
+With `CONFIG_NOXTLS_USE_ESP_ENTROPY=y` the component registers the entropy source before `app_main()` runs. You can also call `noxtls_esp_idf_init()` yourself.
 
-    ```yaml
-    dependencies:
-      argenox/noxtls: "^0.2.61"
-    ```
+Keep `CONFIG_NOXTLS_PROFILE_DEFAULT=y` for applications that use TLS and turn off individual features instead of selecting a narrower profile. The port README explains this limitation.
 
-    This instructs ESP-IDF to fetch and integrate NoxTLS automatically at build time.
+## Run the HTTPS server example
 
-2. **(Re)configure your project:**
+The example is in [`ports/esp-idf/examples/https_server`](https://github.com/argenox/noxtls/tree/master/ports/esp-idf/examples/https_server). It connects to Wi-Fi, listens on a TCP port, completes a TLS 1.3 handshake with each client and returns a page that shows the negotiated cipher suite. It is the example that is tested on hardware. The other examples in that directory are still in development.
 
-    ```bash
-    idf.py reconfigure
-    ```
+1. Put a certificate and key in the `certs/` directory of the example. The files in the repository are placeholders. The [example README](https://github.com/argenox/noxtls/blob/master/ports/esp-idf/examples/https_server/README.md) has the commands. It recommends an Ed25519 key, because a software ECDSA P-256 signature can take seconds on some chips.
 
-3. **Include NoxTLS headers and link as needed:**
+2. Set the target and the Wi-Fi credentials:
 
-    ```c
-    #include <noxtls/noxtls.h>
-    // Use library as described in the main API docs
-    ```
+   ```bash
+   cd ports/esp-idf/examples/https_server
+   idf.py set-target esp32s3
+   idf.py menuconfig
+   ```
 
-4. **Configure features:**  
-   Provide a project-local `noxtls_config.h` (copy from [example](https://github.com/argenox/noxtls/blob/main/noxtls_config.h)), or set options using Kconfig menu (`idf.py menuconfig`) if available.
+   The settings are in the menu NoxTLS HTTPS server example. The listen port is `CONFIG_NOXTLS_HTTPS_SERVER_PORT`, 8443 by default.
 
-For more, see the [ESP Registry page](https://components.espressif.com/components/argenox/noxtls) and the in-tree component [README](../../../ports/esp-idf/README.md).
+3. Build, flash and watch the log:
 
+   ```bash
+   idf.py build flash monitor
+   ```
 
-Provide a project-local `noxtls_config.h` (or use Kconfig-generated settings) to trim features for flash and RAM — see [Configuration Guide](../configuration-guide).
+4. When the log shows the IP address and the listening port, connect from a computer on the same network:
 
+   ```bash
+   curl -k https://DEVICE_IP:8443/
+   ```
 
+   `-k` skips certificate verification in curl, which is acceptable for a first test with a self-signed certificate. To verify the device instead, pass its certificate with `--cacert`.
 
-## ESP32 acceleration (default)
+## Hardware acceleration
 
-NoxTLS is built by default to use accelerataion components that are available. When building for ESP-IDF, PKC and AES paths will link:
+| Option | Effect |
+|--------|--------|
+| `CONFIG_NOXTLS_ESP_HW_AES` | AES block operations on the AES peripheral |
+| `CONFIG_NOXTLS_ESP_HW_SHA` | SHA-224 and SHA-256 on the SHA peripheral |
+| `CONFIG_NOXTLS_ESP_HW_ECC` | P-256 point multiplication on the ECC peripheral |
+| `CONFIG_NOXTLS_ESP_HW_ECDSA` | ECDSA uses the ECC hardware path |
+| `CONFIG_NOXTLS_ESP_HW_MPI` | P-256 modular arithmetic on the big-number accelerator. Needs `CONFIG_MBEDTLS_HARDWARE_MPI=y` in the application configuration |
 
-- `noxtls_esp32_aes_accel.c` — hardware GCM/AES where supported
-- `noxtls_esp32_sha256_accel.c` — hardware SHA with size thresholds
-- `noxtls_esp32_ecc_accel.c` / `noxtls_esp32_ecdsa_accel.c` — MPI and ECDSA helpers
-- `noxtls_esp32_bignum_mpi.c` — big-number acceleration
+Kconfig enables the AES and SHA options only on chips that have the peripheral. When a peripheral is missing, the library uses its C implementation:
 
-These are selected automatically when the ESP-IDF build defines the appropriate SoC capabilities. Portable fallbacks remain if a primitive is unavailable.
+- `esp32c2` and `esp32h2` have no AES hardware.
+- `esp32s3` and `esp32c3` have no ECC peripheral.
+- `esp32c6` has P-256 ECC offload.
 
-## TLS / network on ESP32
+Do not pin the hardware options in a shared `sdkconfig.defaults` for a project that builds for several targets. Let `idf.py set-target` apply the defaults, or use a file per target such as `sdkconfig.defaults.esp32s3`. Run `idf.py fullclean build` after you change the target.
 
-Use ESP-IDF **lwIP** sockets (or your network stack) to send and receive TLS records. NoxTLS does not replace lwIP; wire `send`/`recv` (or the TLS transport callbacks) to your socket handles after `connect` or `accept`.
+The backends are the `noxtls_esp32_*.c` files in `ports/esp-idf/target/esp32/`.
 
-For development:
+## TLS on ESP32
 
-1. Prove crypto with the in-tree benchmark firmware.
-2. Add TLS client or server logic using the same APIs as on the host ([TLS component](../tls)).
-3. Trim `noxtls_config.h` to the cipher suites and protocol versions you ship.
+The TLS code is the same as on a host. Write the send and receive callbacks on lwIP sockets and follow [Your first TLS client](../start-here/tls-client.md) or [Your first TLS server](../start-here/https-server.md). Three points are specific to a device:
+
+- Time. Certificate validity checks use `time()`. Start SNTP or set the RTC before the first handshake that verifies a certificate.
+- Trust anchors. Embed the CA certificates the device must trust and install them as the trust store.
+- Stack. The example runs TLS in the main task with a 24 KB stack (`CONFIG_ESP_MAIN_TASK_STACK_SIZE=24576`) and allocates each `tls13_context_t` on the heap.
+
+To reduce RAM, lower the record and handshake buffer sizes as shown in the port README.
 
 ## Troubleshooting
 
-| Symptom | Suggestion |
-|---------|------------|
-| Component not found | Verify `EXTRA_COMPONENT_DIRS` path to `noxtls/ports/esp-idf` |
-| Flash size warning | Align `sdkconfig` flash size with your module (see benchmark notes in internal perf logs) |
-| Task watchdog during long AES loops | Expected on heavy benchmarks; increase WDT timeout or yield in test loops |
+| Symptom | Cause and fix |
+|---------|---------------|
+| The NoxTLS component is not found | For a build inside the NoxTLS repository, check that `EXTRA_COMPONENT_DIRS` points to `ports/esp-idf`. For a standalone project, check the dependency in `idf_component.yml` and run `idf.py reconfigure`. |
+| Undefined references at link time after you select a profile | Select `CONFIG_NOXTLS_PROFILE_DEFAULT=y` and turn features off one by one. |
+| The handshake fails with code 1 and the client has closed the connection | The client timed out while the device computed a signature. Use an Ed25519 certificate. |
+| The task watchdog fires during a handshake or a benchmark | Raise `CONFIG_ESP_TASK_WDT_TIMEOUT_S`, then run `idf.py fullclean build`. |
+| Certificate verification fails on a certificate that is valid | The clock is not set. Start SNTP before the handshake. |
 
-## Related guides
+## Next step
 
-- [Port NoxTLS to Your Platform](../start-here/port-to-platform)
-- [Run DTLS on Embedded Devices](../start-here/dtls-embedded)
-- [Host Computer](./host-computer) — validate algorithms before flashing
+Read [Port to your platform](../start-here/port-to-platform.md) for the memory, entropy and time hooks in detail.
