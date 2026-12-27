@@ -855,7 +855,7 @@ static int psk_ticket_expired(int64_t issued_at, uint32_t lifetime, int64_t now)
 {
     int expired = 0;
     if((issued_at >= 0) && (now >= 0)) {
-        if((now < issued_at) || ((uint64_t)(now - issued_at) > (uint64_t)lifetime)) {
+        if((now < issued_at) || (((uint64_t)now - (uint64_t)issued_at) > (uint64_t)lifetime)) {
             expired = 1;
         }
     }
@@ -1038,8 +1038,10 @@ noxtls_return_t tls13_psk_ticket_store_get(const uint8_t *ticket_id,
         uint32_t gen_before = e->generation;
         uint32_t gen_after = 0U;
 
-        if (((gen_before & 1U) != 0U) || (e->resumption_psk_len == 0U) ||
-            (noxtls_ct_equal(e->ticket_id, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) == 0)) {
+        if (((gen_before & 1U) != 0U) || (e->resumption_psk_len == 0U)) {
+            continue;
+        }
+        if (noxtls_ct_equal(e->ticket_id, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) == 0) {
             continue;
         }
         noxtls_copy_u8(id_copy, sizeof(id_copy), e->ticket_id, sizeof(id_copy));
@@ -1059,11 +1061,16 @@ noxtls_return_t tls13_psk_ticket_store_get(const uint8_t *ticket_id,
         lifetime = e->lifetime;
         gen_after = e->generation;
 
-        if ((gen_after == gen_before) &&
-            (out->resumption_psk_len != 0U) && (out->resumption_psk_len <= TLS13_PSK_RESUMPTION_PSK_MAX) &&
-            (out->ticket_nonce_len <= TLS13_PSK_SERVER_NONCE_LEN) &&
-            (noxtls_ct_equal(id_copy, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) != 0) &&
-            (noxtls_ct_equal(binding_copy, binding, (size_t)TLS13_PSK_TICKET_BINDING_LEN) != 0)) {
+        int entry_match = ((gen_after == gen_before) &&
+                           (out->resumption_psk_len != 0U) && (out->resumption_psk_len <= TLS13_PSK_RESUMPTION_PSK_MAX) &&
+                           (out->ticket_nonce_len <= TLS13_PSK_SERVER_NONCE_LEN)) ? 1 : 0;
+        if (entry_match != 0) {
+            entry_match = (noxtls_ct_equal(id_copy, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) != 0) ? 1 : 0;
+        }
+        if (entry_match != 0) {
+            entry_match = (noxtls_ct_equal(binding_copy, binding, (size_t)TLS13_PSK_TICKET_BINDING_LEN) != 0) ? 1 : 0;
+        }
+        if (entry_match != 0) {
             if (psk_ticket_expired(issued_at, lifetime, now) != 0) {
                 psk_ticket_entry_wipe(e);
             } else {
@@ -1105,9 +1112,10 @@ void tls13_psk_ticket_store_remove(const uint8_t *ticket_id, uint32_t id_len)
     noxtls_drbg_shared_lock();
     for (i = 0U; i < TLS13_PSK_TICKET_STORE_MAX; i += 1U) {
         psk_ticket_entry_t *e = &psk_ticket_store.entries[i];
-        if ((e->resumption_psk_len != 0U) &&
-            (noxtls_ct_equal(e->ticket_id, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) != 0)) {
-            psk_ticket_entry_wipe(e);
+        if (e->resumption_psk_len != 0U) {
+            if (noxtls_ct_equal(e->ticket_id, ticket_id, (size_t)TLS13_PSK_TICKET_ID_LEN) != 0) {
+                psk_ticket_entry_wipe(e);
+            }
         }
     }
     noxtls_drbg_shared_unlock();

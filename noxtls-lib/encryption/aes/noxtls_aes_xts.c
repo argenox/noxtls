@@ -279,9 +279,10 @@ noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
 {
     uint32_t klen = aes_xts_key_len(type);
 
-    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
-        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U)) {
+        if (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
     }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_ENCRYPT);
 }
@@ -301,9 +302,10 @@ noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
 {
     uint32_t klen = aes_xts_key_len(type);
 
-    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
-        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U)) {
+        if (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
     }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_DECRYPT);
 }

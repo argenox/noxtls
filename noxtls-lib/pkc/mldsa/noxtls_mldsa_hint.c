@@ -38,7 +38,11 @@ int32_t noxtls_mldsa_power2round(int32_t a, int32_t *a0)
 {
     int32_t a1 = (a + ((int32_t)1 << (NOXTLS_MLDSA_D - 1U)) - 1) >> NOXTLS_MLDSA_D;
 
-    *a0 = a - (int32_t)((uint32_t)a1 << NOXTLS_MLDSA_D);
+    {
+        uint32_t high = (uint32_t)a1 << NOXTLS_MLDSA_D;
+
+        *a0 = a - (int32_t)high;
+    }
     return a1;
 }
 
@@ -87,8 +91,8 @@ static uint32_t mldsa_hint_ct_barrier_u32(uint32_t v)
 uint32_t noxtls_mldsa_make_hint(int32_t a0, int32_t a1, int32_t gamma2)
 {
     /* Branchless equivalent of: (a0 > gamma2) || (a0 < -gamma2) || ((a0 == -gamma2) && (a1 != 0)) */
-    uint32_t gt = ((uint32_t)(gamma2 - a0) >> 31U) & 1U;
-    uint32_t sum = (uint32_t)(a0 + gamma2);
+    uint32_t gt = (((uint32_t)gamma2 - (uint32_t)a0) >> 31U) & 1U;
+    uint32_t sum = (uint32_t)a0 + (uint32_t)gamma2;
     uint32_t lt = (sum >> 31U) & 1U;
     uint32_t eq_neg = 1U ^ (((sum | (0U - sum)) >> 31U) & 1U);
     uint32_t ua1 = (uint32_t)a1;

@@ -103,7 +103,9 @@ void noxtls_mldsa_poly_shiftl(noxtls_mldsa_poly_t *p)
     uint32_t i = 0U;
 
     for(i = 0U; i < NOXTLS_MLDSA_N; i += 1U) {
-        p->coeff[i] = (int32_t)((uint32_t)p->coeff[i] << NOXTLS_MLDSA_D);
+        uint32_t shifted = (uint32_t)p->coeff[i] << NOXTLS_MLDSA_D;
+
+        p->coeff[i] = (int32_t)shifted;
     }
 }
 
@@ -137,7 +139,7 @@ uint32_t noxtls_mldsa_poly_chknorm(const noxtls_mldsa_poly_t *p, int32_t bound)
     if((bound <= 0) || (bound > ((NOXTLS_MLDSA_Q - 1) / 8))) {
         return 1U;
     }
-    bound_m1 = (uint32_t)(bound - 1);
+    bound_m1 = (uint32_t)bound - 1U;
     /* Scan all 256 coefficients branchlessly with no early exit (NX-B24). */
     for(i = 0U; i < NOXTLS_MLDSA_N; i += 1U) {
         uint32_t c = (uint32_t)p->coeff[i];

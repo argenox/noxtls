@@ -159,7 +159,7 @@ static int ecc_modulus_is_secp256r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp384r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp521r1(const uint8_t *p, uint32_t size);
 static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, uint32_t size, uint32_t field);
-static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size, uint8_t *tmp);
+static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size, uint8_t *tmp2n);
 #define ECC_FE_P384 1U
 #define ECC_FE_P521 2U
 
@@ -206,9 +206,14 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
      * reduction or the verification product must never be mistaken for a
      * valid inverse (or for a non-invertible input). Constant-time mod/inv (NX-B26). */
     scratch.one[size - 1U] = 0x01U;
-    if((ecc_modulus_is_secp256r1(p, size) != 0) ||
-       (ecc_modulus_is_secp384r1(p, size) != 0) ||
-       (ecc_modulus_is_secp521r1(p, size) != 0)) {
+    int fast_field = ecc_modulus_is_secp256r1(p, size);
+    if(fast_field == 0) {
+        fast_field = ecc_modulus_is_secp384r1(p, size);
+    }
+    if(fast_field == 0) {
+        fast_field = ecc_modulus_is_secp521r1(p, size);
+    }
+    if(fast_field != 0) {
         rc = ecc_mul_mod(scratch.a_mod, a, scratch.one, p, size, scratch.prod);
     } else {
         rc = noxtls_bn_mod_ct(scratch.a_mod, a, size, p, size);
@@ -238,8 +243,10 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
         }
         if(inverse_rc == NOXTLS_RETURN_SUCCESS) {
             rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
-            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
-                verified = 1;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0) {
+                    verified = 1;
+                }
             }
         }
     }
@@ -250,8 +257,10 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
         if(rc == NOXTLS_RETURN_SUCCESS) {
             rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
         }
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
-            verified = 1;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0) {
+                verified = 1;
+            }
         }
     }
 
@@ -1048,7 +1057,7 @@ static int ecc_point_equal(const ecc_point_t *p1, const ecc_point_t *p2, uint32_
     /* Both coordinates are always compared in full, in constant time. */
     int x_eq = noxtls_ct_equal(p1->x, p2->x, (size_t)size);
     int y_eq = noxtls_ct_equal(p1->y, p2->y, (size_t)size);
-    return ((x_eq & y_eq) != 0) ? 1 : 0;
+    return (((uint32_t)x_eq & (uint32_t)y_eq) != 0U) ? 1 : 0;
 }
 
 /**
@@ -1087,7 +1096,7 @@ static uint8_t ecc_ct_is_zero_bytes(const uint8_t *buf, uint32_t len)
 static void ecc_cond_select(uint8_t *out, const uint8_t *src1, const uint8_t *src2, uint32_t len, uint8_t b)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t mask = (uint8_t)ecc_ct_barrier_u32(0U - (uint32_t)(b & 1U));
+    uint8_t mask = (uint8_t)ecc_ct_barrier_u32(0U - ((uint32_t)b & 1U));
     uint32_t i = 0U;
     for(i = 0U; i < len; i += 1U) {
         out[i] = (uint8_t)(src2[i] ^ (mask & (src1[i] ^ src2[i])));
@@ -1411,9 +1420,11 @@ static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 
     /* Pass 1 carry propagation (carry in [-5, +7]). */
     for(i = 0U; i < 8U; i += 1U) {
-        uint64_t shifted = (uint64_t)(t[i] + carry) + bias;
+        int64_t sum = t[i] + carry;
+        uint64_t shifted = (uint64_t)sum + bias;
+        uint64_t high = shifted >> 32U;
         w[i] = (uint32_t)shifted;
-        carry = (int64_t)(shifted >> 32U) - 16LL;
+        carry = (int64_t)high - 16LL;
     }
 
     /* Fold carry * 2^256 == carry * (2^224 - 2^192 - 2^96 + 1) mod p.
@@ -1429,9 +1440,11 @@ static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 
     carry2 = 0;
     for(i = 0U; i < 8U; i += 1U) {
-        uint64_t shifted = (uint64_t)(t[i] + carry2) + bias;
+        int64_t sum = t[i] + carry2;
+        uint64_t shifted = (uint64_t)sum + bias;
+        uint64_t high = shifted >> 32U;
         w2[i] = (uint32_t)shifted;
-        carry2 = (int64_t)(shifted >> 32U) - 16LL;
+        carry2 = (int64_t)high - 16LL;
     }
 
     /* If carry2 < 0 (-p < S1 < 0): add p once so result is in (0, p). */
@@ -1819,6 +1832,8 @@ static void p521_fe_mul(uint8_t *out, const uint8_t *a, const uint8_t *b)
 #define P384_PROD_LIMBS 24U
 /* Bias making every carry-propagation input non-negative (|word sum| < 2^37). */
 #define P384_CARRY_BIAS ((int64_t)1 << 40)
+/** P384_CARRY_BIAS divided by 2^32. */
+#define P384_CARRY_BIAS_HIGH ((int64_t)1 << 8)
 
 static const uint8_t s_p384_prime_be[P384_FE_BYTES] = {
     0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
@@ -1882,9 +1897,11 @@ static int64_t p384_carry_words(uint32_t r[P384_FE_LIMBS], const int64_t acc[P38
     uint32_t i;
 
     for(i = 0U; i < P384_FE_LIMBS; i += 1U) {
-        const uint64_t u = (uint64_t)(acc[i] + carry + P384_CARRY_BIAS);
+        const int64_t sum = acc[i] + carry + P384_CARRY_BIAS;
+        const uint64_t u = (uint64_t)sum;
+        const uint64_t high = u >> 32U;
         r[i] = (uint32_t)(u & 0xFFFFFFFFU);
-        carry = (int64_t)(u >> 32U) - (P384_CARRY_BIAS >> 32U);
+        carry = (int64_t)high - P384_CARRY_BIAS_HIGH;
     }
     return carry;
 }
@@ -2158,6 +2175,8 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 rc = ecc_mod_add(out, t, t, p, size);/* out = 8*a */
             }
+        } else {
+            /* MISRA 15.7: doubling failed; rc is handled below. */
         }
         noxtls_secure_zero(t, size);
         if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -2800,8 +2819,8 @@ noxtls_return_t noxtls_ecc_point_add(ecc_point_t *result, const ecc_point_t *p1,
         ecc_cond_select(temp2, temp1, temp2, size, y2_zero);
     }
 
-    if((noxtls_ct_equal(p1->x, p2->x, (size_t)size) &
-        noxtls_ct_equal(p1->y, temp2, (size_t)size)) != 0) {
+    if(((uint32_t)noxtls_ct_equal(p1->x, p2->x, (size_t)size) &
+        (uint32_t)noxtls_ct_equal(p1->y, temp2, (size_t)size)) != 0U) {
         /* Result is point at infinity */
         (void)noxtls_bn_zero(result->x, size);
         (void)noxtls_bn_zero(result->y, size);
@@ -4489,8 +4508,15 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
 #endif
 
 #if ECC_P256_USE_LOW_RAM_VERIFY
-    if(ecc_curve_is_secp256r1(curve) &&
-       ecc_point_equal(point1, &curve->G, size)) {
+    int g_first = 0;
+    int g_second = 0;
+    if(ecc_curve_is_secp256r1(curve) != 0) {
+        g_first = ecc_point_equal(point1, &curve->G, size);
+        if(g_first == 0) {
+            g_second = ecc_point_equal(point2, &curve->G, size);
+        }
+    }
+    if(g_first != 0) {
         rc = p256_ecc_point_muladd_low_ram(result, scalar1, scalar2,
                                            point2, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -4499,8 +4525,7 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
         if(rc != NOXTLS_RETURN_NOT_ENOUGH_MEMORY) {
             return rc;
         }
-    } else if(ecc_curve_is_secp256r1(curve) &&
-              ecc_point_equal(point2, &curve->G, size)) {
+    } else if(g_second != 0) {
         rc = p256_ecc_point_muladd_low_ram(result, scalar2, scalar1,
                                            point1, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -5129,6 +5154,8 @@ noxtls_return_t noxtls_ecc_key_import_private(ecc_key_t *key, ecc_curve_t curve_
         } else if((noxtls_ecc_curve_order_size(key->curve) == size) &&
                   (noxtls_bn_cmp(key->d, key->curve->n, size) >= 0)) {
             rc = NOXTLS_RETURN_INVALID_PARAM;
+        } else {
+            /* MISRA 15.7: the scalar passed the range checks. */
         }
     }
 

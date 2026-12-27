@@ -724,12 +724,18 @@ static noxtls_return_t x509_ecdsa_sig_parse_strict(const uint8_t *sig, uint32_t 
 
     if((sig != NULL) && (sig_len > 0U) && (r != NULL) && (r_len != NULL) && (s != NULL) && (s_len != NULL)) {
         end = &sig[sig_len];
-        if((asn1_get_tag(&ptr, end, 0x30U) == NOXTLS_RETURN_SUCCESS) &&
-           (asn1_get_bounded_length(&ptr, end, &seq_len) == NOXTLS_RETURN_SUCCESS) &&
+        noxtls_return_t parse_rc = asn1_get_tag(&ptr, end, 0x30U);
+        if(parse_rc == NOXTLS_RETURN_SUCCESS) {
+            parse_rc = asn1_get_bounded_length(&ptr, end, &seq_len);
+        }
+        if((parse_rc == NOXTLS_RETURN_SUCCESS) &&
            (seq_len > 0U) && (x509_bytes_remaining(ptr, end) == (size_t)seq_len)) {
             seq_end = &ptr[seq_len];
-            if((asn1_get_integer(&ptr, seq_end, r, r_len) == NOXTLS_RETURN_SUCCESS) &&
-               (asn1_get_integer(&ptr, seq_end, s, s_len) == NOXTLS_RETURN_SUCCESS) &&
+            parse_rc = asn1_get_integer(&ptr, seq_end, r, r_len);
+            if(parse_rc == NOXTLS_RETURN_SUCCESS) {
+                parse_rc = asn1_get_integer(&ptr, seq_end, s, s_len);
+            }
+            if((parse_rc == NOXTLS_RETURN_SUCCESS) &&
                ((uintptr_t)ptr == (uintptr_t)seq_end) &&
                (x509_der_uint_is_minimal(r, *r_len) != 0) &&
                (x509_der_uint_is_minimal(s, *s_len) != 0)) {
@@ -794,7 +800,7 @@ static noxtls_return_t noxtls_x509_slhdsa_param_from_oid(const uint8_t *oid,
     if((last < 0x14U) || (last > 0x1FU)) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    *param = (noxtls_slhdsa_param_t)((uint32_t)NOXTLS_SLHDSA_SHA2_128S + (uint32_t)(last - 0x14U));
+    *param = (noxtls_slhdsa_param_t)((uint32_t)NOXTLS_SLHDSA_SHA2_128S + ((uint32_t)last - 0x14U));
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
@@ -841,9 +847,14 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
     }
 
     if(key_bytes > 64U) {
-        if((noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, key_ptr, key_bytes) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, tmp) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t hash_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        if(hash_rc == NOXTLS_RETURN_SUCCESS) {
+            hash_rc = noxtls_sha1_update(&ctx, key_ptr, key_bytes);
+        }
+        if(hash_rc == NOXTLS_RETURN_SUCCESS) {
+            hash_rc = noxtls_sha1_finish(&ctx, tmp);
+        }
+        if(hash_rc != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_FAILED;
         } else {
             key_ptr = tmp;
@@ -857,14 +868,29 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
             opad[i] ^= key_ptr[i];
         }
 
-        if((noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, ipad, 64) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, msg, msg_len) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, mac) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, opad, 64) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, mac, SHA1_OUT_LEN) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, mac) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t hmac_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, ipad, 64);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, msg, msg_len);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_finish(&ctx, mac);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, opad, 64);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, mac, SHA1_OUT_LEN);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_finish(&ctx, mac);
+        }
+        if(hmac_rc != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_FAILED;
         }
     }
@@ -1275,8 +1301,10 @@ static int x509_validate_dn_rdns(const uint8_t *rdns, uint32_t rdns_len)
             }
             ap = atv;
             ae = &atv[atv_len];
-            if((asn1_get_oid_span(&ap, ae, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_any_tlv(&ap, ae, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(asn1_get_oid_span(&ap, ae, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+                return 0;
+            }
+            if((asn1_get_any_tlv(&ap, ae, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
                ((uintptr_t)ap != (uintptr_t)ae)) {
                 return 0;
             }
@@ -1305,8 +1333,10 @@ static int x509_ext_oid_seen_before(const uint8_t *list_start, const uint8_t *it
                               &prev_val, &prev_val_len, &step) != NOXTLS_RETURN_SUCCESS) {
             return 1;
         }
-        if((step == X509_EXT_STEP_ITEM) && (oid_equal(prev_oid, prev_oid_len, oid, oid_len) != 0)) {
-            return 1;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(oid_equal(prev_oid, prev_oid_len, oid, oid_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -1487,8 +1517,10 @@ static noxtls_return_t x509_nc_split(const uint8_t *val, uint32_t val_len,
                         const uint8_t *rdns = NULL;
                         uint32_t rdns_len = 0U;
                         if((asn1_get_tlv_span(&dp, &base[base_len], 0x30U, &rdns, &rdns_len) != NOXTLS_RETURN_SUCCESS) ||
-                           ((uintptr_t)dp != (uintptr_t)(&base[base_len])) ||
-                           (x509_validate_dn_rdns(rdns, rdns_len) == 0)) {
+                           ((uintptr_t)dp != (uintptr_t)(&base[base_len]))) {
+                            return NOXTLS_RETURN_BAD_DATA;
+                        }
+                        if(x509_validate_dn_rdns(rdns, rdns_len) == 0) {
                             return NOXTLS_RETURN_BAD_DATA;
                         }
                     }
@@ -1497,6 +1529,39 @@ static noxtls_return_t x509_nc_split(const uint8_t *val, uint32_t val_len,
         }
     }
     return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Check for an extension that is recognized but whose policy semantics are not enforced.
+ * @internal
+ *
+ * @param[in] oid extnID content octets.
+ * @param[in] oid_len Length of @p oid.
+ * @return 1 for certificatePolicies, cRLDistributionPoints, policyConstraints or inhibitAnyPolicy, 0 otherwise.
+ */
+static int x509_ext_oid_is_unenforced_policy(const uint8_t *oid, uint32_t oid_len)
+{
+    /* id-ce-certificatePolicies = 2.5.29.32 */
+    static const uint8_t x509p_oid_certificate_policies[] = { 0x55U, 0x1DU, 0x20U };
+    /* id-ce-cRLDistributionPoints = 2.5.29.31 */
+    static const uint8_t x509p_oid_crl_distribution_points[] = { 0x55U, 0x1DU, 0x1FU };
+    /* id-ce-policyConstraints = 2.5.29.36 */
+    static const uint8_t x509p_oid_policy_constraints[] = { 0x55U, 0x1DU, 0x24U };
+    /* id-ce-inhibitAnyPolicy = 2.5.29.54 */
+    static const uint8_t x509p_oid_inhibit_any_policy[] = { 0x55U, 0x1DU, 0x36U };
+    int match = 0;
+
+    match = oid_equal(oid, oid_len, x509p_oid_certificate_policies, sizeof(x509p_oid_certificate_policies));
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_crl_distribution_points, sizeof(x509p_oid_crl_distribution_points));
+    }
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_policy_constraints, sizeof(x509p_oid_policy_constraints));
+    }
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_inhibit_any_policy, sizeof(x509p_oid_inhibit_any_policy));
+    }
+    return match;
 }
 
 /**
@@ -1521,14 +1586,6 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
     static const uint8_t x509p_oid_authority_key_id[] = { 0x55U, 0x1DU, 0x23U };
     /* id-ce-subjectKeyIdentifier = 2.5.29.14 */
     static const uint8_t x509p_oid_subject_key_id[] = { 0x55U, 0x1DU, 0x0EU };
-    /* id-ce-certificatePolicies = 2.5.29.32 */
-    static const uint8_t x509p_oid_certificate_policies[] = { 0x55U, 0x1DU, 0x20U };
-    /* id-ce-cRLDistributionPoints = 2.5.29.31 */
-    static const uint8_t x509p_oid_crl_distribution_points[] = { 0x55U, 0x1DU, 0x1FU };
-    /* id-ce-policyConstraints = 2.5.29.36 */
-    static const uint8_t x509p_oid_policy_constraints[] = { 0x55U, 0x1DU, 0x24U };
-    /* id-ce-inhibitAnyPolicy = 2.5.29.54 */
-    static const uint8_t x509p_oid_inhibit_any_policy[] = { 0x55U, 0x1DU, 0x36U };
     /* id-kp OIDs (Extended Key Usage): 1.3.6.1.5.5.7.3.x */
     static const uint8_t x509p_oid_kp_server_auth[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x03U, 0x01U };
     static const uint8_t x509p_oid_kp_client_auth[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x03U, 0x02U };
@@ -1609,8 +1666,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t san_seq_len = 0U;
                 const uint8_t *gn_ptr = NULL;
                 const uint8_t *gn_end = NULL;
-                if((seen_san != 0) ||
-                   (asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(seen_san != 0) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)san_ptr != (uintptr_t)san_end) ||
                    (san_seq_len == 0U)) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -1637,8 +1696,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t bs_len = 0U;
                 /* Presence is recorded whatever the value decodes to; an undecodable value or a
                  * duplicate extension rejects the certificate (RFC 5280 4.2). */
-                if(((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) ||
-                   (asn1_get_tlv_span(&ku_ptr, ku_end, 0x03U, &bs, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&ku_ptr, ku_end, 0x03U, &bs, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)ku_ptr != (uintptr_t)ku_end) || (bs_len < 1U) || (bs[0] > 7U) ||
                    ((bs_len == 1U) && (bs[0] != 0U))) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -1677,8 +1738,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t bc_seq_len = 0U;
                 /* BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER (0..MAX) OPTIONAL }.
                  * A duplicate or undecodable extension rejects the certificate. */
-                if((cert->basic_constraints_ca != -1) ||
-                   (asn1_get_tlv_span(&bc_ptr, bc_end, 0x30U, &bc_seq, &bc_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(cert->basic_constraints_ca != -1) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&bc_ptr, bc_end, 0x30U, &bc_seq, &bc_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)bc_ptr != (uintptr_t)bc_end)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
@@ -1726,8 +1789,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t eku_seq_len = 0U;
                 /* Presence is recorded even when no listed purpose is recognized: a present EKU then
                  * grants none of the X509_EKU_* purposes. Malformed or duplicate EKU rejects. */
-                if(((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) ||
-                   (asn1_get_tlv_span(&eku_ptr, eku_end, 0x30U, &eku_seq, &eku_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&eku_ptr, eku_end, 0x30U, &eku_seq, &eku_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)eku_ptr != (uintptr_t)eku_end)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
@@ -1757,8 +1822,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 /* RFC 5280 Section 4.2.1.1: AKI MUST be non-critical and well-formed. */
                 const uint8_t *kid = NULL;
                 uint8_t kid_len = 0U;
-                if((ext_critical != 0) ||
-                   (x509_parse_aki_value(val_data, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS)) {
+                if(ext_critical != 0) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if(x509_parse_aki_value(val_data, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 cert->authority_key_id = kid;
@@ -1769,8 +1836,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 const uint8_t *ski_end = &val_data[val_len];
                 const uint8_t *ski_data = NULL;
                 uint32_t ski_len = 0U;
-                if((ext_critical != 0) || (val_len == 0U) ||
-                   (asn1_get_octet_string(&ski_ptr, ski_end, &ski_data, &ski_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((ext_critical != 0) || (val_len == 0U)) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_octet_string(&ski_ptr, ski_end, &ski_data, &ski_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)ski_ptr != (uintptr_t)ski_end) ||
                    (ski_len == 0U) || (ski_len > X509_KEY_ID_MAX_LEN)) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -1784,12 +1853,14 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 const uint8_t *nc_excl = NULL;
                 uint32_t nc_perm_len = 0U;
                 uint32_t nc_excl_len = 0U;
-                if(((cert->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) != 0U) ||
-                   (x509_nc_split(val_data, val_len, &nc_perm, &nc_perm_len, &nc_excl, &nc_excl_len) != NOXTLS_RETURN_SUCCESS)) {
+                if((cert->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if(x509_nc_split(val_data, val_len, &nc_perm, &nc_perm_len, &nc_excl, &nc_excl_len) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 cert->ext_flags = (uint8_t)(cert->ext_flags | X509_EXT_FLAG_NAME_CONSTRAINTS);
-            } else if((oid_equal(ext_oid, ext_oid_len, x509p_oid_certificate_policies, sizeof(x509p_oid_certificate_policies)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_crl_distribution_points, sizeof(x509p_oid_crl_distribution_points)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_policy_constraints, sizeof(x509p_oid_policy_constraints)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_inhibit_any_policy, sizeof(x509p_oid_inhibit_any_policy)) != 0)) {
+            } else if(x509_ext_oid_is_unenforced_policy(ext_oid, ext_oid_len) != 0) {
                 /*
                  * These extensions are recognized, but their policy semantics are not
                  * enforced here. Critical instances must fail closed.
@@ -1897,17 +1968,20 @@ noxtls_return_t noxtls_x509_san_iter_next(noxtls_x509_san_iter_t *iter, uint8_t 
                                    &val_data, &val_len, &step) != NOXTLS_RETURN_SUCCESS) ||
                (step == X509_EXT_STEP_END)) {
                 iter->ext_next = NULL;
-            } else if((step == X509_EXT_STEP_ITEM) &&
-                      (oid_equal(ext_oid, ext_oid_len, s_x509_oid_subject_alt_name, sizeof(s_x509_oid_subject_alt_name)) != 0)) {
-                const uint8_t *san_ptr = val_data;
-                const uint8_t *san_seq = NULL;
-                uint32_t san_seq_len = 0U;
-                if(asn1_get_sequence(&san_ptr, &val_data[val_len], &san_seq, &san_seq_len) == NOXTLS_RETURN_SUCCESS) {
-                    iter->gn_next = san_seq;
-                    iter->gn_end = &san_seq[san_seq_len];
+            } else if(step == X509_EXT_STEP_ITEM) {
+                if(oid_equal(ext_oid, ext_oid_len, s_x509_oid_subject_alt_name, sizeof(s_x509_oid_subject_alt_name)) != 0) {
+                    const uint8_t *san_ptr = val_data;
+                    const uint8_t *san_seq = NULL;
+                    uint32_t san_seq_len = 0U;
+                    if(asn1_get_sequence(&san_ptr, &val_data[val_len], &san_seq, &san_seq_len) == NOXTLS_RETURN_SUCCESS) {
+                        iter->gn_next = san_seq;
+                        iter->gn_end = &san_seq[san_seq_len];
+                    }
+                } else {
+                    /* MISRA 15.7: not a subjectAltName extension */
                 }
             } else {
-                /* MISRA 15.7: not a subjectAltName extension */
+                /* MISRA 15.7: skipped extension */
             }
         }
     }
@@ -2137,8 +2211,11 @@ static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t
         uint32_t set_len = 0U;
 
         /* RelativeDistinguishedName ::= SET OF AttributeTypeAndValue */
-        if((asn1_get_tag(&dn_ptr, dn_end, 0x31U) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_bounded_length(&dn_ptr, dn_end, &set_len) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t set_rc = asn1_get_tag(&dn_ptr, dn_end, 0x31U);
+        if(set_rc == NOXTLS_RETURN_SUCCESS) {
+            set_rc = asn1_get_bounded_length(&dn_ptr, dn_end, &set_len);
+        }
+        if(set_rc != NOXTLS_RETURN_SUCCESS) {
             break;
         }
         set_ptr = dn_ptr;
@@ -2158,15 +2235,19 @@ static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t
                 break;
             }
             atv_end = &atv[atv_len];
-            if((asn1_get_oid_span(&atv, atv_end, &attr_oid, &attr_oid_len) != NOXTLS_RETURN_SUCCESS) ||
-               (oid_equal(attr_oid, attr_oid_len, x509_oid_common_name, (uint32_t)sizeof(x509_oid_common_name)) == 0) ||
+            if(asn1_get_oid_span(&atv, atv_end, &attr_oid, &attr_oid_len) != NOXTLS_RETURN_SUCCESS) {
+                continue;
+            }
+            if((oid_equal(attr_oid, attr_oid_len, x509_oid_common_name, (uint32_t)sizeof(x509_oid_common_name)) == 0) ||
                (x509_bytes_remaining(atv, atv_end) < 2U)) {
                 continue;
             }
             value_tag = atv[0];
             atv = &atv[1];
-            if((x509_cn_value_tag_ok(value_tag) == 0) ||
-               (asn1_get_bounded_length(&atv, atv_end, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(x509_cn_value_tag_ok(value_tag) == 0) {
+                continue;
+            }
+            if((asn1_get_bounded_length(&atv, atv_end, &value_len) != NOXTLS_RETURN_SUCCESS) ||
                (value_len == 0U) || (value_len > X509_CN_HOSTNAME_MAX) || (x509_bytes_have_nul(atv, value_len) != 0)) {
                 continue;
             }
@@ -2219,7 +2300,7 @@ static int x509_parse_ipv4_literal(const uint8_t *s, uint32_t len, uint8_t out[4
             if((digits == 1U) && (value == 0U)) {
                 ok = 0;  /* leading zero (ambiguous octal form) */
             } else {
-                value = (value * 10U) + (uint32_t)(s[i] - (uint8_t)'0');
+                value = (value * 10U) + ((uint32_t)s[i] - (uint32_t)'0');
                 digits += 1U;
                 if((digits > 3U) || (value > 255U)) {
                     ok = 0;
@@ -2240,11 +2321,11 @@ static uint32_t x509_hex_digit(uint8_t c)
 {
     uint32_t v = 16U;
     if((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) {
-        v = (uint32_t)(c - (uint8_t)'0');
+        v = (uint32_t)c - (uint32_t)'0';
     } else if((c >= (uint8_t)'a') && (c <= (uint8_t)'f')) {
-        v = (uint32_t)(c - (uint8_t)'a') + 10U;
+        v = ((uint32_t)c - (uint32_t)'a') + 10U;
     } else if((c >= (uint8_t)'A') && (c <= (uint8_t)'F')) {
-        v = (uint32_t)(c - (uint8_t)'A') + 10U;
+        v = ((uint32_t)c - (uint32_t)'A') + 10U;
     } else {
         /* MISRA 15.7: not a hex digit */
     }
@@ -2292,7 +2373,10 @@ static int x509_parse_ipv6_literal(const uint8_t *s, uint32_t len, uint8_t out[1
         if((i < len) && (s[i] == (uint8_t)'.')) {
             /* Embedded IPv4 in the last 32 bits. */
             uint8_t v4[4];
-            if((nbytes > 12U) || (x509_parse_ipv4_literal(&s[start], len - start, v4) == 0)) {
+            if(nbytes > 12U) {
+                return 0;
+            }
+            if(x509_parse_ipv4_literal(&s[start], len - start, v4) == 0) {
                 return 0;
             }
             words[nbytes] = v4[0];
@@ -2432,9 +2516,10 @@ noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_
                 uint32_t name_len = 0U;
                 if(noxtls_x509_san_iter_next(&iter, &type, &name, &name_len, &has_entry) != NOXTLS_RETURN_SUCCESS) {
                     has_entry = 0;
-                } else if((has_entry != 0) && (type == NOXTLS_X509_SAN_IP) && (name_len == ip_len) &&
-                          (noxtls_ct_memcmp(name, ip_addr, (size_t)ip_len) == 0)) {
-                    return NOXTLS_RETURN_SUCCESS;
+                } else if((has_entry != 0) && (type == NOXTLS_X509_SAN_IP) && (name_len == ip_len)) {
+                    if(noxtls_ct_memcmp(name, ip_addr, (size_t)ip_len) == 0) {
+                        return NOXTLS_RETURN_SUCCESS;
+                    }
                 } else {
                     /* MISRA 15.7: keep scanning */
                 }
@@ -2569,7 +2654,11 @@ static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const 
             /* MISRA 15.7: unreachable, caller verified tag */
         }
         cert->validity_flags = (uint8_t)(cert->validity_flags | present);
-        if((tag_len_ok != 0) && (x509_asn1_time_to_epoch(p, time_len, &seconds) == NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t time_rc = NOXTLS_RETURN_BAD_DATA;
+        if(tag_len_ok != 0) {
+            time_rc = x509_asn1_time_to_epoch(p, time_len, &seconds);
+        }
+        if(time_rc == NOXTLS_RETURN_SUCCESS) {
             if(is_not_before != 0) {
                 cert->not_before_time = seconds;
             } else {
@@ -2635,8 +2724,10 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
         const uint8_t *curve_ptr = spki_alg_ptr;
         const uint8_t *curve = NULL;
         uint32_t curve_len = 0U;
-        if((*spki_alg_ptr != 0x06U) ||
-           (asn1_get_oid_span(&curve_ptr, spki_alg_end, &curve, &curve_len) != NOXTLS_RETURN_SUCCESS) ||
+        if(*spki_alg_ptr != 0x06U) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if((asn1_get_oid_span(&curve_ptr, spki_alg_end, &curve, &curve_len) != NOXTLS_RETURN_SUCCESS) ||
            ((uintptr_t)curve_ptr != (uintptr_t)spki_alg_end)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
@@ -2644,8 +2735,10 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
         cert->ecc_curve_oid_len = (uint8_t)curve_len;
     }
 
-    if((asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_bounded_length(&spki_ptr, spki_end, &public_key_len) != NOXTLS_RETURN_SUCCESS) ||
+    if(asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
+    if((asn1_get_bounded_length(&spki_ptr, spki_end, &public_key_len) != NOXTLS_RETURN_SUCCESS) ||
        (public_key_len < 2U) || (spki_ptr[0] != 0U) ||
        ((uintptr_t)(&spki_ptr[public_key_len]) != (uintptr_t)spki_end)) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -2657,12 +2750,17 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     cert->public_key_len = public_key_len;
 
 #if NOXTLS_FEATURE_ML_KEM
-    if((pkalg_len == (uint32_t)(sizeof(s_oid_mlkem_prefix) + 1U)) &&
-       (noxtls_ct_memcmp(pkalg, s_oid_mlkem_prefix, sizeof(s_oid_mlkem_prefix)) == 0) &&
+    int is_mlkem = 0;
+    if(pkalg_len == (uint32_t)(sizeof(s_oid_mlkem_prefix) + 1U)) {
+        is_mlkem = (noxtls_ct_memcmp(pkalg, s_oid_mlkem_prefix, sizeof(s_oid_mlkem_prefix)) == 0) ? 1 : 0;
+    }
+    if((is_mlkem != 0) &&
        (pkalg[sizeof(s_oid_mlkem_prefix)] >= 1U) && (pkalg[sizeof(s_oid_mlkem_prefix)] <= 3U)) {
         noxtls_mlkem_param_t mlkem_param = (noxtls_mlkem_param_t)pkalg[sizeof(s_oid_mlkem_prefix)];
-        if((cert->public_key_algorithm_params_present != 0U) ||
-           (public_key_len != noxtls_mlkem_public_key_len(mlkem_param))) {
+        if(cert->public_key_algorithm_params_present != 0U) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(public_key_len != noxtls_mlkem_public_key_len(mlkem_param)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
         cert->has_mlkem = 1U;
@@ -2674,8 +2772,11 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
 #endif
 
     /* Dispatch on the SubjectPublicKeyInfo algorithm OID, never on the key's first byte. */
-    if((oid_equal(pkalg, pkalg_len, s_oid_rsa_encryption, (uint32_t)sizeof(s_oid_rsa_encryption)) != 0) ||
-       (oid_equal(pkalg, pkalg_len, s_oid_rsassa_pss, (uint32_t)sizeof(s_oid_rsassa_pss)) != 0)) {
+    int is_rsa_key = oid_equal(pkalg, pkalg_len, s_oid_rsa_encryption, (uint32_t)sizeof(s_oid_rsa_encryption));
+    if(is_rsa_key == 0) {
+        is_rsa_key = oid_equal(pkalg, pkalg_len, s_oid_rsassa_pss, (uint32_t)sizeof(s_oid_rsassa_pss));
+    }
+    if(is_rsa_key != 0) {
         const uint8_t *pk_ptr = spki_ptr;
         const uint8_t *pk_end = &spki_ptr[public_key_len];
         const uint8_t *seq_data = NULL;
@@ -2850,8 +2951,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         {
             const uint8_t *version_end = &tbs_ptr[version_wrapper_len];
             uint32_t ver_len = 0U;
-            if((asn1_get_tag(&tbs_ptr, version_end, 0x02U) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(asn1_get_tag(&tbs_ptr, version_end, 0x02U) != NOXTLS_RETURN_SUCCESS) {
+                return NOXTLS_RETURN_CERT_PARSE_FAILED;
+            }
+            if((asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
                (ver_len != 1U) || (tbs_ptr[0] > 2U) ||
                ((uintptr_t)(&tbs_ptr[ver_len]) != (uintptr_t)version_end)) {
                 return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -2908,8 +3011,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         /* Validity ::= SEQUENCE { notBefore Time, notAfter Time }: exactly two Time values. */
         const uint8_t *validity_ptr = seq_data;
         const uint8_t *validity_end = &seq_data[seq_len];
-        if((x509_parse_validity_time(cert, &validity_ptr, validity_end, 1) != NOXTLS_RETURN_SUCCESS) ||
-           (x509_parse_validity_time(cert, &validity_ptr, validity_end, 0) != NOXTLS_RETURN_SUCCESS) ||
+        if(x509_parse_validity_time(cert, &validity_ptr, validity_end, 1) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if((x509_parse_validity_time(cert, &validity_ptr, validity_end, 0) != NOXTLS_RETURN_SUCCESS) ||
            ((uintptr_t)validity_ptr != (uintptr_t)validity_end)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
@@ -2987,8 +3092,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         if(asn1_get_sequence(&ptr, cert_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
-        if((sig_alg_len != tbs_sig_alg_len) ||
-           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
+        if(sig_alg_len != tbs_sig_alg_len) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
         sig_alg_ptr = sig_alg_data;
@@ -3375,8 +3482,10 @@ noxtls_return_t noxtls_x509_der_get_spki_algorithm(const uint8_t *der, uint32_t 
     }
     *oid = NULL;
     *oid_len = 0U;
-    if((asn1_get_tlv_span(&p, &der[der_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_tlv_span(&body, &body[body_len], 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(asn1_get_tlv_span(&p, &der[der_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
+    if(asn1_get_tlv_span(&body, &body[body_len], 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
     p = val;
@@ -3392,9 +3501,14 @@ noxtls_return_t noxtls_x509_der_get_spki_algorithm(const uint8_t *der, uint32_t 
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
     }
-    if((asn1_get_tlv_span(&p, tbs_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_tlv_span(&val, &val[val_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_oid_span(&body, &body[body_len], oid, oid_len) != NOXTLS_RETURN_SUCCESS)) {
+    noxtls_return_t span_rc = asn1_get_tlv_span(&p, tbs_end, 0x30U, &val, &val_len);
+    if(span_rc == NOXTLS_RETURN_SUCCESS) {
+        span_rc = asn1_get_tlv_span(&val, &val[val_len], 0x30U, &body, &body_len);
+    }
+    if(span_rc == NOXTLS_RETURN_SUCCESS) {
+        span_rc = asn1_get_oid_span(&body, &body[body_len], oid, oid_len);
+    }
+    if(span_rc != NOXTLS_RETURN_SUCCESS) {
         *oid = NULL;
         *oid_len = 0U;
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -3719,9 +3833,14 @@ static noxtls_hash_algos_t x509_channel_binding_hash_from_oid(const uint8_t *sig
     /* ecdsa-with-SHA1 1.2.840.10045.4.1 */
     static const uint8_t oid_ecdsa_sha1[] = {0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x01U};
 
-    if((oid_equal(sig_oid, sig_oid_len, oid_md5_rsa, (uint32_t)sizeof(oid_md5_rsa)) != 0) ||
-       (oid_equal(sig_oid, sig_oid_len, oid_sha1_rsa, (uint32_t)sizeof(oid_sha1_rsa)) != 0) ||
-       (oid_equal(sig_oid, sig_oid_len, oid_ecdsa_sha1, (uint32_t)sizeof(oid_ecdsa_sha1)) != 0)) {
+    int weak_hash = oid_equal(sig_oid, sig_oid_len, oid_md5_rsa, (uint32_t)sizeof(oid_md5_rsa));
+    if(weak_hash == 0) {
+        weak_hash = oid_equal(sig_oid, sig_oid_len, oid_sha1_rsa, (uint32_t)sizeof(oid_sha1_rsa));
+    }
+    if(weak_hash == 0) {
+        weak_hash = oid_equal(sig_oid, sig_oid_len, oid_ecdsa_sha1, (uint32_t)sizeof(oid_ecdsa_sha1));
+    }
+    if(weak_hash != 0) {
         return NOXTLS_HASH_SHA_256;
     }
     if(noxtls_x509_map_signature_algorithm(sig_oid, sig_oid_len, &mapped, &is_rsa) == NOXTLS_RETURN_SUCCESS) {
@@ -3772,9 +3891,13 @@ noxtls_return_t noxtls_x509_der_get_channel_binding_hash_algo(const uint8_t *der
         const uint8_t *body_end = &body[body_len];
         /* Skip the TBSCertificate, then read signatureAlgorithm.algorithm. */
         if((asn1_get_any_tlv(&body, body_end, &tag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-           (tag != 0x30U) ||
-           (asn1_get_tlv_span(&body, body_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_oid_span(&val, &val[val_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS)) {
+           (tag != 0x30U)) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(asn1_get_tlv_span(&body, body_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(asn1_get_oid_span(&val, &val[val_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
     }
@@ -4559,6 +4682,7 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
                   ((time_data[pos] == (uint8_t)'+') || (time_data[pos] == (uint8_t)'-'))) {
             tz_pos = pos;
         } else {
+            /* MISRA 15.7: unsupported time zone suffix */
             return NOXTLS_RETURN_BAD_DATA;
         }
         year = x509_asn1_gt_year(time_data);
@@ -4578,10 +4702,13 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
            (x509_is_ascii_digit(time_data[tz_pos + 4U]) == 0)) {
             return NOXTLS_RETURN_BAD_DATA;
         }
-        tz_h = (int32_t)((((uint32_t)time_data[tz_pos + 1U] - (uint32_t)'0') * 10U) +
-                         ((uint32_t)time_data[tz_pos + 2U] - (uint32_t)'0'));
-        tz_m = (int32_t)((((uint32_t)time_data[tz_pos + 3U] - (uint32_t)'0') * 10U) +
-                         ((uint32_t)time_data[tz_pos + 4U] - (uint32_t)'0'));
+        /* MISRA 10.8: form the unsigned value first, then convert the object. */
+        uint32_t tz_hours = (((uint32_t)time_data[tz_pos + 1U] - (uint32_t)'0') * 10U) +
+                            ((uint32_t)time_data[tz_pos + 2U] - (uint32_t)'0');
+        uint32_t tz_minutes = (((uint32_t)time_data[tz_pos + 3U] - (uint32_t)'0') * 10U) +
+                              ((uint32_t)time_data[tz_pos + 4U] - (uint32_t)'0');
+        tz_h = (int32_t)tz_hours;
+        tz_m = (int32_t)tz_minutes;
         if((tz_h > 23) || (tz_m > 59)) {
             return NOXTLS_RETURN_BAD_DATA;
         }
@@ -4622,7 +4749,7 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
         }
     }
 
-    days += (int64_t)(day - 1);
+    days += (int64_t)day - 1LL;
 
     seconds = (days * 86400LL) + ((int64_t)hour * 3600LL) + ((int64_t)minute * 60LL) + (int64_t)second + tz_offset_sec;
 
@@ -5627,8 +5754,10 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
                 uint32_t k = 0U;
                 for(k = 0U; k <= i; k += 1U) {
                     const x509_certificate_t *below = &chain->certs[k];
-                    if((k > 0U) && (x509_issuer_name_matches(below, below) != 0)) {
-                        continue;
+                    if(k > 0U) {
+                        if(x509_issuer_name_matches(below, below) != 0) {
+                            continue;
+                        }
                     }
                     if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0) != NOXTLS_RETURN_SUCCESS) {
                         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, below, NULL, 0, k);
@@ -5637,8 +5766,10 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
                 }
             }
 
-            if((issuer_is_root == 0) && (x509_issuer_name_matches(issuer, issuer) == 0)) {
-                non_self_issued += 1U;
+            if(issuer_is_root == 0) {
+                if(x509_issuer_name_matches(issuer, issuer) == 0) {
+                    non_self_issued += 1U;
+                }
             }
         }
     }
@@ -5705,9 +5836,10 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
     }
     if((lhs->raw_data != NULL) && (rhs->raw_data != NULL) &&
        (lhs->raw_data_len > 0U) && (rhs->raw_data_len > 0U)) {
-        if((lhs->raw_data_len == rhs->raw_data_len) &&
-           (noxtls_ct_memcmp(lhs->raw_data, rhs->raw_data, (size_t)lhs->raw_data_len) == 0)) {
-            same = 1;
+        if(lhs->raw_data_len == rhs->raw_data_len) {
+            if(noxtls_ct_memcmp(lhs->raw_data, rhs->raw_data, (size_t)lhs->raw_data_len) == 0) {
+                same = 1;
+            }
         }
         return same;
     }
@@ -5721,10 +5853,17 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
        (lhs->signature_algorithm_oid == NULL) || (rhs->signature_algorithm_oid == NULL)) {
         return 0;
     }
-    if((noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len) == 0) &&
-       (noxtls_ct_memcmp(lhs->signature_algorithm_oid, rhs->signature_algorithm_oid, (size_t)lhs->signature_algorithm_oid_len) == 0) &&
-       (noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len) == 0)) {
-        same = 1;
+    {
+        int diff = noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len);
+        if(diff == 0) {
+            diff = noxtls_ct_memcmp(lhs->signature_algorithm_oid, rhs->signature_algorithm_oid, (size_t)lhs->signature_algorithm_oid_len);
+        }
+        if(diff == 0) {
+            diff = noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len);
+        }
+        if(diff == 0) {
+            same = 1;
+        }
     }
     return same;
 }
@@ -5898,8 +6037,10 @@ static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const ui
         const uint8_t *set_a_end = NULL;
         const uint8_t *set_b_end = NULL;
 
-        if((asn1_get_tlv_span(&pa, ea, 0x31U, &set_a, &set_a_len) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_tlv_span(&pb, eb, 0x31U, &set_b, &set_b_len) != NOXTLS_RETURN_SUCCESS) ||
+        if(asn1_get_tlv_span(&pa, ea, 0x31U, &set_a, &set_a_len) != NOXTLS_RETURN_SUCCESS) {
+            return 0;
+        }
+        if((asn1_get_tlv_span(&pb, eb, 0x31U, &set_b, &set_b_len) != NOXTLS_RETURN_SUCCESS) ||
            (set_a_len == 0U) || (set_b_len == 0U)) {
             return 0;
         }
@@ -5921,30 +6062,44 @@ static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const ui
             uint32_t val_a_len = 0U;
             uint32_t val_b_len = 0U;
 
-            if((asn1_get_tlv_span(&set_a, set_a_end, 0x30U, &atv_a, &atv_a_len) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_tlv_span(&set_b, set_b_end, 0x30U, &atv_b, &atv_b_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(asn1_get_tlv_span(&set_a, set_a_end, 0x30U, &atv_a, &atv_a_len) != NOXTLS_RETURN_SUCCESS) {
+                return 0;
+            }
+            if(asn1_get_tlv_span(&set_b, set_b_end, 0x30U, &atv_b, &atv_b_len) != NOXTLS_RETURN_SUCCESS) {
                 return 0;
             }
             {
                 const uint8_t *atv_a_end = &atv_a[atv_a_len];
                 const uint8_t *atv_b_end = &atv_b[atv_b_len];
-                if((asn1_get_oid_span(&atv_a, atv_a_end, &oid_a, &oid_a_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_oid_span(&atv_b, atv_b_end, &oid_b, &oid_b_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (oid_equal(oid_a, oid_a_len, oid_b, oid_b_len) == 0) ||
-                   (asn1_get_any_tlv(&atv_a, atv_a_end, &tag_a, &val_a, &val_a_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_any_tlv(&atv_b, atv_b_end, &tag_b, &val_b, &val_b_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(asn1_get_oid_span(&atv_a, atv_a_end, &oid_a, &oid_a_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if(asn1_get_oid_span(&atv_b, atv_b_end, &oid_b, &oid_b_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if(oid_equal(oid_a, oid_a_len, oid_b, oid_b_len) == 0) {
+                    return 0;
+                }
+                if(asn1_get_any_tlv(&atv_a, atv_a_end, &tag_a, &val_a, &val_a_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if((asn1_get_any_tlv(&atv_b, atv_b_end, &tag_b, &val_b, &val_b_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)atv_a != (uintptr_t)atv_a_end) ||
                    ((uintptr_t)atv_b != (uintptr_t)atv_b_end)) {
                     return 0;
                 }
             }
-            if((tag_a == tag_b) && (val_a_len == val_b_len) &&
-               (noxtls_ct_memcmp(val_a, val_b, (size_t)val_a_len) == 0)) {
+            int identical = 0;
+            if((tag_a == tag_b) && (val_a_len == val_b_len)) {
+                identical = (noxtls_ct_memcmp(val_a, val_b, (size_t)val_a_len) == 0) ? 1 : 0;
+            }
+            if(identical != 0) {
                 /* identical encoding */
             } else if((x509_name_value_is_string(tag_a) != 0) && (x509_name_value_is_string(tag_b) != 0) &&
                       (x509_name_value_equal_prepared(val_a, val_a_len, val_b, val_b_len) != 0)) {
                 /* equal after string preparation */
             } else {
+                /* MISRA 15.7: attribute values differ */
                 return 0;
             }
         }
@@ -6118,10 +6273,11 @@ static int x509_nc_email_match(const uint8_t *base, uint32_t base_len, const uin
     }
     if(base_at < base_len) {
         /* Exact mailbox: local part case-sensitive, domain case-insensitive. */
-        if((name_len == base_len) && (at == base_at) &&
-           (noxtls_ct_memcmp(name, base, (size_t)at) == 0) &&
-           (x509_ascii_ieq(&name[at], &base[at], name_len - at) != 0)) {
-            match = 1;
+        if((name_len == base_len) && (at == base_at)) {
+            if((noxtls_ct_memcmp(name, base, (size_t)at) == 0) &&
+               (x509_ascii_ieq(&name[at], &base[at], name_len - at) != 0)) {
+                match = 1;
+            }
         }
     } else if((base_len > 0U) && (base[0] == (uint8_t)'.')) {
         uint32_t dom_len = name_len - at - 1U;
@@ -6177,12 +6333,18 @@ static int x509_nc_dn_match(const uint8_t *base_name, uint32_t base_len, const u
     const uint8_t *n = rdns;
     const uint8_t *ne = &rdns[rdns_len];
 
-    if((base_name == NULL) || (rdns == NULL) ||
-       (asn1_get_tlv_span(&bp, &base_name[base_len], 0x30U, &base_rdns, &base_rdns_len) != NOXTLS_RETURN_SUCCESS) ||
-       ((uintptr_t)bp != (uintptr_t)(&base_name[base_len])) ||
-       (x509_validate_dn_rdns(base_rdns, base_rdns_len) == 0) ||
-       (x509_validate_dn_rdns(rdns, rdns_len) == 0)) {
-        return -1;  /* malformed Name or RDN: fail closed */
+    if((base_name == NULL) || (rdns == NULL)) {
+        return -1;  /* missing Name or RDN: fail closed */
+    }
+    if((asn1_get_tlv_span(&bp, &base_name[base_len], 0x30U, &base_rdns, &base_rdns_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)bp != (uintptr_t)(&base_name[base_len]))) {
+        return -1;  /* malformed base Name: fail closed */
+    }
+    if(x509_validate_dn_rdns(base_rdns, base_rdns_len) == 0) {
+        return -1;  /* malformed base RDN: fail closed */
+    }
+    if(x509_validate_dn_rdns(rdns, rdns_len) == 0) {
+        return -1;  /* malformed RDN: fail closed */
     }
     b = base_rdns;
     be = &base_rdns[base_rdns_len];
@@ -6303,6 +6465,7 @@ static int x509_nc_cn_is_hostname(const uint8_t *v, uint32_t len)
                   (c == (uint8_t)'-') || (c == (uint8_t)'*')) {
             /* host name character */
         } else {
+            /* MISRA 15.7: not a host name character */
             return 0;
         }
     }
@@ -6349,8 +6512,10 @@ static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cer
             }
             {
                 const uint8_t *atv_end = &atv[atv_len];
-                if((asn1_get_oid_span(&atv, atv_end, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_any_tlv(&atv, atv_end, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(asn1_get_oid_span(&atv, atv_end, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+                    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                }
+                if((asn1_get_any_tlv(&atv, atv_end, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)atv != (uintptr_t)atv_end)) {
                     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                 }
@@ -6359,20 +6524,24 @@ static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cer
                 if(x509_nc_check_name(0x81U, val, val_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                 }
-            } else if((check_cn != 0) && (oid_equal(oid, oid_len, oid_cn, (uint32_t)sizeof(oid_cn)) != 0) &&
-                      (x509_cn_value_tag_ok(vtag) != 0)) {
-                const uint8_t *cn_val = val;
-                uint32_t cn_len = val_len;
-                x509_trim_cn_spaces(&cn_val, &cn_len);
-                if((cn_len > 0U) && (cn_len <= X509_CN_HOSTNAME_MAX) &&
-                   (x509_bytes_have_nul(cn_val, cn_len) == 0) &&
-                   (x509_nc_cn_is_hostname(cn_val, cn_len) != 0)) {
-                    if(x509_nc_check_name(0x82U, cn_val, cn_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
-                        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            } else if(check_cn != 0) {
+                if((oid_equal(oid, oid_len, oid_cn, (uint32_t)sizeof(oid_cn)) != 0) &&
+                   (x509_cn_value_tag_ok(vtag) != 0)) {
+                    const uint8_t *cn_val = val;
+                    uint32_t cn_len = val_len;
+                    x509_trim_cn_spaces(&cn_val, &cn_len);
+                    if((cn_len > 0U) && (cn_len <= X509_CN_HOSTNAME_MAX) &&
+                       (x509_bytes_have_nul(cn_val, cn_len) == 0) &&
+                       (x509_nc_cn_is_hostname(cn_val, cn_len) != 0)) {
+                        if(x509_nc_check_name(0x82U, cn_val, cn_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+                            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                        }
                     }
+                } else {
+                    /* MISRA 15.7: attribute not subject to name constraints */
                 }
             } else {
-                /* MISRA 15.7: attribute not subject to name constraints */
+                /* MISRA 15.7: commonName checking not requested */
             }
         }
     }
@@ -6395,8 +6564,10 @@ static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_
     const uint8_t *le = NULL;
     uint8_t step = X509_EXT_STEP_SKIP;
 
-    if((p == NULL) || (cert->extensions_len < 2U) ||
-       (asn1_get_tlv_span(&p, &cert->extensions[cert->extensions_len], 0x30U, &list, &list_len) != NOXTLS_RETURN_SUCCESS)) {
+    if((p == NULL) || (cert->extensions_len < 2U)) {
+        return 0;
+    }
+    if(asn1_get_tlv_span(&p, &cert->extensions[cert->extensions_len], 0x30U, &list, &list_len) != NOXTLS_RETURN_SUCCESS) {
         return 0;
     }
     lp = list;
@@ -6408,8 +6579,10 @@ static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_
         if(x509_ext_list_next(&lp, le, &eoid, &eoid_len, &crit, value, value_len, &step) != NOXTLS_RETURN_SUCCESS) {
             return 0;
         }
-        if((step == X509_EXT_STEP_ITEM) && (oid_equal(eoid, eoid_len, oid, oid_len) != 0)) {
-            return 1;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(oid_equal(eoid, eoid_len, oid, oid_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -6440,9 +6613,11 @@ static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x5
     noxtls_x509_san_iter_t iter;
     int has_entry = 1;
 
-    if((x509_cert_find_extension(ca, s_x509_oid_name_constraints, (uint32_t)sizeof(s_x509_oid_name_constraints),
-                                 &nc_val, &nc_len) == 0) ||
-       (x509_nc_split(nc_val, nc_len, &permitted, &permitted_len, &excluded, &excluded_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(x509_cert_find_extension(ca, s_x509_oid_name_constraints, (uint32_t)sizeof(s_x509_oid_name_constraints),
+                                &nc_val, &nc_len) == 0) {
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;  /* flagged at parse but unreadable now: fail closed */
+    }
+    if(x509_nc_split(nc_val, nc_len, &permitted, &permitted_len, &excluded, &excluded_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;  /* flagged at parse but unreadable now: fail closed */
     }
 
@@ -6746,7 +6921,10 @@ static noxtls_return_t x509_crl_parse_time(const uint8_t **p, const uint8_t *end
     } else {
         /* MISRA 15.7: unreachable, caller checked tag */
     }
-    *bad = ((tag_len_ok != 0) && (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS)) ? 0U : 1U;
+    *bad = 1U;
+    if(tag_len_ok != 0) {
+        *bad = (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS) ? 0U : 1U;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -6787,8 +6965,10 @@ static noxtls_return_t x509_crl_check_entry_extensions(const uint8_t *p, const u
            (critical != 0)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
-        if((step == X509_EXT_STEP_ITEM) && (x509_ext_oid_seen_before(list, item_start, oid, oid_len) != 0)) {
-            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(x509_ext_oid_seen_before(list, item_start, oid, oid_len) != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
         }
     }
     return NOXTLS_RETURN_SUCCESS;
@@ -6913,7 +7093,10 @@ static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const u
         if(oid_equal(oid, oid_len, oid_delta_crl, (uint32_t)sizeof(oid_delta_crl)) != 0) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;  /* delta CRL: not a complete CRL */
         } else if(oid_equal(oid, oid_len, oid_idp, (uint32_t)sizeof(oid_idp)) != 0) {
-            if((seen_idp != 0) || (x509_crl_parse_idp(crl, val, val_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(seen_idp != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
+            if(x509_crl_parse_idp(crl, val, val_len) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
             }
             seen_idp = 1;
@@ -6921,7 +7104,10 @@ static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const u
             /* RFC 5280 Section 5.2.1: CRL AKI MUST be non-critical and well-formed. */
             const uint8_t *kid = NULL;
             uint8_t kid_len = 0U;
-            if((critical != 0) || (x509_parse_aki_value(val, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(critical != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
+            if(x509_parse_aki_value(val, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
             }
             crl->authority_key_id = kid;
@@ -7084,8 +7270,10 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
                         }
                         if((uintptr_t)ep < (uintptr_t)(&entry[entry_len])) {
                             /* RFC 5280 Section 5.1.2.1: crlEntryExtensions require v2 (version == 1). */
-                            if((crl->version != 1U) ||
-                               (x509_crl_check_entry_extensions(ep, &entry[entry_len]) != NOXTLS_RETURN_SUCCESS)) {
+                            if(crl->version != 1U) {
+                                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+                            }
+                            if(x509_crl_check_entry_extensions(ep, &entry[entry_len]) != NOXTLS_RETURN_SUCCESS) {
                                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
                             }
                         }
@@ -7112,9 +7300,13 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         /* crlExtensions [0] EXPLICIT Extensions: require v2 (version == 1), walked, never skipped unread. */
         const uint8_t *ext = NULL;
         uint32_t ext_len = 0U;
-        if((crl->version != 1U) ||
-           (asn1_get_tlv_span(&tbs_ptr, tbs_end, 0xA0U, &ext, &ext_len) != NOXTLS_RETURN_SUCCESS) ||
-           (x509_crl_parse_extensions(crl, ext, ext_len) != NOXTLS_RETURN_SUCCESS)) {
+        if(crl->version != 1U) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(asn1_get_tlv_span(&tbs_ptr, tbs_end, 0xA0U, &ext, &ext_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(x509_crl_parse_extensions(crl, ext, ext_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -7130,8 +7322,10 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         if(asn1_get_sequence(&ptr, cert_list_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
-        if((sig_alg_len != tbs_sig_alg_len) ||
-           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
+        if(sig_alg_len != tbs_sig_alg_len) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -7389,9 +7583,10 @@ int noxtls_x509_crl_serial_is_revoked(const noxtls_x509_crl_t *crl, const x509_c
             return 0;
         }
         ep = entry;
-        if((asn1_get_integer_span(&ep, &entry[entry_len], &s, &slen) == NOXTLS_RETURN_SUCCESS) &&
-           (x509_serial_equal_normalized(s, slen, cert->serial_number, cert->serial_number_len) != 0)) {
-            return 1;
+        if(asn1_get_integer_span(&ep, &entry[entry_len], &s, &slen) == NOXTLS_RETURN_SUCCESS) {
+            if(x509_serial_equal_normalized(s, slen, cert->serial_number, cert->serial_number_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -7837,8 +8032,10 @@ static int x509_general_names_contain(const uint8_t *names, uint32_t names_len, 
         }
         {
             uintptr_t tlv_len = (uintptr_t)p - (uintptr_t)start;
-            if((tlv_len == (uintptr_t)gn_len) && (noxtls_ct_memcmp(start, gn, (size_t)gn_len) == 0)) {
-                found = 1;
+            if(tlv_len == (uintptr_t)gn_len) {
+                if(noxtls_ct_memcmp(start, gn, (size_t)gn_len) == 0) {
+                    found = 1;
+                }
             }
         }
     }
@@ -7975,8 +8172,11 @@ static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, c
         }
         /* During CA key rollover, skip CRLs whose AKI names a different issuer key. */
         if((c->authority_key_id_len > 0U) && (issuer->subject_key_id_len > 0U)) {
-            if((c->authority_key_id_len != issuer->subject_key_id_len) ||
-               (noxtls_ct_memcmp(c->authority_key_id, issuer->subject_key_id, (size_t)c->authority_key_id_len) != 0)) {
+            int aki_differs = (c->authority_key_id_len != issuer->subject_key_id_len) ? 1 : 0;
+            if(aki_differs == 0) {
+                aki_differs = (noxtls_ct_memcmp(c->authority_key_id, issuer->subject_key_id, (size_t)c->authority_key_id_len) != 0) ? 1 : 0;
+            }
+            if(aki_differs != 0) {
                 continue;
             }
         }
@@ -7984,12 +8184,14 @@ static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, c
             continue;
         }
 
-        if((cnsa2_tls_profile != 0) && (x509_cnsa2_tls_crl_is_compliant(c) == 0)) {
-            if(flags_out != NULL) {
-                *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+        if(cnsa2_tls_profile != 0) {
+            if(x509_cnsa2_tls_crl_is_compliant(c) == 0) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                cert_fail_set(NOXTLS_RETURN_CRL_VERIFY_FAILED, cert, NULL, 0, 0);
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
             }
-            cert_fail_set(NOXTLS_RETURN_CRL_VERIFY_FAILED, cert, NULL, 0, 0);
-            return NOXTLS_RETURN_CRL_VERIFY_FAILED;
         }
 
         if(flags_out != NULL) {
@@ -8325,6 +8527,8 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
         any_of_key_usage |= X509_KEY_USAGE_KEY_ENCIPHERMENT | X509_KEY_USAGE_KEY_AGREEMENT;
     } else if(policy->required_eku == X509_EKU_CLIENT_AUTH) {
         any_of_key_usage |= X509_KEY_USAGE_KEY_AGREEMENT;
+    } else {
+        /* MISRA 15.7: no additional key usage for other purposes */
     }
 
     if((leaf->key_usage_bits & any_of_key_usage) == 0U) {
@@ -8352,8 +8556,10 @@ static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *
     const uint8_t *q_end = NULL;
     int found_full_name = 0;
 
-    if((cert == NULL) ||
-       (x509_cert_find_extension(cert, oid_crldp, (uint32_t)sizeof(oid_crldp), &value, &value_len) == 0) ||
+    if(cert == NULL) {
+        return 0;
+    }
+    if((x509_cert_find_extension(cert, oid_crldp, (uint32_t)sizeof(oid_crldp), &value, &value_len) == 0) ||
        (value == NULL) || (value_len == 0U)) {
         return 0;
     }
@@ -8426,8 +8632,10 @@ static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *
  */
 static int x509_cnsa2_cert_is_self_signed(const x509_certificate_t *cert)
 {
-    if((cert == NULL) ||
-       (x509_dn_equal(cert->issuer, cert->issuer_len, cert->subject, cert->subject_len) == 0)) {
+    if(cert == NULL) {
+        return 0;
+    }
+    if(x509_dn_equal(cert->issuer, cert->issuer_len, cert->subject, cert->subject_len) == 0) {
         return 0;
     }
     return (noxtls_x509_certificate_verify_signature(cert, cert) == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
@@ -8451,13 +8659,17 @@ static int x509_cnsa2_cert_has_unsupported_policy_extensions(const x509_certific
     const uint8_t *value = NULL;
     uint32_t value_len = 0U;
 
-    if((x509_cert_find_extension(cert, oid_certificate_policies, (uint32_t)sizeof(oid_certificate_policies), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_policy_mappings, (uint32_t)sizeof(oid_policy_mappings), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_policy_constraints, (uint32_t)sizeof(oid_policy_constraints), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_inhibit_any_policy, (uint32_t)sizeof(oid_inhibit_any_policy), &value, &value_len) != 0)) {
-        return 1;
+    int found = x509_cert_find_extension(cert, oid_certificate_policies, (uint32_t)sizeof(oid_certificate_policies), &value, &value_len);
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_policy_mappings, (uint32_t)sizeof(oid_policy_mappings), &value, &value_len);
     }
-    return 0;
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_policy_constraints, (uint32_t)sizeof(oid_policy_constraints), &value, &value_len);
+    }
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_inhibit_any_policy, (uint32_t)sizeof(oid_inhibit_any_policy), &value, &value_len);
+    }
+    return (found != 0) ? 1 : 0;
 }
 #endif
 
@@ -8471,16 +8683,31 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
     uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
     int self_signed = 0;
 
+    /* MISRA 13.5: evaluated in steps; each step runs only while the certificate is still acceptable. */
+    int reject = 0;
     if((cert == NULL) || (cert->parsed == 0U) || (cert->raw_data == NULL) || (cert->raw_data_len == 0U) ||
        (cert->version != 2U) || (cert->signature_algorithm_params_present != 0U) ||
        (cert->public_key_algorithm_params_present != 0U) || (cert->signature == NULL) ||
        (cert->signature_len != expected_signature_len) || (cert->signature[-1] != 0U) ||
-       (cert->public_key == NULL) || (cert->public_key[-1] != 0U) ||
-       (x509_oid_is_mldsa(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (x509_oid_is_mldsa(cert->public_key_algorithm_oid, cert->public_key_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (cert->has_mldsa == 0U) || (cert->mldsa_param != NOXTLS_MLDSA_87) ||
-       (cert->mldsa_public_key == NULL) ||
-       (cert->public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87))) {
+       (cert->public_key == NULL) || (cert->public_key[-1] != 0U)) {
+        reject = 1;
+    }
+    if(reject == 0) {
+        reject = (x509_oid_is_mldsa(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ? 1 : 0;
+    }
+    if(reject == 0) {
+        reject = (x509_oid_is_mldsa(cert->public_key_algorithm_oid, cert->public_key_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ? 1 : 0;
+    }
+    if(reject == 0) {
+        if((cert->has_mldsa == 0U) || (cert->mldsa_param != NOXTLS_MLDSA_87) ||
+           (cert->mldsa_public_key == NULL)) {
+            reject = 1;
+        }
+    }
+    if(reject == 0) {
+        reject = (cert->public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87)) ? 1 : 0;
+    }
+    if(reject != 0) {
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
@@ -8493,8 +8720,13 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
            ((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) == 0U) || (cert->key_usage_critical == 0U) ||
            ((cert->key_usage_bits & required_key_usage) != required_key_usage) ||
            ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
-           (cert->subject_key_id_len == 0U) ||
-           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+           (cert->subject_key_id_len == 0U)) {
+            reject = 1;
+        }
+        if(reject == 0) {
+            reject = (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {
             cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
@@ -8516,8 +8748,13 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
            ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
            ((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) == 0U) ||
            ((cert->ext_key_usage_bits & X509_EKU_ANY) != 0U) ||
-           ((cert->ext_key_usage_bits & required_eku) == 0U) ||
-           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+           ((cert->ext_key_usage_bits & required_eku) == 0U)) {
+            reject = 1;
+        }
+        if(reject == 0) {
+            reject = (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {
             cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
@@ -8541,9 +8778,13 @@ static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl)
     uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
     if((crl == NULL) || (crl->parsed == 0) || (crl->version != 1U) ||
        (crl->signature_algorithm_params_present != 0U) || (crl->signature_unused_bits != 0U) ||
-       (crl->signature_algorithm_oid == NULL) ||
-       (x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (crl->signature == NULL) || (crl->signature_len != expected_signature_len) ||
+       (crl->signature_algorithm_oid == NULL)) {
+        return 0;
+    }
+    if(x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) {
+        return 0;
+    }
+    if((crl->signature == NULL) || (crl->signature_len != expected_signature_len) ||
        (crl->signature[-1] != 0U) || (crl->tbs_crl == NULL) || (crl->raw_data == NULL) ||
        (crl->has_next_update == 0U)) {
         return 0;
@@ -8581,9 +8822,10 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certifi
     if(chain_count > NOXTLS_X509_MAX_PRESENTED_CERTS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
-    if((chain_count > 0U) &&
-       (noxtls_x509_certificate_verify_signature(leaf, &presented_chain->certs[0]) != NOXTLS_RETURN_SUCCESS)) {
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    if(chain_count > 0U) {
+        if(noxtls_x509_certificate_verify_signature(leaf, &presented_chain->certs[0]) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
     }
     for(i = 0U; i < chain_count; i += 1U) {
         const x509_certificate_t *ca = &presented_chain->certs[i];
@@ -8610,6 +8852,8 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certifi
                 cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, ca, NULL, 0, i + 1U);
                 return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             }
+        } else {
+            /* MISRA 15.7: last presented certificate is not self-signed; nothing further to verify here */
         }
     }
     return NOXTLS_RETURN_SUCCESS;
@@ -8683,9 +8927,11 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
     }
     /* A CNSA TLS authentication leaf is never itself a trust anchor: that shortcut would skip
      * issuer CA profile checks and the required leaf CRL coverage. */
-    if((cnsa2_tls_profile != 0) && (x509_chain_contains_cert(trust_anchors, leaf) != 0)) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    if(cnsa2_tls_profile != 0) {
+        if(x509_chain_contains_cert(trust_anchors, leaf) != 0) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
     }
 
     /* Bound the peer-supplied work before any signature is verified. */
@@ -8706,6 +8952,8 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         }
     } else if(x509_leaf_policy_check(leaf, required_eku) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    } else {
+        /* MISRA 15.7: leaf satisfies the default purpose policy */
     }
     if(cnsa2_tls_profile != 0) {
         noxtls_return_t profile_rc = x509_cnsa2_tls_certificate_check(leaf, 0, required_eku);
@@ -8741,9 +8989,11 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         uint32_t issuer_pres_idx = 0U;
         noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
-        if((cnsa2_tls_profile != 0) && (x509_cnsa2_cert_has_crl_distribution_point(current) == 0)) {
-            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, current, NULL, 0, depth);
-            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        if(cnsa2_tls_profile != 0) {
+            if(x509_cnsa2_cert_has_crl_distribution_point(current) == 0) {
+                cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, current, NULL, 0, depth);
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
         }
 
         /* Find the next signature-verified issuer candidate for current across phases 0..3. */
@@ -8841,8 +9091,10 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             for(k = 0U; k <= depth; k += 1U) {
                 const x509_certificate_t *below = path[k];
                 /* RFC 5280 6.1.3 (b)/(c): self-issued intermediates are exempt, the leaf never is. */
-                if((k > 0U) && (x509_issuer_name_matches(below, below) != 0)) {
-                    continue;
+                if(k > 0U) {
+                    if(x509_issuer_name_matches(below, below) != 0) {
+                        continue;
+                    }
                 }
                 if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0) != NOXTLS_RETURN_SUCCESS) {
                     cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, below, NULL, 0, k);
@@ -8869,9 +9121,15 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             continue;  /* backtrack: try next candidate issuer at this depth */
         }
 
-        if((issuer_is_anchor != 0) || (x509_chain_contains_cert(trust_anchors, issuer) != 0)) {
-            x509_verify_crl_note_no_match_if_needed(crl, flags_out);
-            return NOXTLS_RETURN_SUCCESS;
+        {
+            int anchored = (issuer_is_anchor != 0) ? 1 : 0;
+            if(anchored == 0) {
+                anchored = x509_chain_contains_cert(trust_anchors, issuer);
+            }
+            if(anchored != 0) {
+                x509_verify_crl_note_no_match_if_needed(crl, flags_out);
+                return NOXTLS_RETURN_SUCCESS;
+            }
         }
 
         /* Valid intermediate: push onto DFS stack if within max_depth. */
@@ -9273,8 +9531,7 @@ static noxtls_return_t noxtls_x509_parse_pkcs1_rsa_private_key(x509_private_key_
 {
     /* When @p data is the DER held in key->raw_data (top-level PKCS#1), the components are spans
      * into raw_data instead of separate heap copies. */
-    uint8_t *span_base = ((key->raw_data != NULL) && (key->raw_data_len == len) &&
-                          (noxtls_ct_memcmp(key->raw_data, data, (size_t)len) == 0)) ? key->raw_data : NULL;
+    uint8_t *span_base = NULL;
     const uint8_t *ptr = data;
     const uint8_t *end = &data[len];
     const uint8_t *seq_data = NULL;
@@ -9285,6 +9542,12 @@ static noxtls_return_t noxtls_x509_parse_pkcs1_rsa_private_key(x509_private_key_
     uint32_t *lens[X509_PKCS1_COMPONENT_COUNT];
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((key->raw_data != NULL) && (key->raw_data_len == len)) {
+        if(noxtls_ct_memcmp(key->raw_data, data, (size_t)len) == 0) {
+            span_base = key->raw_data;
+        }
+    }
 
     if((asn1_get_sequence(&ptr, end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) ||
        ((uintptr_t)ptr != (uintptr_t)end)) {
@@ -9485,12 +9748,15 @@ static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
         q = sequence;
         q_end = &sequence[sequence_len];
         if((asn1_get_tlv_span(&q, q_end, 0x04U, &seed, &seed_len) != NOXTLS_RETURN_SUCCESS) ||
-           (seed_len != 32U) ||
-           (asn1_get_tlv_span(&q, q_end, 0x04U, &expanded, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+           (seed_len != 32U)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        if((asn1_get_tlv_span(&q, q_end, 0x04U, &expanded, &value_len) != NOXTLS_RETURN_SUCCESS) ||
            (value_len != expanded_len) || ((uintptr_t)q != (uintptr_t)q_end)) {
             return NOXTLS_RETURN_FAILED;
         }
     } else {
+        /* MISRA 15.7: unsupported ML-DSA private key CHOICE */
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -9506,9 +9772,11 @@ static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
     if(rc != NOXTLS_RETURN_SUCCESS) {
         goto cleanup;
     }
-    if((choice == 0x30U) && (noxtls_ct_memcmp(secret, expanded, (size_t)expanded_len) != 0)) {
-        rc = NOXTLS_RETURN_FAILED;
-        goto cleanup;
+    if(choice == 0x30U) {
+        if(noxtls_ct_memcmp(secret, expanded, (size_t)expanded_len) != 0) {
+            rc = NOXTLS_RETURN_FAILED;
+            goto cleanup;
+        }
     }
     *secret_out = secret;
     *secret_len_out = expanded_len;
@@ -9588,7 +9856,7 @@ static int x509_oid_is_slhdsa(const uint8_t *o, uint32_t l)
         return 0;
     }
     /* 0x14 → SHA2-128S (1), 0x15 → SHA2-128F (2), ... matches noxtls_slhdsa_param_t numbering. */
-    return (int)(arc - 0x13U);
+    return (int)arc - 0x13;
 }
 #endif
 
@@ -9757,8 +10025,11 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
     CERT_DEBUG_PRINT("x509_parse_pkcs8: privateKey len=%u first_byte=0x%02x\n", private_key_len, info_ptr[0]);
 
     /* Dispatch strictly by privateKeyAlgorithm OID (never guess by parsing inner bytes). */
-    if((oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsa_encryption, (uint32_t)sizeof(oid_rsa_encryption)) != 0) ||
-       (oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsassa_pss, (uint32_t)sizeof(oid_rsassa_pss)) != 0)) {
+    int is_rsa_alg = oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsa_encryption, (uint32_t)sizeof(oid_rsa_encryption));
+    if(is_rsa_alg == 0) {
+        is_rsa_alg = oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsassa_pss, (uint32_t)sizeof(oid_rsassa_pss));
+    }
+    if(is_rsa_alg != 0) {
         noxtls_return_t rc = noxtls_x509_parse_pkcs1_rsa_private_key(key, info_ptr, private_key_len);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             key->format = X509_PRIVATE_KEY_FORMAT_PKCS8;
@@ -9877,8 +10148,11 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                 const uint8_t *p = info_ptr;
                 const uint8_t *pend = &info_ptr[private_key_len];
                 uint32_t inner = 0U;
-                if((asn1_get_tag(&p, pend, 0x04U) == NOXTLS_RETURN_SUCCESS) &&
-                   (asn1_get_bounded_length(&p, pend, &inner) == NOXTLS_RETURN_SUCCESS) &&
+                noxtls_return_t inner_rc = asn1_get_tag(&p, pend, 0x04U);
+                if(inner_rc == NOXTLS_RETURN_SUCCESS) {
+                    inner_rc = asn1_get_bounded_length(&p, pend, &inner);
+                }
+                if((inner_rc == NOXTLS_RETURN_SUCCESS) &&
                    (inner == expected_sk) && ((uintptr_t)(&p[inner]) == (uintptr_t)pend)) {
                     sk_ptr = p;
                     sk_len = inner;
@@ -9924,8 +10198,11 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                 const uint8_t *p = info_ptr;
                 const uint8_t *pend = &info_ptr[private_key_len];
                 uint32_t inner = 0U;
-                if((asn1_get_tag(&p, pend, 0x04U) == NOXTLS_RETURN_SUCCESS) &&
-                   (asn1_get_bounded_length(&p, pend, &inner) == NOXTLS_RETURN_SUCCESS) &&
+                noxtls_return_t inner_rc = asn1_get_tag(&p, pend, 0x04U);
+                if(inner_rc == NOXTLS_RETURN_SUCCESS) {
+                    inner_rc = asn1_get_bounded_length(&p, pend, &inner);
+                }
+                if((inner_rc == NOXTLS_RETURN_SUCCESS) &&
                    (inner == expected_sk) && ((uintptr_t)(&p[inner]) == (uintptr_t)pend)) {
                     sk_ptr = p;
                     sk_len = inner;
@@ -9976,12 +10253,15 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                     if(key->ecc_curve_oid_len == 0U) {
                         noxtls_copy_u8(key->ecc_curve_oid, sizeof(key->ecc_curve_oid), alg_curve_oid, (size_t)alg_curve_oid_len);
                         key->ecc_curve_oid_len = alg_curve_oid_len;
-                    } else if((key->ecc_curve_oid_len != alg_curve_oid_len) ||
-                              (noxtls_ct_memcmp(key->ecc_curve_oid, alg_curve_oid, (size_t)alg_curve_oid_len) != 0)) {
-                        (void)noxtls_x509_private_key_free(key);
-                        return NOXTLS_RETURN_FAILED;
                     } else {
-                        /* matching inner and outer curve OID */
+                        int curve_differs = (key->ecc_curve_oid_len != alg_curve_oid_len) ? 1 : 0;
+                        if(curve_differs == 0) {
+                            curve_differs = (noxtls_ct_memcmp(key->ecc_curve_oid, alg_curve_oid, (size_t)alg_curve_oid_len) != 0) ? 1 : 0;
+                        }
+                        if(curve_differs != 0) {
+                            (void)noxtls_x509_private_key_free(key);
+                            return NOXTLS_RETURN_FAILED;
+                        }
                     }
                 }
                 if(key->ecc_curve_oid_len == 0U) {
@@ -10047,8 +10327,10 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
     }
 
     /* Parse private key (OCTET STRING) */
-    if((asn1_get_tag(&seq_ptr, seq_end, 0x04U) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_bounded_length(&seq_ptr, seq_end, &private_key_len) != NOXTLS_RETURN_SUCCESS) ||
+    if(asn1_get_tag(&seq_ptr, seq_end, 0x04U) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((asn1_get_bounded_length(&seq_ptr, seq_end, &private_key_len) != NOXTLS_RETURN_SUCCESS) ||
        (private_key_len == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -10098,8 +10380,11 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
         }
         bs_ptr = seq_ptr;
         bs_end = &seq_ptr[wrap_len];
-        if((asn1_get_tag(&bs_ptr, bs_end, 0x03U) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_bounded_length(&bs_ptr, bs_end, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
+        noxtls_return_t bs_rc = asn1_get_tag(&bs_ptr, bs_end, 0x03U);
+        if(bs_rc == NOXTLS_RETURN_SUCCESS) {
+            bs_rc = asn1_get_bounded_length(&bs_ptr, bs_end, &bs_len);
+        }
+        if((bs_rc != NOXTLS_RETURN_SUCCESS) ||
            (bs_len < 2U) || (bs_ptr[0] != 0x00U) ||
            ((uintptr_t)(&bs_ptr[bs_len]) != (uintptr_t)bs_end)) {
             x509_key_release_component(key, &key->ecc_private_key, &key->ecc_private_key_len);
@@ -10147,8 +10432,10 @@ static noxtls_return_t x509_pbkdf2_prf_from_oid(const uint8_t *oid, uint32_t oid
     static const uint8_t prf_prefix[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x02U };
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
-    if(((size_t)oid_len != (sizeof(prf_prefix) + 1U)) ||
-       (noxtls_ct_memcmp(oid, prf_prefix, sizeof(prf_prefix)) != 0)) {
+    if((size_t)oid_len != (sizeof(prf_prefix) + 1U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(noxtls_ct_memcmp(oid, prf_prefix, sizeof(prf_prefix)) != 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     switch(oid[sizeof(prf_prefix)]) {
@@ -10299,8 +10586,10 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     /* PBES2-params ::= SEQUENCE { keyDerivationFunc AlgorithmIdentifier, encryptionScheme AlgorithmIdentifier } */
     ptr = pbes2;
     end = &pbes2[pbes2_len];
-    if((asn1_get_sequence(&ptr, end, &kdf, &kdf_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_sequence(&ptr, end, &enc_scheme, &enc_scheme_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(asn1_get_sequence(&ptr, end, &kdf, &kdf_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(asn1_get_sequence(&ptr, end, &enc_scheme, &enc_scheme_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -10361,8 +10650,10 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(asn1_get_oid(&ptr, end, oid_buf, &oid_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
-    if(((size_t)oid_len != (sizeof(oid_aes_prefix) + 1U)) ||
-       (noxtls_ct_memcmp(oid_buf, oid_aes_prefix, sizeof(oid_aes_prefix)) != 0)) {
+    if((size_t)oid_len != (sizeof(oid_aes_prefix) + 1U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(noxtls_ct_memcmp(oid_buf, oid_aes_prefix, sizeof(oid_aes_prefix)) != 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     if(oid_buf[sizeof(oid_aes_prefix)] == 0x02U) {
@@ -11100,14 +11391,29 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         return NOXTLS_RETURN_FAILED;
     }
 
-    if((rsa_copy_component(rk->n, key_bytes, key->rsa_modulus, key->rsa_modulus_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->e, key_bytes, key->rsa_public_exponent, key->rsa_public_exponent_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->d, key_bytes, key->rsa_private_exponent, key->rsa_private_exponent_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->p, prime_len, key->rsa_prime1, key->rsa_prime1_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->q, prime_len, key->rsa_prime2, key->rsa_prime2_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->dp, prime_len, key->rsa_exponent1, key->rsa_exponent1_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->dq, prime_len, key->rsa_exponent2, key->rsa_exponent2_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->qi, prime_len, key->rsa_coefficient, key->rsa_coefficient_len) != NOXTLS_RETURN_SUCCESS)) {
+    noxtls_return_t copy_rc = rsa_copy_component(rk->n, key_bytes, key->rsa_modulus, key->rsa_modulus_len);
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->e, key_bytes, key->rsa_public_exponent, key->rsa_public_exponent_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->d, key_bytes, key->rsa_private_exponent, key->rsa_private_exponent_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->p, prime_len, key->rsa_prime1, key->rsa_prime1_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->q, prime_len, key->rsa_prime2, key->rsa_prime2_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->dp, prime_len, key->rsa_exponent1, key->rsa_exponent1_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->dq, prime_len, key->rsa_exponent2, key->rsa_exponent2_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->qi, prime_len, key->rsa_coefficient, key->rsa_coefficient_len);
+    }
+    if(copy_rc != NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_rsa_key_free(rk);
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -11152,8 +11458,11 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         }
         /* p * q == n. */
         if(vrc == NOXTLS_RETURN_SUCCESS) {
-            if((noxtls_bn_mul(prod, rk->p, prime_len, rk->q, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(prod, rk->n, (size_t)key_bytes) != 0)) {
+            int pq_bad = (noxtls_bn_mul(prod, rk->p, prime_len, rk->q, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            if(pq_bad == 0) {
+                pq_bad = (noxtls_ct_memcmp(prod, rk->n, (size_t)key_bytes) != 0) ? 1 : 0;
+            }
+            if(pq_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11161,14 +11470,27 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         if(vrc == NOXTLS_RETURN_SUCCESS) {
             noxtls_copy_u8(pm1, sizeof(pm1), rk->p, (size_t)prime_len);
             pm1[prime_len - 1U] = (uint8_t)(pm1[prime_len - 1U] - 1U);  /* p is odd */
-            if((noxtls_bn_is_zero(rk->dp, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->dp, pm1, prime_len) >= 0) ||
-               (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(rem, rk->dp, (size_t)prime_len) != 0) ||
-               (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mul(prod, emod, prime_len, rk->dp, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int dp_bad = ((noxtls_bn_is_zero(rk->dp, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->dp, pm1, prime_len) >= 0)) ? 1 : 0;
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_ct_memcmp(rem, rk->dp, (size_t)prime_len) != 0) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mul(prod, emod, prime_len, rk->dp, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(dp_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11176,24 +11498,44 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         if(vrc == NOXTLS_RETURN_SUCCESS) {
             noxtls_copy_u8(pm1, sizeof(pm1), rk->q, (size_t)prime_len);
             pm1[prime_len - 1U] = (uint8_t)(pm1[prime_len - 1U] - 1U);  /* q is odd */
-            if((noxtls_bn_is_zero(rk->dq, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->dq, pm1, prime_len) >= 0) ||
-               (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(rem, rk->dq, (size_t)prime_len) != 0) ||
-               (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mul(prod, emod, prime_len, rk->dq, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int dq_bad = ((noxtls_bn_is_zero(rk->dq, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->dq, pm1, prime_len) >= 0)) ? 1 : 0;
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_ct_memcmp(rem, rk->dq, (size_t)prime_len) != 0) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mul(prod, emod, prime_len, rk->dq, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(dq_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
         /* CRT coefficient: 0 < qi < p and (q * qi) mod p == 1. */
         if(vrc == NOXTLS_RETURN_SUCCESS) {
-            if((noxtls_bn_is_zero(rk->qi, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->qi, rk->p, prime_len) >= 0) ||
-               (noxtls_bn_mul(prod, rk->q, prime_len, rk->qi, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, rk->p, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int qi_bad = ((noxtls_bn_is_zero(rk->qi, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->qi, rk->p, prime_len) >= 0)) ? 1 : 0;
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_mul(prod, rk->q, prime_len, rk->qi, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, rk->p, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(qi_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11322,10 +11664,14 @@ noxtls_return_t noxtls_x509_private_key_to_ecc_key(const x509_private_key_t *key
             ecc_point_t derived;
             noxtls_secure_zero(&derived, sizeof(derived));
             rc = noxtls_ecc_point_multiply(&derived, ecc_key->d, &ecc_key->curve->G, ecc_key->curve);
-            if((rc == NOXTLS_RETURN_SUCCESS) &&
-               ((noxtls_ct_memcmp(derived.x, ecc_key->Q.x, (size_t)size) != 0) ||
-                (noxtls_ct_memcmp(derived.y, ecc_key->Q.y, (size_t)size) != 0))) {
-                rc = NOXTLS_RETURN_BAD_DATA;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                int q_differs = (noxtls_ct_memcmp(derived.x, ecc_key->Q.x, (size_t)size) != 0) ? 1 : 0;
+                if(q_differs == 0) {
+                    q_differs = (noxtls_ct_memcmp(derived.y, ecc_key->Q.y, (size_t)size) != 0) ? 1 : 0;
+                }
+                if(q_differs != 0) {
+                    rc = NOXTLS_RETURN_BAD_DATA;
+                }
             }
             noxtls_secure_zero(&derived, sizeof(derived));
             if(rc != NOXTLS_RETURN_SUCCESS) {

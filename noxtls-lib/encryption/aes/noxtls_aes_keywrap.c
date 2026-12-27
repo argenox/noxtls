@@ -167,14 +167,18 @@ noxtls_return_t noxtls_aes_keywrap_self_test(void)
     uint8_t wrapped[24];
     uint8_t unwrapped[16];
 
-    if((noxtls_aes_key_wrap(kek, NOXTLS_AES_128_BIT, key_data, sizeof(key_data),
-                            wrapped) != NOXTLS_RETURN_SUCCESS) ||
-       (noxtls_ct_memcmp(wrapped, expected, sizeof(expected)) != 0)) {
+    if(noxtls_aes_key_wrap(kek, NOXTLS_AES_128_BIT, key_data, sizeof(key_data),
+                            wrapped) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
-    if((noxtls_aes_key_unwrap(kek, NOXTLS_AES_128_BIT, expected, sizeof(expected),
-                              unwrapped) != NOXTLS_RETURN_SUCCESS) ||
-       (noxtls_ct_memcmp(unwrapped, key_data, sizeof(key_data)) != 0)) {
+    if(noxtls_ct_memcmp(wrapped, expected, sizeof(expected)) != 0) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_aes_key_unwrap(kek, NOXTLS_AES_128_BIT, expected, sizeof(expected),
+                              unwrapped) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_ct_memcmp(unwrapped, key_data, sizeof(key_data)) != 0) {
         return NOXTLS_RETURN_FAILED;
     }
     wrapped[0] ^= 0x01U;

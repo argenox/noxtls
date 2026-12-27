@@ -36,7 +36,7 @@ Configure with `-DNOXTLS_MISRA_CHECK=ON` to register the `misra_codenox` ctest (
 
 ## Baseline
 
-`misra/misra-baseline.json` records the findings of the 0.3.15 scan (PR #58) with CodeNox 0.2.1: 4,145 findings (28 Mandatory, 940 Required, 3,177 Advisory). It stores finding **counts per category, confidence, rule and file**. The gate fails when a conclusive Mandatory or Required count rises above the baseline, so every change is checked without first clearing the existing debt.
+`misra/misra-baseline.json` records the findings of the 0.4.0 scan with CodeNox 0.2.1: 4,600 findings (30 Mandatory, all inconclusive; 819 Required; 3,751 Advisory). It replaced the 0.3.15 baseline (PR #58, 4,145 findings) after the 0.4.0 regressions were fixed; see `analysis-notes.md`. It stores finding **counts per category, confidence, rule and file**. The gate fails when a conclusive Mandatory or Required count rises above the baseline, so every change is checked without first clearing the existing debt.
 
 - **Why counts, not CodeNox fingerprints.** CodeNox's own baseline matches fingerprints. Before 0.2.1, CodeNox told several identical findings in one function apart by line and column, so an unrelated edit higher in the file made hundreds of baselined findings look new. 0.2.1 orders them instead, but the fingerprints still include the enclosing symbol and token context. Counts per rule and file do not depend on any of these.
 - **Trade-off.** A new finding that replaces a fixed one of the same rule in the same file is not flagged. The full findings list in every report still shows it.

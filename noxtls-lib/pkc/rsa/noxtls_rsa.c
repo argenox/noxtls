@@ -461,8 +461,11 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
         /* Check if x^(2^j) == n - 1U for some j in [1, r-1] */
         int32_t composite = 1;
         for(j = 0U; (j < (r - 1U)) && (bn_failed == 0); j += 1U) {
-            if((noxtls_bn_mul(temp, x, len, x, len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod(x, temp, len * 2U, n, len) != NOXTLS_RETURN_SUCCESS)) {
+            noxtls_return_t sq_rc = noxtls_bn_mul(temp, x, len, x, len);
+            if(sq_rc == NOXTLS_RETURN_SUCCESS) {
+                sq_rc = noxtls_bn_mod(x, temp, len * 2U, n, len);
+            }
+            if(sq_rc != NOXTLS_RETURN_SUCCESS) {
                 bn_failed = 1;
                 continue;
             }
@@ -963,8 +966,12 @@ RSA_NOINLINE static noxtls_return_t rsa_hash_run_md5(uint8_t *hash, const rsa_di
     noxtls_sha_ctx_t ctx;
     if(noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     if(noxtls_md5_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_md5_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_md5_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
+    if(in->l2 != 0U) {
+        if(noxtls_md5_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_md5_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
     if(noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -976,8 +983,12 @@ RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha1(uint8_t *hash, const rsa_d
     noxtls_sha_ctx_t ctx;
     if(noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     if(noxtls_sha1_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha1_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha1_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
+    if(in->l2 != 0U) {
+        if(noxtls_sha1_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha1_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
     if(noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -989,8 +1000,12 @@ RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha256(uint8_t *hash, const rsa
     noxtls_sha_ctx_t ctx;
     if(noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     if(noxtls_sha256_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha256_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha256_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
+    if(in->l2 != 0U) {
+        if(noxtls_sha256_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha256_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
     if(noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -1002,8 +1017,12 @@ RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha512(uint8_t *hash, const rsa
     noxtls_sha512_ctx_t ctx512;
     if(noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     if(noxtls_sha512_update(&ctx512, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha512_update(&ctx512, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha512_update(&ctx512, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
+    if(in->l2 != 0U) {
+        if(noxtls_sha512_update(&ctx512, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha512_update(&ctx512, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    }
     if(noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -1388,8 +1407,8 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
                     for(di = 0U; di < 12U; di += 1U) {
                         top_hi |= (uint32_t)temp[di];
                     }
-                    top_hi |= (uint32_t)(temp[12] & 0xE0U);
-                    low_nz |= (uint32_t)(temp[12] & 0x0FU);
+                    top_hi |= ((uint32_t)temp[12] & 0xE0U);
+                    low_nz |= ((uint32_t)temp[12] & 0x0FU);
                     for(di = 13U; di < prime_len; di += 1U) {
                         low_nz |= (uint32_t)temp[di];
                     }
@@ -1842,8 +1861,10 @@ static noxtls_return_t rsa_private_op(const rsa_key_t *key, const uint8_t *input
             rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         } else {
             rc = noxtls_bn_mod_exp_public(chk, output, key->e, rsa_e_len(key), key->n, len);
-            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_secret_memcmp(chk, input, (size_t)len) != 0)) {
-                rc = NOXTLS_RETURN_FAILED;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_secret_memcmp(chk, input, (size_t)len) != 0) {
+                    rc = NOXTLS_RETURN_FAILED;
+                }
             }
         }
         NOXTLS_SECURE_FREE(chk, len);
@@ -2203,9 +2224,10 @@ noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_me
     if(rc == NOXTLS_RETURN_SUCCESS) {
         if(noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0) {
             rc = rsa_pkcs1_v15_encode_digest(expected, key->key_bytes, hash, hash_len, hash_algo, 1U);
-            if((rc == NOXTLS_RETURN_SUCCESS) &&
-               (noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0)) {
-                rc = NOXTLS_RETURN_FAILED;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0) {
+                    rc = NOXTLS_RETURN_FAILED;
+                }
             }
         }
     }
@@ -2351,8 +2373,10 @@ static noxtls_return_t emsa_pss_encode(const uint8_t *m_hash, uint32_t h_len,
 
     noxtls_secure_zero((em), (size_t)(ps_len));
     em[ps_len] = 0x01U;
-    if((salt_len > 0U) && (rsa_random_bytes(&em[ps_len + 1U], salt_len) != NOXTLS_RETURN_SUCCESS)) {
-        return NOXTLS_RETURN_FAILED;
+    if(salt_len > 0U) {
+        if(rsa_random_bytes(&em[ps_len + 1U], salt_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
 
     /* H = Hash(M'), M' = (0x)00 00 00 00 00 00 00 00 || mHash || salt */

@@ -334,8 +334,11 @@ noxtls_return_t noxtls_tls_connection_init(noxtls_tls_connection_t *conn, tls_ro
 
     {
         /* Keep the base error (e.g. NOT_SUPPORTED for a role compiled out). */
-        noxtls_return_t base_rc = noxtls_tls_context_init(&conn->base, role,
-            NOXTLS_FEATURE_TLS12 ? TLS_VERSION_1_2 : TLS_VERSION_1_3);
+#if NOXTLS_FEATURE_TLS12
+        noxtls_return_t base_rc = noxtls_tls_context_init(&conn->base, role, TLS_VERSION_1_2);
+#else
+        noxtls_return_t base_rc = noxtls_tls_context_init(&conn->base, role, TLS_VERSION_1_3);
+#endif
         if(base_rc != NOXTLS_RETURN_SUCCESS) {
             return base_rc;
         }
@@ -466,14 +469,15 @@ noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *co
 #if NOXTLS_FEATURE_HQC
         if(conn->hqc_group != 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
 #endif
-        if(!(NOXTLS_FEATURE_ML_KEM && NOXTLS_FEATURE_ML_DSA && NOXTLS_FEATURE_AES_GCM &&
-             NOXTLS_FEATURE_AES_256 && NOXTLS_FEATURE_SHA384 && NOXTLS_FEATURE_SHA3 &&
-             NOXTLS_TLS13_PEER_CERTIFICATES)) {
-            return NOXTLS_RETURN_NOT_SUPPORTED;
-        }
+#if !(NOXTLS_FEATURE_ML_KEM && NOXTLS_FEATURE_ML_DSA && NOXTLS_FEATURE_AES_GCM && \
+      NOXTLS_FEATURE_AES_256 && NOXTLS_FEATURE_SHA384 && NOXTLS_FEATURE_SHA3 && \
+      NOXTLS_TLS13_PEER_CERTIFICATES)
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+#else
         if((conn->config_offers_tls13 == 0U) || (conn->tls13_session_configured != 0U)) {
             return NOXTLS_RETURN_INVALID_PARAM;
         }
+#endif
     }
     conn->cnsa2_mode = mode;
     return NOXTLS_RETURN_SUCCESS;
@@ -1337,7 +1341,7 @@ static noxtls_return_t unified_client_downgrade_to_tls12(noxtls_tls_connection_t
     if(unified_tls12_client_policy_unsupported(conn) != 0) {
         if(conn->ver.tls13.base.base.send_callback != NULL) {
             uint8_t alert_desc = (conn->force_cert_verify_fail != 0U) ?
-                TLS_ALERT_BAD_CERTIFICATE : TLS_ALERT_PROTOCOL_VERSION;
+                (uint8_t)TLS_ALERT_BAD_CERTIFICATE : (uint8_t)TLS_ALERT_PROTOCOL_VERSION;
             (void)noxtls_tls_send_alert(&conn->ver.tls13.base.base, TLS_ALERT_LEVEL_FATAL, alert_desc);
         }
         (void)noxtls_tls13_context_free(&conn->ver.tls13);
@@ -1497,7 +1501,8 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
                 conn->ver.tls13.server_name_len = conn->server_name_len;
             }
             noxtls_tls13_set_client_fallback_scsv(&conn->ver.tls13, (int)conn->client_send_fallback_scsv);
-            unified_apply_client_auth_tls13(conn);
+            /* Already applied and checked by unified_tls13_client_context_init(); re-apply is idempotent. */
+            (void)unified_apply_client_auth_tls13(conn);
             unified_apply_client_lists_tls13(conn);
             rc = noxtls_tls13_connect(&conn->ver.tls13);
             if(rc == NOXTLS_RETURN_NEGOTIATED_TLS12) {
@@ -1579,7 +1584,8 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             conn->ver.tls13.server_name_len = conn->server_name_len;
         }
         noxtls_tls13_set_client_fallback_scsv(&conn->ver.tls13, (int)conn->client_send_fallback_scsv);
-        unified_apply_client_auth_tls13(conn);
+        /* Already applied and checked by unified_tls13_client_context_init(); re-apply is idempotent. */
+        (void)unified_apply_client_auth_tls13(conn);
         unified_apply_client_lists_tls13(conn);
         rc = noxtls_tls13_connect(&conn->ver.tls13);
         if(rc == NOXTLS_RETURN_SUCCESS) {

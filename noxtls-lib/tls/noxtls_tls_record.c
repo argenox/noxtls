@@ -637,13 +637,14 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_3DES_EDE_CBC_SHA:
 #if !NOXTLS_FEATURE_DES || !NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES
             return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+#else
             hash_algo = NOXTLS_HASH_SHA1;
             mac_key_len = 20U;
             enc_key_len = 24U;
             iv_len = 8U;
             is_3des = 1U;
             break;
+#endif
         case TLS_CIPHER_SUITE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_128_CBC_SHA:
@@ -1167,13 +1168,14 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_3DES_EDE_CBC_SHA:
 #if !NOXTLS_FEATURE_DES || !NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES
             return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+#else
             hash_algo = NOXTLS_HASH_SHA1;
             mac_key_len = 20U;
             enc_key_len = 24U;
             iv_len = 8U;
             is_3des = 1U;
             break;
+#endif
         case TLS_CIPHER_SUITE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_128_CBC_SHA:

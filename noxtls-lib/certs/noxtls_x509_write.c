@@ -871,9 +871,10 @@ static uint32_t x509w_ec_named_curve(const uint8_t *sign_key, uint32_t sign_key_
     }
     if((key_rc == NOXTLS_RETURN_SUCCESS) && (key.key_type == X509_PRIVATE_KEY_ECC)) {
         for(i = 0U; i < (uint32_t)(sizeof(curves) / sizeof(curves[0])); i += 1U) {
-            if((curves[i].point_len == point_len) && (key.ecc_curve_oid_len == curves[i].oid_len) &&
-               (noxtls_ct_equal(key.ecc_curve_oid, curves[i].oid, curves[i].oid_len) != 0)) {
-                found = i;
+            if((curves[i].point_len == point_len) && (key.ecc_curve_oid_len == curves[i].oid_len)) {
+                if(noxtls_ct_equal(key.ecc_curve_oid, curves[i].oid, curves[i].oid_len) != 0) {
+                    found = i;
+                }
             }
         }
     }
@@ -1015,12 +1016,13 @@ noxtls_return_t noxtls_x509_certificate_generate_self_signed_with_extensions_ex(
     if((custom_ext_count > 0U) && (custom_exts == NULL)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    if((subject_pk_oid_len == (uint32_t)sizeof(ec_public_key_oid)) &&
-       (noxtls_ct_equal(subject_pk_oid, ec_public_key_oid, sizeof(ec_public_key_oid)) != 0)) {
-        curve_der_len = x509w_ec_named_curve(sign_key, sign_key_len, subject_pk_len, curve_der,
-                                             (uint32_t)sizeof(curve_der));
-        if(curve_der_len == 0U) {
-            return NOXTLS_RETURN_INVALID_PARAM;  /* no RFC 5480 namedCurve for this point size */
+    if(subject_pk_oid_len == (uint32_t)sizeof(ec_public_key_oid)) {
+        if(noxtls_ct_equal(subject_pk_oid, ec_public_key_oid, sizeof(ec_public_key_oid)) != 0) {
+            curve_der_len = x509w_ec_named_curve(sign_key, sign_key_len, subject_pk_len, curve_der,
+                                                 (uint32_t)sizeof(curve_der));
+            if(curve_der_len == 0U) {
+                return NOXTLS_RETURN_INVALID_PARAM;  /* no RFC 5480 namedCurve for this point size */
+            }
         }
     }
 

@@ -424,7 +424,12 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_verify_finalize(const uin
 
     /* Reject small-order public keys ([8]A == O) to prevent trivial / cross-message forgeries. */
     {
-        static const uint8_t k_ed25519_identity[NOXTLS_ED25519_FE25519_BYTES] = { 0x01U };
+        static const uint8_t k_ed25519_identity[NOXTLS_ED25519_FE25519_BYTES] = {
+            0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+        };
         ge25519_n_t A2;
         ge25519_n_t A4;
         ge25519_n_t A8;

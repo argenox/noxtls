@@ -443,8 +443,11 @@ noxtls_return_t noxtls_poly1305_mac(const uint8_t *key, const uint8_t *data, uin
         return NOXTLS_RETURN_NULL;
     }
 
-    if ((noxtls_poly1305_init(&ctx, key) == NOXTLS_RETURN_SUCCESS) &&
-        (noxtls_poly1305_update(&ctx, data, data_len) == NOXTLS_RETURN_SUCCESS)) {
+    noxtls_return_t step_rc = noxtls_poly1305_init(&ctx, key);
+    if (step_rc == NOXTLS_RETURN_SUCCESS) {
+        step_rc = noxtls_poly1305_update(&ctx, data, data_len);
+    }
+    if (step_rc == NOXTLS_RETURN_SUCCESS) {
         rc = noxtls_poly1305_final(&ctx, tag);
     }
     /* ctx holds r and s (the one-time key) on every path. */

@@ -819,6 +819,7 @@ static noxtls_return_t dtls12_flight_resend_record(dtls_context_t *ctx, uint8_t 
     } else if(((uint32_t)rec_epoch + 1U) == (uint32_t)ctx->epoch) {
         seq_counter = &ctx->prev_write_seq_num;
     } else {
+        /* MISRA 15.7: keys for any other epoch are not retained */
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
     if(*seq_counter >= DTLS_SEQ_NUM_MASK) {
@@ -1866,7 +1867,10 @@ static noxtls_return_t dtls_answer_repeated_flight_body(dtls_context_t *ctx)
         return NOXTLS_RETURN_NULL;
     }
 
-    if((ctx->flight_buffer_len == 0U) || (dtls_flight_acked(ctx) != 0U)) {
+    if(ctx->flight_buffer_len == 0U) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    if(dtls_flight_acked(ctx) != 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
 
@@ -2359,6 +2363,8 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
                 epoch0_ok = 1U;
             } else if((record->type == TLS_RECORD_ALERT) && (record->length == 2U)) {
                 epoch0_ok = 1U;
+            } else {
+                /* MISRA 15.7: other records do not advance the epoch-0 window */
             }
             if((epoch0_ok != 0U) &&
                ((record->sequence_number <= ctx->replay_window.last_seq) ||
@@ -2522,6 +2528,8 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
                 allow_replay_upd = 1U;
             } else if((record->type == TLS_RECORD_ALERT) && (record->length == 2U)) {
                 allow_replay_upd = 1U;
+            } else {
+                /* MISRA 15.7: other records do not advance the epoch-0 window */
             }
             /* Prevent unauthenticated seq=2^48-1 packets from poisoning epoch-0 replay window. */
             if((allow_replay_upd != 0U) &&
@@ -3148,9 +3156,11 @@ noxtls_return_t noxtls_dtls_verify_cookie(const dtls_context_t *ctx,
     }
 
     /* The cookie proves reachability only of the peer identity it was issued to. */
-    if((ctx->peer_identity_len != ctx->cookie_identity_len) ||
-       ((ctx->peer_identity_len > 0U) &&
-        (noxtls_ct_memcmp(ctx->peer_identity, ctx->cookie_identity, (size_t)ctx->peer_identity_len) != 0))) {
+    int identity_mismatch = (ctx->peer_identity_len != ctx->cookie_identity_len) ? 1 : 0;
+    if((identity_mismatch == 0) && (ctx->peer_identity_len > 0U)) {
+        identity_mismatch = (noxtls_ct_memcmp(ctx->peer_identity, ctx->cookie_identity, (size_t)ctx->peer_identity_len) != 0) ? 1 : 0;
+    }
+    if(identity_mismatch != 0) {
         return NOXTLS_RETURN_FAILED;
     }
 

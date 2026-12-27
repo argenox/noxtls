@@ -465,7 +465,7 @@ static void p256_scalar_sub_mod_words(uint32_t *out, const uint32_t *a, const ui
     /* out = a - b, plus n when that borrowed (a, b < n); no data-dependent branch. */
     mask = 0U - p256_scalar_sub_words(out, a, b, 8U);
     for (i = 0U; i < 8U; i += 1U) {
-        uint64_t t = (uint64_t)out[i] + (uint64_t)(ecdsa_s_p256_order_words[i] & mask) + carry;
+        uint64_t t = (uint64_t)out[i] + ((uint64_t)ecdsa_s_p256_order_words[i] & (uint64_t)mask) + carry;
         out[i] = (uint32_t)t;
         carry = t >> 32U;
     }

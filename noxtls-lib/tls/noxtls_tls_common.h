@@ -408,7 +408,8 @@ extern "C" {
 #define TLS_MAX_EMPTY_RECORDS    32U
 #define TLS_MAX_WARNING_ALERTS   4U
 
-/** Size of per-connection handshake workspace for building/parsing handshake messages (client_hello, certificate, etc.). Reused to reduce peak stack and heap. */
+/** Size of per-connection handshake workspace for building/parsing handshake messages (client_hello, certificate, etc.). Reused to reduce peak stack and heap.
+ *  An override must be an integer literal (e.g. 4096U): the value is also tested in #if. */
 #ifndef NOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE
 #define NOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE 8192U
 #endif

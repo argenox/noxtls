@@ -436,9 +436,11 @@ noxtls_return_t noxtls_xmss_verify_final(noxtls_xmss_verify_ctx_t *ctx, const ui
         rc = NOXTLS_RETURN_NULL;
     } else if(signature_len != p->sig_len) {
         rc = NOXTLS_RETURN_BAD_DATA;
-    } else if((xmss_load_be(signature, (uint32_t)p->idx_bytes) != ctx->idx) ||
-              (noxtls_ct_memcmp(&signature[p->idx_bytes], ctx->r, (size_t)p->n) != 0)) {
+    } else if(xmss_load_be(signature, (uint32_t)p->idx_bytes) != ctx->idx) {
         /* final() must see the signature whose header init() parsed. */
+        rc = NOXTLS_RETURN_BAD_DATA;
+    } else if(noxtls_ct_memcmp(&signature[p->idx_bytes], ctx->r, (size_t)p->n) != 0) {
+        /* Same index but a different randomizer: not the parsed signature. */
         rc = NOXTLS_RETURN_BAD_DATA;
     } else {
         n = (uint32_t)p->n;
@@ -649,9 +651,11 @@ static noxtls_return_t xmss_traversal_build(const xmss_params_t *p, noxtls_xmss_
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_bds_init(&hc, signer->traversal, signer->traversal_len, signer->bds_k, idx, root);
     }
-    if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(root, &sk[off + (2U * n)], (size_t)n) != 0)) {
-        /* SK_SEED / PUB_SEED do not produce the stored root: corrupt key. */
-        rc = NOXTLS_RETURN_BAD_DATA;
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(noxtls_ct_memcmp(root, &sk[off + (2U * n)], (size_t)n) != 0) {
+            /* SK_SEED / PUB_SEED do not produce the stored root: corrupt key. */
+            rc = NOXTLS_RETURN_BAD_DATA;
+        }
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(signer->traversal, signer->traversal_len);
@@ -789,8 +793,10 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
      */
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_root_from_digest(&hc, idx, digest, &sig[(uint32_t)p->idx_bytes + n], node);
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(node, root, (size_t)n) != 0)) {
-            rc = NOXTLS_RETURN_FAILED;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_memcmp(node, root, (size_t)n) != 0) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
         }
     }
 #endif

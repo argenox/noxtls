@@ -573,8 +573,10 @@ noxtls_return_t noxtls_sha3_verify(const uint8_t * data, uint32_t len, const uin
     }
     
     /* Fail closed: a hashing error is never reported as a match. */
-    if ((hrc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(hash, expected, (size_t)hash_len) != 0)) {
-        rc = NOXTLS_RETURN_SUCCESS;
+    if (hrc == NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_ct_equal(hash, expected, (size_t)hash_len) != 0) {
+            rc = NOXTLS_RETURN_SUCCESS;
+        }
     }
 
     /* The context and digest describe the (possibly secret) input. */

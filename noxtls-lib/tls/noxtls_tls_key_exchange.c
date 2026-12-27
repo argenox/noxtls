@@ -1971,8 +1971,11 @@ noxtls_return_t noxtls_tls12_dhe_recv_server_key_exchange(tls12_context_t *ctx, 
     exp_p = p;
     exp_p_len = p_len;
     tls_dhe_skip_leading_zeros(&exp_p, &exp_p_len);
-    if ((srv_p_len != exp_p_len) || (exp_p_len == 0U) ||
-       (noxtls_ct_memcmp(srv_p, exp_p, (size_t)exp_p_len) != 0)) {
+    int prime_mismatch = ((srv_p_len != exp_p_len) || (exp_p_len == 0U)) ? 1 : 0;
+    if (prime_mismatch == 0) {
+        prime_mismatch = (noxtls_ct_memcmp(srv_p, exp_p, (size_t)exp_p_len) != 0) ? 1 : 0;
+    }
+    if (prime_mismatch != 0) {
         return NOXTLS_RETURN_TLS_WEAK_DHE_PARAMS;
     }
     /* dh_g: minimal (usually 1-octet) or padded encoding; require 1 < g < p - 1. */
@@ -2039,7 +2042,11 @@ noxtls_return_t noxtls_tls12_dhe_send_client_key_exchange(tls12_context_t *ctx, 
     if (ctx->base.base.role != TLS_ROLE_CLIENT) {
         return NOXTLS_RETURN_FAILED;
     }
-    uint8_t *client_key_exchange = (((uint32_t)TLS_HANDSHAKE_WORKSPACE_SIZE >= (uint32_t)TLS_CLIENT_KEY_EXCHANGE_MAX_LEN) ? ctx->handshake_workspace : NULL);
+#if (TLS_HANDSHAKE_WORKSPACE_SIZE) >= (TLS_CLIENT_KEY_EXCHANGE_MAX_LEN)
+    uint8_t *client_key_exchange = ctx->handshake_workspace;
+#else
+    uint8_t *client_key_exchange = NULL;
+#endif
     if (client_key_exchange == NULL) {
         client_key_exchange = (uint8_t*)NOXTLS_MALLOC(TLS_CLIENT_KEY_EXCHANGE_MAX_LEN);
         if (client_key_exchange == NULL) {

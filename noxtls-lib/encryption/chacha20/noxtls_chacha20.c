@@ -327,7 +327,10 @@ noxtls_return_t noxtls_chacha20_self_test(void)
     }
 
     /* Generate first keystream block */
-    chacha20_generate_keystream(&ctx);
+    if (chacha20_generate_keystream(&ctx) != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_debug_printf((const uint8_t *)"ChaCha20 self-test FAILED: Keystream generation failed\n");
+        return NOXTLS_RETURN_FAILED;
+    }
     noxtls_copy_u8(keystream, sizeof(keystream), ctx.keystream, (size_t)NOXTLS_CHACHA20_BLOCK_SIZE);
 
     /* Compare with expected output */

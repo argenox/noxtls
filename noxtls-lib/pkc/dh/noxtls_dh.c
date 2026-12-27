@@ -45,25 +45,30 @@ static uint8_t dh_is_known_ffdhe_prime(const uint8_t *p, uint32_t p_len)
     if (p == NULL) {
         return 0U;
     }
-    if ((p_len == NOXTLS_FFDHE2048_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe2048_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE2048_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe2048_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE3072_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe3072_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE3072_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe3072_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE4096_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe4096_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE4096_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe4096_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE6144_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe6144_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE6144_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe6144_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE8192_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe8192_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE8192_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe8192_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
     return 0U;
 }

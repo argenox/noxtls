@@ -268,7 +268,10 @@ static uint32_t lms_ots_param(uint32_t type, lms_ots_param_t *out)
  */
 static uint32_t lms_pair_param(uint32_t lms_type, uint32_t ots_type, lms_tree_param_t *tp, lms_ots_param_t *op)
 {
-    if((lms_tree_param(lms_type, tp) == 0U) || (lms_ots_param(ots_type, op) == 0U)) {
+    if(lms_tree_param(lms_type, tp) == 0U) {
+        return 0U;
+    }
+    if(lms_ots_param(ots_type, op) == 0U) {
         return 0U;
     }
     if((tp->hash != op->hash) || (tp->n != op->n)) {
@@ -1636,8 +1639,10 @@ static noxtls_return_t lms_level_build(lms_work_t *w, const noxtls_hss_key_t *ke
     rc = lms_tree_build(w, &t, x, 1U, t.meta->root);
     if((rc == NOXTLS_RETURN_SUCCESS) && ((key->flags & NOXTLS_HSS_KEY_FAULT_HARDENING) != 0U)) {
         rc = lms_tree_build(w, &t, x, 0U, check);
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(check, t.meta->root, (size_t)t.tp.n) != 0)) {
-            rc = NOXTLS_RETURN_FAILED;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_memcmp(check, t.meta->root, (size_t)t.tp.n) != 0) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
         }
     }
     noxtls_secure_zero(check, sizeof(check));
@@ -1854,7 +1859,10 @@ static noxtls_return_t lms_ws_check(lms_work_t *w, noxtls_hss_key_t *key, const 
         return NOXTLS_RETURN_FAILED;
     }
     rc = lms_ws_binding(key, lay->total, binding);
-    if((rc != NOXTLS_RETURN_SUCCESS) || (noxtls_ct_memcmp(binding, hdr->binding, sizeof(binding)) != 0)) {
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_ct_memcmp(binding, hdr->binding, sizeof(binding)) != 0) {
         return NOXTLS_RETURN_FAILED;
     }
     g = ((uint64_t)hdr->g_hi << 32U) | (uint64_t)hdr->g_lo;

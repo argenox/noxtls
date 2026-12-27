@@ -604,7 +604,8 @@ static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_le
        (view->exts < view->body) || (view->exts > (view->body + view->body_len))) {
         return NOXTLS_RETURN_BAD_DATA;
     }
-    exts_base = 4U + (uint32_t)(view->exts - view->body);
+    const ptrdiff_t exts_off = view->exts - view->body;
+    exts_base = 4U + (uint32_t)exts_off;
     exts_end = exts_base + (uint32_t)view->exts_len;
     if(exts_end > ch_len) {
         return NOXTLS_RETURN_BAD_DATA;
@@ -659,10 +660,11 @@ static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_le
         if((id_len == 0U) || (((uint32_t)id_len + 4U) > (identities_end - p))) {
             return NOXTLS_RETURN_BAD_DATA;
         }
-        if((matched == 0U) && (id_len == identity_len) &&
-           (noxtls_ct_equal(&ch[p], identity, (size_t)identity_len) != 0)) {
-            matched = 1U;
-            matched_idx = idx;
+        if((matched == 0U) && (id_len == identity_len)) {
+            if(noxtls_ct_equal(&ch[p], identity, (size_t)identity_len) != 0) {
+                matched = 1U;
+                matched_idx = idx;
+            }
         }
         p += (uint32_t)id_len + 4U;
         if(idx == 0xFFFFU) {
