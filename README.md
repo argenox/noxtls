@@ -53,7 +53,7 @@ NoxTLS is built specifically for engineers building secure firmware and embedded
 
 ## Project Status
 
-- ✅ In early Alpha - Currently being improved in various ways
+- ✅ In Beta - Currently being improved in various ways
 - ✅ Actively developed  
 - 🧪 Continuous integration enabled  
 - 🔍 Security review planned  
