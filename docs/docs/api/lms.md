@@ -238,7 +238,7 @@ uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type);
 
 Verification is stateless, uses no heap, and its stack use does not depend on the parameter set:
 about 1.0 to 1.3 KB on Cortex-M4. The public key is trusted input. The signature is untrusted and
-parsed strictly: exact length, typecodes equal to the public key's, q < 2^h, and Nspk = L - 1.
+parsed strictly: exact length, typecodes equal to the public key's, q &lt; 2^h, and Nspk = L - 1.
 
 ### `noxtls_hss_verify`
 

@@ -88,7 +88,7 @@ RSA Encryption. `key` is [rsa_key_t](#rsa_key_t).
 `noxtls_rsa_verify_pss`, `noxtls_rsa_verify_pss_digest`) and `noxtls_rsa_key_init_public` reject,
 with `NOXTLS_RETURN_INVALID_PARAM` and before any exponentiation, an even modulus and a public
 exponent that is even, below 3, or longer than `NOXTLS_RSA_MAX_PUBEXP_BYTES` significant bytes
-(default 8, i.e. e < 2^64). This bounds the cost of verifying with an untrusted key, for example
+(default 8, i.e. e &lt; 2^64). This bounds the cost of verifying with an untrusted key, for example
 a certificate in a peer's chain that has not yet been validated. Override
 `NOXTLS_RSA_MAX_PUBEXP_BYTES` at build time only if you must accept larger exponents.
 

@@ -105,10 +105,10 @@ The compile-time maxima follow the configuration:
 | `NOXTLS_XMSS_MAX_N` | 32 | 64 |
 | `NOXTLS_XMSS_MAX_PUBLIC_KEY_LEN` | 68 | 132 |
 | `NOXTLS_XMSS_MAX_SECRET_KEY_LEN` | 140 | 268 |
-| `NOXTLS_XMSS_MAX_SIGNATURE_LEN`, `NOXTLS_XMSS_MAX_HEIGHT` <= 15 | 2500 | 9092 |
-| ... <= 19 | 2692 | 9476 |
-| ... <= 39 | 9251 | 34883 |
-| ... <= 59 | 18469 | 69701 |
+| `NOXTLS_XMSS_MAX_SIGNATURE_LEN`, `NOXTLS_XMSS_MAX_HEIGHT` ≤ 15 | 2500 | 9092 |
+| ... ≤ 19 | 2692 | 9476 |
+| ... ≤ 39 | 9251 | 34883 |
+| ... ≤ 59 | 18469 | 69701 |
 | ... = 60 (default) | 27688 | 104520 |
 
 ## State management (read this first)
@@ -419,7 +419,7 @@ BDS traversal keeps authentication-path state in a caller buffer and cuts this t
 (h/d - bds_k)/2 + d leaf computations per signature.
 
 - `noxtls_xmss_traversal_state_len()` returns the buffer size, or 0 when the combination is invalid.
-  `bds_k` must satisfy 0 <= bds_k <= h/d with (h/d - bds_k) even. Larger k keeps more nodes
+  `bds_k` must satisfy 0 ≤ bds_k ≤ h/d with (h/d - bds_k) even. Larger k keeps more nodes
   (2^k - k - 1 per tree) and does fewer leaf computations per signature.
 - `noxtls_xmss_signer_attach_traversal()` attaches the buffer and builds the state for the key's
   current index. That costs about (2d - 1) * 2^(h/d) leaf computations, roughly one key generation.

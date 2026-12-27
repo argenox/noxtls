@@ -42,7 +42,7 @@ Before 0.3.0, `noxtls_return_t` was a C `enum`. It became a `uint32_t` typedef s
 | **NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED** | 17 | Certificate signature verification failed (invalid or issuer key missing). |
 | **NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH** | 18 | Hostname does not match certificate SAN or subject CN. |
 | **NOXTLS_RETURN_CERT_EXPIRED** | 19 | Certificate has expired (current time > notAfter). |
-| **NOXTLS_RETURN_CERT_NOT_YET_VALID** | 20 | Certificate not yet valid (current time < notBefore). |
+| **NOXTLS_RETURN_CERT_NOT_YET_VALID** | 20 | Certificate not yet valid (current time &lt; notBefore). |
 | **NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED** | 21 | Certificate chain verification failed (signature or validity of a link). |
 | **NOXTLS_RETURN_CERT_REVOKED** | 22 | Certificate serial appears on a supplied CRL (revoked). |
 | **NOXTLS_RETURN_CRL_PARSE_FAILED** | 23 | CRL parsing failed (malformed DER/PEM or unsupported structure). |
