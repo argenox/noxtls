@@ -30,13 +30,39 @@ jobs:
         with:
           persist-credentials: false
 
+      # argenox/utnox is private. The job reads it with either a read-only deploy key on
+      # argenox/utnox (secret UTNOX_DEPLOY_KEY, preferred: scoped to one repository and
+      # never expires) or a token that can read argenox/utnox contents (secret
+      # SUBMODULE_PAT). This step fails early with a readable message when neither works,
+      # instead of three opaque HTTP 403 retries inside actions/checkout.
+      - name: Check access to the UTNox test dependency
+        env:
+          UTNOX_PAT: ${{ secrets.SUBMODULE_PAT }}
+          UTNOX_DEPLOY_KEY: ${{ secrets.UTNOX_DEPLOY_KEY }}
+        run: |
+          if [ -n "$UTNOX_DEPLOY_KEY" ]; then
+            echo "Reading argenox/utnox with the UTNOX_DEPLOY_KEY deploy key."
+            exit 0
+          fi
+          if [ -z "$UTNOX_PAT" ]; then
+            echo "::error title=UTNox credentials missing::Neither UTNOX_DEPLOY_KEY nor SUBMODULE_PAT is available to this run. Pull requests from forks do not receive repository secrets."
+            exit 1
+          fi
+          if ! git -c credential.helper= ls-remote \
+              "https://x-access-token:${UTNOX_PAT}@github.com/argenox/utnox" HEAD >/dev/null 2>&1; then
+            echo "::error title=SUBMODULE_PAT cannot read argenox/utnox::The SUBMODULE_PAT token is expired, revoked, or has no read access to argenox/utnox. Give it Contents: read on argenox/utnox (fine-grained tokens also need the argenox organization to approve them), or add a read-only deploy key to argenox/utnox and store its private key as the UTNOX_DEPLOY_KEY secret."
+            exit 1
+          fi
+          echo "Reading argenox/utnox with the SUBMODULE_PAT token."
+
       - name: Checkout pinned UTNox test dependency
         uses: actions/checkout@v4
         with:
           repository: argenox/utnox
           ref: c3923e8068ace438846f9ae6594e827cadec94f4
           path: .ci-deps/utnox
-          token: ${{ secrets.SUBMODULE_PAT }}
+          ssh-key: ${{ secrets.UTNOX_DEPLOY_KEY }}
+          token: ${{ secrets.SUBMODULE_PAT || github.token }}
           persist-credentials: false
 
       - name: Install tools
