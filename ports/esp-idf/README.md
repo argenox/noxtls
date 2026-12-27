@@ -39,7 +39,7 @@ This library enables you to add security and TLS support for viarios Espressif S
 | ESP32-C3        |  🔶    |
 | ESP32-C5        |  🔶    |
 | ESP32-C61       |  🔶    |
-| ESP32-P4        |  🔶    |
+| ESP32-P4        |  🔶²   |
 | ESP32-H2        |  ❌    |
 
 **Legend**: ✅ Supported | ❌ Not supported | 🚧 Under development | 🔶 Compiles but Untested
@@ -47,6 +47,8 @@ This library enables you to add security and TLS support for viarios Espressif S
 CI builds the `https_server` example with ESP-IDF v6.0.1 for every ✅ and 🔶 ESP-IDF target on each change to the port or library. ✅ targets have also been tested on hardware.
 
 ¹ ESP32-S31 is tested on hardware through the NoxTLS ESP32-S31 accelerator port (`NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL`, `tests/esp32s31_hw`), not through ESP-IDF.
+
+² ESP32-P4 has no Wi-Fi radio, so the `https_server` example does not build for it. CI compiles NoxTLS for ESP32-P4 through the `benchmark` example instead.
 
 
 ## Running the Demo
