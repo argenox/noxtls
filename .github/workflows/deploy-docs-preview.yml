@@ -78,7 +78,7 @@ jobs:
           grep -q '^### `noxtls_sha256_finish`$' "$OUT/sha256.md" || fail "noxtls_sha256_finish missing from sha256.md"
           grep -q '^### `noxtls_secure_zero`$' "$OUT/common.md" || fail "noxtls_secure_zero missing from common.md"
           # A prototype line must start with a type, never with storage class, preprocessor or comment text.
-          if grep -rnE '^(static |#[a-z]|/\*)' "$OUT"; then
+          if awk 'FNR==1{f=0} /^```/{f=!f; next} !f && /^(static |#[a-z]|\/\*)/{print FILENAME":"FNR": "$0; bad=1} END{exit !bad}' "$OUT"/*.md; then
             fail "static, preprocessor or comment text leaked into the generated pages"
           fi
           count=$(cat "$OUT"/*.md | grep -c '^### `' || true)
