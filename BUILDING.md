@@ -176,6 +176,7 @@ Set `NOXTLS_PROFILE` to tune enabled features:
 - `tls_server_pki`
 - `crypto_only`
 - `fips_like_profile`
+- `cnsa2_tls13`
 
 Example:
 
@@ -279,36 +280,37 @@ cmake -S . -B build -D NOXTLS_CFG_HAVE_CERT_WRITE=OFF  # strip the writer
 
 For RSA the AlgorithmIdentifier carries an explicit ASN.1 NULL as required by strict parsers (OpenSSL, mbedTLS); for ECC the namedCurve OID is embedded as parameters; for the other algorithms the parameters field is absent. Self-signed certs produced this way verify cleanly with `openssl verify -CAfile`.
 
-## Post-Quantum TLS 1.3 (experimental)
+## CNSA 2.0 TLS 1.3
 
-Enable ML-KEM and ML-DSA feature gates when configuring:
+Configure the strict TLS 1.3 build profile with:
 
 ```bash
-cmake -S . -B build -D NOXTLS_CFG_FEATURE_ML_KEM=ON -D NOXTLS_CFG_FEATURE_ML_DSA=ON
-cmake --build build --config Release
+cmake -S . -B build-cnsa2 -DNOXTLS_PROFILE=cnsa2_tls13 -DBUILD_APPLICATIONS=OFF
+cmake --build build-cnsa2 --config Release
+ctest --test-dir build-cnsa2 -C Release -L cnsa2 --output-on-failure
 ```
 
-Current experimental scope:
-- ML-KEM-512/768/1024 APIs (`pkc/mlkem`)
-- ML-DSA-44/65/87 APIs (`pkc/mldsa`)
-- TLS 1.3 advertisement and keyshare processing for pure ML-KEM and X25519+ML-KEM hybrid groups
-- TLS 1.3 CertificateVerify paths for ML-DSA signature schemes
+TLS and DTLS use ML-KEM-1024, ML-DSA-87 and AES-256-GCM with SHA-384 in this
+profile. Configure the application with its TLS identity, trusted CA
+certificates, clock and current CRLs. Disable the DTLS transport at build time
+with `-DNOXTLS_CFG_FEATURE_DTLS=OFF` for stream-only products.
 
-See `PQC_STATUS.md` for implementation and interop status by algorithm/mode.
-Use `ctest --output-on-failure` in a PQ-enabled test build to run KAT and conformance/fuzz-smoke targets (for example `mlkem_kat_test`, `mldsa_kat_test`, `pqc_fuzz_smoke_test`).
+To evaluate migration with classical peers, use the default build profile with
+`-DNOXTLS_CFG_FEATURE_ML_KEM=ON -DNOXTLS_CFG_FEATURE_ML_DSA=ON`, and select
+`NOXTLS_TLS13_CNSA2_PREFER` per connection. The connection result distinguishes
+a handshake that met the CNSA 2.0 profile from a compatibility handshake.
 
-Enable strict official-output vector checks (experimental):
+The enabled algorithms have focused KAT suites under `ctest -L pq`. Use the
+full official ML-KEM-1024 and ML-DSA-87 vector sets for the release build:
 
 ```bash
-cmake -S . -B build-pqc-strict -D BUILD_TESTS=ON -D BUILD_APPLICATIONS=OFF -D NOXTLS_CFG_FEATURE_ML_KEM=ON -D NOXTLS_CFG_FEATURE_ML_DSA=ON -D NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON
+python -I ut/pq/tools/fetch_official_vectors.py --dest build-pq-vectors
+cmake -S . -B build-pqc-strict -DNOXTLS_PROFILE=cnsa2_tls13 \
+  -DBUILD_TESTS=ON -DBUILD_APPLICATIONS=OFF \
+  -DNOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON \
+  -DNOXTLS_PQ_OFFICIAL_VECTOR_DIR="$PWD/build-pq-vectors"
 cmake --build build-pqc-strict --config Release
-ctest --test-dir build-pqc-strict --output-on-failure -R "mlkem_official_keygen_conformance_test"
-```
-
-To include ML-DSA keygen strict checks in the same run:
-
-```bash
-ctest --test-dir build-pqc-strict --output-on-failure -R "mlkem_official_keygen_conformance_test|mldsa_official_keygen_conformance_test|mldsa_official_siggen_conformance_test|mldsa_official_sigver_conformance_test"
+ctest --test-dir build-pqc-strict -C Release -L official --output-on-failure
 ```
 
 ## Common Build Flags

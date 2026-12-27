@@ -393,17 +393,31 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
     }
     
     uint8_t *two = (uint8_t*)NOXTLS_CALLOC(len, 1);
-    if(two == NULL) {
-        (void)noxtls_debug_printf((const uint8_t *)"ERROR: rsa_is_prime: Failed to allocate 'two'\n");
+    uint8_t *n_minus_3 = (uint8_t*)NOXTLS_CALLOC(len, 1);
+    if((two == NULL) || (n_minus_3 == NULL)) {
+        (void)noxtls_debug_printf((const uint8_t *)"ERROR: rsa_is_prime: Failed to allocate witness bounds\n");
         NOXTLS_SECURE_FREE(n_minus_1, (size_t)len);
         NOXTLS_SECURE_FREE(d, (size_t)len);
         NOXTLS_SECURE_FREE(a, (size_t)len);
         NOXTLS_SECURE_FREE(x, (size_t)len);
         NOXTLS_SECURE_FREE(temp, (size_t)len * 2U);
+        if(two != NULL) { NOXTLS_SECURE_FREE(two, (size_t)len); }
+        if(n_minus_3 != NULL) { NOXTLS_SECURE_FREE(n_minus_3, (size_t)len); }
         return -1;
     }
     (void)noxtls_bn_zero(two, len);
-    two[len - 1U] = 2;  /* Set to 2 */
+    two[len - 1U] = 2U;  /* Set to 2 */
+    (void)noxtls_bn_sub(n_minus_3, n_minus_1, two, len);  /* n - 3 >= 2 (since n >= 5) */
+    if(noxtls_bn_is_zero(n_minus_3, len) != 0) {
+        NOXTLS_SECURE_FREE(n_minus_1, (size_t)len);
+        NOXTLS_SECURE_FREE(d, (size_t)len);
+        NOXTLS_SECURE_FREE(a, (size_t)len);
+        NOXTLS_SECURE_FREE(x, (size_t)len);
+        NOXTLS_SECURE_FREE(temp, (size_t)len * 2U);
+        NOXTLS_SECURE_FREE(two, (size_t)len);
+        NOXTLS_SECURE_FREE(n_minus_3, (size_t)len);
+        return 0;
+    }
     
     /* Debug: Print d and r for small numbers */
     if((len == 1U) && (n[0] < 255U)) {
@@ -413,103 +427,17 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
     uint32_t iterations_u = (uint32_t)((iterations < 0) ? 0U : (uint32_t)iterations);
     int32_t bn_failed = 0;
     for(i = 0U; (i < iterations_u) && (bn_failed == 0); i += 1U) {
-        /* Choose random a in [2, n - 2U] */
-        /* For small numbers, use deterministic witnesses for better testing */
-        if((len == 1U) && (n[0] < 255U)) {
-            /* Use small deterministic witnesses for testing small primes */
-            uint8_t small_witnesses[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29};
-            if(i < (sizeof(small_witnesses)) ){
-                uint8_t w = (uint8_t)(small_witnesses[i]);
-                if((w >= n[0]) || (w == 0U)) {
-                    (void)noxtls_bn_copy(a, two, len);  /* Fallback to 2 */
-                } else {
-                    (void)noxtls_bn_zero(a, len);
-                    a[len - 1U] = w;
-                }
-            } else {
-                (void)noxtls_bn_copy(a, two, len);
-            }
-        } else {
-            /* Use deterministic witnesses first to reduce RNG dependence */
-            static const uint8_t mr_witnesses[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
-            if(i < (uint32_t)(sizeof(mr_witnesses) / sizeof(mr_witnesses[0]))) {
-                uint8_t w = (uint8_t)(mr_witnesses[i]);
-                (void)noxtls_bn_zero(a, len);
-                a[len - 1U] = w;
-            } else {
-            /* Simple approach: generate random, reduce modulo n, ensure it's in [2, n - 2U] */
-            uint32_t retry_count = 0U;
-            {
-                uint8_t a_pick_done = 0U;
-                while (a_pick_done == 0U) {
-                    int32_t a_is_zero = 0;
-                    int32_t a_is_one = 0;
-                    int32_t a_cmp_nm1 = 0;
-                    int32_t a_bad = 0;
-                    if(rsa_random_bytes(a, len) != NOXTLS_RETURN_SUCCESS) {
-                        (void)noxtls_bn_copy(a, two, len);
-                        a_pick_done = 1U;
-                    } else if(noxtls_bn_mod(a, a, len, n, len) != NOXTLS_RETURN_SUCCESS) {
-                        /* reduction failed: fall back to the fixed witness 2 */
-                        (void)noxtls_bn_copy(a, two, len);
-                        a_pick_done = 1U;
-                    } else {
-                        retry_count += 1U;
-                        a_is_zero = noxtls_bn_is_zero(a, len);
-                        a_is_one = noxtls_bn_is_one(a, len);
-                        a_cmp_nm1 = noxtls_bn_cmp(a, n_minus_1, len);
-                        a_bad = ((a_is_zero != 0) || (a_is_one != 0) || (a_cmp_nm1 == 0)) ? 1 : 0;
-                        if((a_bad == 0) || (retry_count >= 20U)) {
-                            a_pick_done = 1U;
-                        }
-                    }
-                }
-            }
-            /* If we still don't have a valid a, set it to a safe value */
-            {
-                int32_t a_is_zero = noxtls_bn_is_zero(a, len);
-                int32_t a_is_one = noxtls_bn_is_one(a, len);
-                int32_t a_cmp_nm1 = noxtls_bn_cmp(a, n_minus_1, len);
-                if((a_is_zero != 0) || (a_is_one != 0) || (a_cmp_nm1 == 0)) {
-                /* Use a deterministic value: 2 + (i mod (n - 4U)) to ensure variety */
-                (void)noxtls_bn_copy(a, two, len);
-                if((noxtls_bn_is_zero(n_minus_1, len) == 0)) {
-                    uint8_t *offset = (uint8_t*)NOXTLS_CALLOC(len, 1);
-                    if(offset != NULL) {
-                        /* offset = (i + 1U) mod (n - 4U), but simplified: just use i + 1U if small enough */
-                        if(((i + 1U) < 256U) && ((i + 1U) < len)) {
-                            offset[len - 1U] = (uint8_t)(i + 1U);
-                            (void)noxtls_bn_add(a, a, offset, len);
-                            NOXTLS_SECURE_FREE(offset, (size_t)len);
-                        } else {
-                            NOXTLS_SECURE_FREE(offset, (size_t)len);
-                        }
-                    }
-                }
-                }
-            }
-            }
+        /* Always draw a cryptographically random witness a in [2, n - 2] (NX-B27).
+         * Fail closed (return -1) on any RNG or reduction error — never fall back to 2. */
+        if(rsa_random_bytes(a, len) != NOXTLS_RETURN_SUCCESS) {
+            bn_failed = 1;
+            continue;
         }
-        
-        /* Final safety check: ensure a is in [2, n - 2U] */
-        if(noxtls_bn_cmp(a, n, len) >= 0) {
-            /* Reduce modulo n again */
-            if(noxtls_bn_mod(a, a, len, n, len) != NOXTLS_RETURN_SUCCESS) {
-                bn_failed = 1;
-                continue;
-            }
+        if(noxtls_bn_mod(a, a, len, n_minus_3, len) != NOXTLS_RETURN_SUCCESS) {
+            bn_failed = 1;
+            continue;
         }
-        {
-            int32_t a_is_zero = noxtls_bn_is_zero(a, len);
-            int32_t a_is_one = noxtls_bn_is_one(a, len);
-            if((a_is_zero != 0) || (a_is_one != 0)) {
-                (void)noxtls_bn_copy(a, two, len);
-            }
-        }
-        if(noxtls_bn_cmp(a, n_minus_1, len) == 0) {
-            /* a == n - 1U, use n - 2U instead */
-            (void)noxtls_bn_sub(a, n_minus_1, two, len);
-        }
+        (void)noxtls_bn_add(a, a, two, len);
         
         /* x = a^d mod n. A failed exponentiation must not be read as x == 1 ("probably prime"). */
         if(noxtls_bn_mod_exp(x, a, d, len, n, len) != NOXTLS_RETURN_SUCCESS) {
@@ -565,6 +493,7 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
             NOXTLS_SECURE_FREE(x, (size_t)len);
             NOXTLS_SECURE_FREE(temp, (size_t)len * 2U);
             NOXTLS_SECURE_FREE(two, (size_t)len);
+            NOXTLS_SECURE_FREE(n_minus_3, (size_t)len);
             return 0;
         }
     }
@@ -575,6 +504,7 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
     NOXTLS_SECURE_FREE(x, (size_t)len);
     NOXTLS_SECURE_FREE(temp, (size_t)len * 2U);
     NOXTLS_SECURE_FREE(two, (size_t)len);
+    NOXTLS_SECURE_FREE(n_minus_3, (size_t)len);
     return (bn_failed != 0) ? -1 : 1;
 }
 
@@ -1204,7 +1134,9 @@ noxtls_return_t noxtls_rsa_key_init(rsa_key_t *key, rsa_key_size_t key_size)
         return NOXTLS_RETURN_NULL;
     }
     
-    if(((uint32_t)key_size < RSA_MIN_KEY_SIZE) || ((uint32_t)key_size > RSA_MAX_KEY_SIZE)) {
+    if(((uint32_t)key_size < RSA_MIN_KEY_SIZE) ||
+       ((uint32_t)key_size > RSA_MAX_KEY_SIZE) ||
+       (((uint32_t)key_size % 16U) != 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
     
@@ -1301,7 +1233,9 @@ noxtls_return_t noxtls_rsa_key_init_public(rsa_key_t *key, rsa_key_size_t key_si
     if((key == NULL) || (n == NULL) || (e == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    if(((uint32_t)key_size < RSA_MIN_KEY_SIZE) || ((uint32_t)key_size > RSA_MAX_KEY_SIZE)) {
+    if(((uint32_t)key_size < RSA_MIN_KEY_SIZE) ||
+       ((uint32_t)key_size > RSA_MAX_KEY_SIZE) ||
+       (((uint32_t)key_size % 8U) != 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
     key_bytes = (uint32_t)key_size / 8U;
@@ -1313,7 +1247,9 @@ noxtls_return_t noxtls_rsa_key_init_public(rsa_key_t *key, rsa_key_size_t key_si
         e_sig = &e_sig[1];
         e_sig_len -= 1U;
     }
-    if((n_sig_len == 0U) || (n_sig_len > key_bytes) || (e_sig_len == 0U) || (e_sig_len > key_bytes)) {
+    /* Require the stripped modulus to span the full declared key_bytes (rejects tiny
+     * moduli padded with leading zeros under a larger key_size). */
+    if((n_sig_len != key_bytes) || (e_sig_len == 0U) || (e_sig_len > key_bytes)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     /* Even n, and e even, < 3 or too long: rejected before the key can be used (untrusted
@@ -1360,9 +1296,11 @@ static noxtls_return_t rsa_check_public_key(const rsa_key_t *key)
     if((key->n == NULL) || (key->e == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    /* 11 bytes: the smallest block the PKCS#1 v1.5 paddings fit in (keeps their length
-     * arithmetic from wrapping for hand-built keys). */
-    if((key->key_bytes < 11U) || (key->key_bytes > (RSA_MAX_KEY_SIZE / 8U))) {
+    /* Require at least RSA_MIN_KEY_SIZE and a non-zero MSB byte so hand-built keys cannot
+     * bypass the minimum modulus length check. */
+    if((key->key_bytes < (RSA_MIN_KEY_SIZE / 8U)) ||
+       (key->key_bytes > (RSA_MAX_KEY_SIZE / 8U)) ||
+       (key->n[0] == 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     /* Keys assembled by hand bypass noxtls_rsa_key_init_public(): check n and e here too. */
@@ -1429,15 +1367,37 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
     }
     if(rc == NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_debug_printf((const uint8_t *)"Generating prime q (%u bits)...\n", prime_len * 8U);
-        /* q must differ from p (p == q would make n a square; negligible, but checked). */
+        /* FIPS 186-5 section A.1.3: require |p - q| > 2^(nlen/2 - 100) (also implies p != q). */
         rc = NOXTLS_RETURN_FAILED;
-        for(q_tries = 0U; (q_tries < 4U) && (rc != NOXTLS_RETURN_SUCCESS); q_tries += 1U) {
+        for(q_tries = 0U; (q_tries < 8U) && (rc != NOXTLS_RETURN_SUCCESS); q_tries += 1U) {
+            int cmp_pq = 0;
             if((rsa_generate_prime(key->q, prime_len) == 0)) {
                 (void)noxtls_debug_printf((const uint8_t *)"Error: Failed to generate prime q after %u attempts\n", NOXTLS_RSA_MAX_PRIME_ATTEMPTS);
                 break;
             }
-            if(noxtls_secret_memcmp(key->p, key->q, (size_t)prime_len) != 0) {
-                rc = NOXTLS_RETURN_SUCCESS;
+            cmp_pq = noxtls_bn_cmp(key->p, key->q, prime_len);
+            if(cmp_pq != 0) {
+                noxtls_return_t sub_rc = (cmp_pq > 0)
+                    ? noxtls_bn_sub(temp, key->p, key->q, prime_len)
+                    : noxtls_bn_sub(temp, key->q, key->p, prime_len);
+                if((sub_rc == NOXTLS_RETURN_SUCCESS) && (prime_len >= 13U)) {
+                    uint32_t top_hi = 0U;
+                    uint32_t low_nz = 0U;
+                    uint32_t di = 0U;
+                    /* 2^(prime_bits - 100) has its single 1-bit at temp[12] & 0x10U. */
+                    for(di = 0U; di < 12U; di += 1U) {
+                        top_hi |= (uint32_t)temp[di];
+                    }
+                    top_hi |= (uint32_t)(temp[12] & 0xE0U);
+                    low_nz |= (uint32_t)(temp[12] & 0x0FU);
+                    for(di = 13U; di < prime_len; di += 1U) {
+                        low_nz |= (uint32_t)temp[di];
+                    }
+                    if((top_hi != 0U) || (((temp[12] & 0x10U) != 0U) && (low_nz != 0U))) {
+                        rc = NOXTLS_RETURN_SUCCESS;
+                    }
+                }
+                noxtls_secure_zero(temp, prime_len);
             }
         }
     }
@@ -1464,6 +1424,23 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
         if(rsa_mod_inv_small(key->d, phi, key->key_bytes, 65537U) != NOXTLS_RETURN_SUCCESS) {
             (void)noxtls_debug_printf((const uint8_t *)"ERROR: noxtls_rsa_key_generate: Failed to compute private exponent d\n");
             rc = NOXTLS_RETURN_FAILED;
+        } else {
+            /* FIPS 186-5 section A.1.1: require d > 2^(nlen / 2).
+             * 2^(nlen / 2) = 2^(prime_len * 8) sits at bit 0 of key->d[prime_len - 1]. */
+            uint32_t d_hi_nz = 0U;
+            uint32_t d_lo_nz = 0U;
+            uint32_t di = 0U;
+            for(di = 0U; di < (prime_len - 1U); di += 1U) {
+                d_hi_nz |= (uint32_t)key->d[di];
+            }
+            for(di = prime_len; di < key->key_bytes; di += 1U) {
+                d_lo_nz |= (uint32_t)key->d[di];
+            }
+            if((d_hi_nz == 0U) &&
+               ((key->d[prime_len - 1U] == 0U) ||
+                ((key->d[prime_len - 1U] == 1U) && (d_lo_nz == 0U)))) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
         }
     }
 

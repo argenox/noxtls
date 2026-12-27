@@ -15,6 +15,7 @@ set(_atecc_tests
     atecc608_opaque_table_limits
     atecc608_bound_key_ecdh_in_chip
     atecc608_ecdhe_generation_p256_only
+    atecc608_r2_zero_ecdh_and_slot_release
     atecc608_e2e_tls13_server_key_ecdhe
     atecc608_e2e_tls13_client_key
     atecc608_e2e_tls13_key_software_ecdhe

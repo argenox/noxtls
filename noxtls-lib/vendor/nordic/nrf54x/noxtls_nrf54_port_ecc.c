@@ -44,15 +44,10 @@
 #include "noxtls_ecdsa_accel_port.h"
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_nrf54_pke.h"
+#include "common/noxtls_ct.h"
 
 /** @brief Bytes of a P-256 coordinate. */
 #define NOXTLS_NRF54_PORT_P256_BYTES    32U
-
-/** NIST P-256 prime p (SP 800-186 §3.2.1.3), big-endian. */
-static const uint8_t s_noxtls_nrf54_p256_p[NOXTLS_NRF54_PORT_P256_BYTES] = {
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-    0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU
-};
 
 /** Point-multiply port telemetry (NoxTLS noxtls_ecc_accel_* interface). */
 typedef struct {
@@ -86,8 +81,23 @@ static noxtls_nrf54_port_ecc_t s_noxtls_nrf54_port_ecc = { 0U, 0U, 0U, (int32_t)
  */
 static uint8_t noxtls_nrf54_port_is_p256(const ecc_curve_params_t *curve)
 {
-    return ((curve != NULL) && (curve->size == NOXTLS_NRF54_PORT_P256_BYTES) && (curve->p != NULL) &&
-            (memcmp(curve->p, s_noxtls_nrf54_p256_p, sizeof(s_noxtls_nrf54_p256_p)) == 0)) ? 1U : 0U;
+    const ecc_curve_params_t *ref = noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1);
+    uint8_t ok = 0U;
+
+    if ((curve != NULL) && (ref != NULL) && (curve->size == NOXTLS_NRF54_PORT_P256_BYTES) &&
+        ((curve->n_size == 0U) || (curve->n_size == NOXTLS_NRF54_PORT_P256_BYTES)) &&
+        (curve->p != NULL) && (curve->a != NULL) && (curve->b != NULL) && (curve->n != NULL) &&
+        (curve->G.size == NOXTLS_NRF54_PORT_P256_BYTES)) {
+        if ((memcmp(curve->p, ref->p, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+            (memcmp(curve->a, ref->a, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+            (memcmp(curve->b, ref->b, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+            (memcmp(curve->n, ref->n, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+            (memcmp(curve->G.x, ref->G.x, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+            (memcmp(curve->G.y, ref->G.y, NOXTLS_NRF54_PORT_P256_BYTES) == 0)) {
+            ok = 1U;
+        }
+    }
+    return ok;
 }
 
 int noxtls_ecc_accel_is_ready(void)
@@ -157,13 +167,22 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
             rc = noxtls_nrf54_pke_p256_mul(scalar, point->x, point->y, &blind[NOXTLS_NRF54_PK_BLIND_BYTES], check_x,
                                            check_y);
             if ((rc == NOXTLS_RETURN_SUCCESS) &&
-                ((memcmp(check_x, result->x, sizeof(check_x)) != 0) ||
-                 (memcmp(check_y, result->y, sizeof(check_y)) != 0))) {
+                ((noxtls_ct_memcmp(check_x, result->x, sizeof(check_x)) != 0) ||
+                 (noxtls_ct_memcmp(check_y, result->y, sizeof(check_y)) != 0))) {
                 st->mismatches++;
                 rc = NOXTLS_RETURN_NOT_SUPPORTED;
             }
         }
 #endif
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            static const uint8_t s_zero_coord[NOXTLS_NRF54_PORT_P256_BYTES] = { 0U };
+
+            if ((noxtls_ct_memcmp(result->x, s_zero_coord, NOXTLS_NRF54_PORT_P256_BYTES) == 0) &&
+                (noxtls_ct_memcmp(result->y, s_zero_coord, NOXTLS_NRF54_PORT_P256_BYTES) == 0)) {
+                /* Reject the point at infinity (0, 0): fall back to software. */
+                rc = NOXTLS_RETURN_FAILED;
+            }
+        }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             result->size = NOXTLS_NRF54_PORT_P256_BYTES;
             st->operations++;

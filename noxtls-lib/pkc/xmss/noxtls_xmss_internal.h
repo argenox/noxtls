@@ -190,10 +190,11 @@ uint32_t xmss_bds_state_len(const xmss_params_t *p, uint32_t k);
 noxtls_return_t xmss_bds_init(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t k, uint64_t idx,
                               uint8_t *top_root);
 /** Copy the auth path of layer `layer` (th nodes) and, for layer < d-1, its tree root. */
-noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t layer, uint64_t idx,
-                             uint8_t *auth, uint8_t *root);
+noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
+                             uint32_t layer, uint64_t idx, uint8_t *auth, uint8_t *root);
 /** Advance the traversal after signing index idx. */
-noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint64_t idx);
+noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
+                                 uint64_t idx);
 
 #endif /* NOXTLS_XMSS_ENABLE_SIGN */
 

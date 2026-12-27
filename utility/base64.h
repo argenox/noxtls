@@ -50,7 +50,12 @@ extern "C" {
 #define BASE64_PLUS_VALUE (62u)
 #define BASE64_SLASH_VALUE (63u)
 
+#define BASE64_MAX_ENCODE_INPUT_LEN (((uint32_t)INT32_MAX / BASE64_ENCODE_OUTPUT_BYTES) * BASE64_ENCODE_BLOCK_BYTES)
+
+int32_t noxtls_base64_encode_ex(const uint8_t * input, uint32_t len, uint8_t * output, uint32_t out_max);
 int32_t noxtls_base64_encode(const uint8_t * input, uint32_t len, uint8_t * output);
+/** @brief Decode Base64 into a bounded buffer; skips PEM/MIME whitespace, validates '=' padding and zero pad bits. */
+int32_t noxtls_base64_decode_ex(const uint8_t * input, uint32_t len, uint8_t * output, uint32_t out_max);
 /** @brief Decode Base64; skips PEM/MIME line breaks (CR, LF, TAB, space) and handles '=' padding. */
 int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * output);
 uint8_t noxtls_base64_decode_char(uint8_t c);

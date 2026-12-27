@@ -31,7 +31,18 @@
 #include "noxtls_tls_unified.h"
 #include "noxtls_tls12.h"
 #include "noxtls_tls13.h"
+#if NOXTLS_FEATURE_TLS12
+#include "noxtls_x509.h"
+#endif
+#if NOXTLS_FEATURE_HQC
+#include "noxtls_tls13_hqc.h"
+#endif
 #include "noxtls_ct.h"
+
+#if NOXTLS_FEATURE_TLS12
+/* Fail-closed empty policy (zero anchors) used to enforce force_cert_verify_fail on TLS 1.2 server. */
+static const noxtls_x509_verify_policy_t s_unified_force_fail_policy = { 0 };
+#endif
 
 #if !(NOXTLS_FEATURE_TLS12 || NOXTLS_FEATURE_TLS13)
 #error "noxtls_tls_unified.c requires at least NOXTLS_FEATURE_TLS12 or NOXTLS_FEATURE_TLS13"
@@ -55,6 +66,11 @@ static void unified_copy_io_to_version_context(noxtls_tls_connection_t *conn, tl
 #if NOXTLS_FEATURE_TLS13
     if(conn->is_tls13 != 0U) {
         noxtls_tls13_set_verify_crl(&conn->ver.tls13, conn->verify_crl);
+        if(version_base->role == TLS_ROLE_CLIENT) {
+            noxtls_tls13_set_server_verify_policy(&conn->ver.tls13, conn->tls13_peer_verify_policy);
+        } else {
+            noxtls_tls13_set_client_verify_policy(&conn->ver.tls13, conn->tls13_peer_verify_policy);
+        }
         if(conn->maximum_record_payload != 0U) {
             noxtls_tls13_set_record_size_limit(&conn->ver.tls13, conn->maximum_record_payload);
         }
@@ -63,6 +79,19 @@ static void unified_copy_io_to_version_context(noxtls_tls_connection_t *conn, tl
 #endif
 #if NOXTLS_FEATURE_TLS12
     noxtls_tls12_set_verify_crl(&conn->ver.tls12, conn->verify_crl);
+    /* SECURITY (NX-B16): propagate peer verification policy & force_cert_verify_fail to TLS 1.2 server. */
+    if(version_base->role == TLS_ROLE_SERVER) {
+        if(conn->force_cert_verify_fail != 0U) {
+            noxtls_tls12_set_client_verify_policy(&conn->ver.tls12, &s_unified_force_fail_policy);
+        }
+#if NOXTLS_FEATURE_TLS13
+        else if(conn->tls13_peer_verify_policy != NULL) {
+            noxtls_tls12_set_client_verify_policy(&conn->ver.tls12, conn->tls13_peer_verify_policy);
+        } else {
+            /* Default trust store. */
+        }
+#endif
+    }
     if(conn->maximum_record_payload != 0U) {
         uint8_t code = 0U;
         if(conn->maximum_record_payload == 512U) {
@@ -79,7 +108,44 @@ static void unified_copy_io_to_version_context(noxtls_tls_connection_t *conn, tl
 #endif
 }
 
+static NOXTLS_UNUSED_ATTR int unified_tls12_client_policy_unsupported(const noxtls_tls_connection_t *conn)
+{
+    if(conn == NULL) {
+        return 1;
+    }
+    if(conn->force_cert_verify_fail != 0U) {
+        return 1;
+    }
+#if NOXTLS_FEATURE_TLS13
+    if(conn->tls13_peer_verify_policy != NULL) {
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+static void unified_abort_active_handshake(noxtls_tls_connection_t *conn)
+{
+    if((conn == NULL) || (conn->handshake_started == 0U)) {
+        return;
+    }
+    if(conn->is_tls13 != 0U) {
+#if NOXTLS_FEATURE_TLS13
+        (void)noxtls_tls13_context_free(&conn->ver.tls13);
+#endif
+    } else {
 #if NOXTLS_FEATURE_TLS12
+        (void)noxtls_tls12_context_free(&conn->ver.tls12);
+#endif
+    }
+    conn->handshake_started = 0U;
+    conn->handshake_complete = 0U;
+    if(conn->fixed_version == 0U) {
+        conn->negotiated_version = 0U;
+        conn->is_tls13 = 0U;
+    }
+}
+
 #if NOXTLS_FEATURE_TLS12
 /** Apply the client allow-lists to a TLS 1.2 context. */
 static void unified_apply_client_lists_tls12(noxtls_tls_connection_t *conn)
@@ -88,15 +154,6 @@ static void unified_apply_client_lists_tls12(noxtls_tls_connection_t *conn)
     noxtls_tls12_set_client_groups(&conn->ver.tls12, conn->client_groups, conn->client_groups_count);
     noxtls_tls12_set_client_signature_algorithms(&conn->ver.tls12, conn->client_sig_algs, conn->client_sig_algs_count);
 }
-#endif
-#if NOXTLS_FEATURE_TLS13
-/** Apply the client allow-lists to a TLS 1.3 context (groups and signature schemes only). */
-static void unified_apply_client_lists_tls13(noxtls_tls_connection_t *conn)
-{
-    noxtls_tls13_set_client_supported_groups(&conn->ver.tls13, conn->client_groups, conn->client_groups_count);
-    noxtls_tls13_set_client_signature_algorithms(&conn->ver.tls13, conn->client_sig_algs, conn->client_sig_algs_count);
-}
-#endif
 
 static void unified_apply_client_auth_tls12(noxtls_tls_connection_t *conn)
 {
@@ -119,26 +176,57 @@ static void unified_apply_client_auth_tls12(noxtls_tls_connection_t *conn)
 #endif
 
 #if NOXTLS_FEATURE_TLS13
-static void unified_apply_client_auth_tls13(noxtls_tls_connection_t *conn)
+/** Apply the client allow-lists to a TLS 1.3 context (groups and signature schemes only). */
+static void unified_apply_client_lists_tls13(noxtls_tls_connection_t *conn)
 {
-    if(conn == NULL) {
-        return;
-    }
+    noxtls_tls13_set_client_supported_groups(&conn->ver.tls13, conn->client_groups, conn->client_groups_count);
+    noxtls_tls13_set_client_signature_algorithms(&conn->ver.tls13, conn->client_sig_algs, conn->client_sig_algs_count);
+}
+
+static noxtls_return_t unified_apply_client_auth_tls13(noxtls_tls_connection_t *conn)
+{
     if(conn->force_cert_verify_fail != 0U) {
         noxtls_tls13_set_force_cert_verify_fail(&conn->ver.tls13, 1);
     }
     if((conn->client_cert != NULL) && (conn->client_cert_len > 0U)) {
+#if NOXTLS_FEATURE_ML_DSA
+        if(conn->client_private_mldsa87 != NULL) {
+            return tls13_set_client_cert_mldsa(&conn->ver.tls13, conn->client_cert, conn->client_cert_len,
+                                             NOXTLS_MLDSA_87, conn->client_private_mldsa87);
+        }
+#endif
         if(conn->client_private_rsa != NULL) {
-            (void)noxtls_tls13_set_client_cert(&conn->ver.tls13, conn->client_cert, conn->client_cert_len,
+            return noxtls_tls13_set_client_cert(&conn->ver.tls13, conn->client_cert, conn->client_cert_len,
                                                conn->client_private_rsa);
         } else if(conn->client_private_ecdsa != NULL) {
-            (void)noxtls_tls13_set_client_cert_ecdsa(&conn->ver.tls13, conn->client_cert, conn->client_cert_len,
+            return noxtls_tls13_set_client_cert_ecdsa(&conn->ver.tls13, conn->client_cert, conn->client_cert_len,
                                                     conn->client_private_ecdsa);
         }
          else {
              /* MISRA 15.7: no remaining alternative */
          }
     }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+static noxtls_return_t unified_tls13_init(noxtls_tls_connection_t *conn, tls_role_t role)
+{
+    noxtls_return_t rc = noxtls_tls13_context_init(&conn->ver.tls13, role);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+        rc = noxtls_tls13_set_cnsa2_mode(&conn->ver.tls13, conn->cnsa2_mode);
+    }
+#if NOXTLS_FEATURE_HQC
+    if((rc == NOXTLS_RETURN_SUCCESS) && (conn->hqc_group != 0U)) {
+        rc = noxtls_tls13_set_hqc_group(&conn->ver.tls13, conn->hqc_group);
+    }
+#endif
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_tls13_context_free(&conn->ver.tls13);
+    }
+    return rc;
 }
 
 /**
@@ -156,7 +244,7 @@ static noxtls_return_t unified_tls13_client_context_init(noxtls_tls_connection_t
     if(conn->tls13_session_configured != 0U) {
         session = conn->ver.pending_session;
     }
-    rc = noxtls_tls13_context_init(&conn->ver.tls13, TLS_ROLE_CLIENT);
+    rc = unified_tls13_init(conn, TLS_ROLE_CLIENT);
     if((rc == NOXTLS_RETURN_SUCCESS) && (conn->tls13_session_configured != 0U)) {
         rc = noxtls_tls13_session_import(&conn->ver.tls13, &session);
         if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -166,6 +254,18 @@ static noxtls_return_t unified_tls13_client_context_init(noxtls_tls_connection_t
     /* The ticket now lives in the TLS 1.3 context (or the connect failed). */
     conn->tls13_session_configured = 0U;
     noxtls_secure_zero(&session, sizeof(session));
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(conn->tls13_client_cert_chain_count != 0U) {
+            rc = noxtls_tls13_set_client_certificate_chain(&conn->ver.tls13, conn->tls13_client_cert_chain,
+                conn->tls13_client_cert_chain_lens, conn->tls13_client_cert_chain_count);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = unified_apply_client_auth_tls13(conn);
+        }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            (void)noxtls_tls13_context_free(&conn->ver.tls13);
+        }
+    }
     return rc;
 }
 
@@ -188,6 +288,21 @@ static void unified_apply_server_client_auth_tls13(noxtls_tls_connection_t *conn
 }
 #endif
 
+static int unified_requires_tls13(const noxtls_tls_connection_t *conn)
+{
+#if NOXTLS_FEATURE_TLS13
+#if NOXTLS_FEATURE_HQC
+    if(conn->hqc_group != 0U) {
+        return 1;
+    }
+#endif
+    return (conn->cnsa2_mode == NOXTLS_TLS13_CNSA2_STRICT) ? 1 : 0;
+#else
+    (void)conn;
+    return 0;
+#endif
+}
+
 /**
  * @brief Initialize a TLS connection
  *
@@ -200,14 +315,27 @@ noxtls_return_t noxtls_tls_connection_init(noxtls_tls_connection_t *conn, tls_ro
     if(conn == NULL) { return NOXTLS_RETURN_NULL; }
 
     noxtls_secure_zero((conn), sizeof(noxtls_tls_connection_t));
-    conn->fixed_version = 0U;
-#if NOXTLS_FEATURE_TLS13
-    conn->config_offers_tls13 = 1U;
+#if NOXTLS_CNSA2_TLS13
+    conn->cnsa2_mode = NOXTLS_TLS13_CNSA2_STRICT;
+    conn->min_version = TLS_VERSION_1_3;
+#elif NOXTLS_FEATURE_TLS12
+    /* SECURITY (NX-B16): default minimum version is TLS 1.2 (reject TLS 1.0/1.1 unless opted in). */
+    conn->min_version = TLS_VERSION_1_2;
+#else
+    conn->min_version = TLS_VERSION_1_3;
 #endif
+#if NOXTLS_FEATURE_TLS13
+    conn->max_version = TLS_VERSION_1_3;
+    conn->config_offers_tls13 = 1U;
+#else
+    conn->max_version = TLS_VERSION_1_2;
+#endif
+    conn->fixed_version = 0U;
 
     {
         /* Keep the base error (e.g. NOT_SUPPORTED for a role compiled out). */
-        noxtls_return_t base_rc = noxtls_tls_context_init(&conn->base, role, TLS_VERSION_1_2);
+        noxtls_return_t base_rc = noxtls_tls_context_init(&conn->base, role,
+            NOXTLS_FEATURE_TLS12 ? TLS_VERSION_1_2 : TLS_VERSION_1_3);
         if(base_rc != NOXTLS_RETURN_SUCCESS) {
             return base_rc;
         }
@@ -229,6 +357,13 @@ noxtls_return_t noxtls_tls_connection_init_version(noxtls_tls_connection_t *conn
     if(conn == NULL) { return NOXTLS_RETURN_NULL; }
     if((version != TLS_VERSION_1_2) && (version != TLS_VERSION_1_3)) { return NOXTLS_RETURN_INVALID_PARAM; }
 
+#if NOXTLS_CNSA2_TLS13
+    /* SECURITY (NX-B22): compile-time CNSA 2.0 strict mode forbids fixed TLS 1.2 connections. */
+    if(version != TLS_VERSION_1_3) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+
     if(version == TLS_VERSION_1_2) {
 #if !NOXTLS_FEATURE_TLS12
         return NOXTLS_RETURN_NOT_SUPPORTED;
@@ -241,8 +376,13 @@ noxtls_return_t noxtls_tls_connection_init_version(noxtls_tls_connection_t *conn
     }
 
     noxtls_secure_zero((conn), sizeof(noxtls_tls_connection_t));
+#if NOXTLS_CNSA2_TLS13
+    conn->cnsa2_mode = NOXTLS_TLS13_CNSA2_STRICT;
+#endif
     conn->fixed_version = 1U;
-    conn->negotiated_version = version;
+    conn->min_version = version;
+    conn->max_version = version;
+    conn->negotiated_version = 0U;
     conn->is_tls13 = (version == TLS_VERSION_1_3) ? 1U : 0U;
 #if NOXTLS_FEATURE_TLS13
     conn->config_offers_tls13 = (version == TLS_VERSION_1_3) ? 1U : 0U;
@@ -257,6 +397,173 @@ noxtls_return_t noxtls_tls_connection_init_version(noxtls_tls_connection_t *conn
 
     return NOXTLS_RETURN_SUCCESS;
 }
+
+noxtls_return_t noxtls_tls_connection_set_version_range(noxtls_tls_connection_t *conn,
+                                                        uint16_t min_version,
+                                                        uint16_t max_version)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if(conn->handshake_started != 0U) { return NOXTLS_RETURN_FAILED; }
+    if((min_version < TLS_VERSION_1_0) || (min_version > TLS_VERSION_1_3) ||
+       (max_version < TLS_VERSION_1_0) || (max_version > TLS_VERSION_1_3) ||
+       (min_version > max_version)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+#if NOXTLS_CNSA2_TLS13
+    if((min_version < TLS_VERSION_1_3) || (max_version < TLS_VERSION_1_3)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+    if((unified_requires_tls13(conn) != 0) &&
+       ((min_version < TLS_VERSION_1_3) || (max_version < TLS_VERSION_1_3))) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#if !NOXTLS_FEATURE_TLS13
+    if(min_version >= TLS_VERSION_1_3) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    if(max_version >= TLS_VERSION_1_3) {
+        max_version = TLS_VERSION_1_2;
+    }
+#endif
+#if !NOXTLS_FEATURE_TLS12
+    if(max_version <= TLS_VERSION_1_2) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+#if !NOXTLS_FEATURE_TLS10
+    if(min_version == TLS_VERSION_1_0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+#if !NOXTLS_FEATURE_TLS11
+    if((min_version == TLS_VERSION_1_1) || (max_version == TLS_VERSION_1_1)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+    conn->min_version = min_version;
+    conn->max_version = max_version;
+    conn->fixed_version = (min_version == max_version) ? 1U : 0U;
+    conn->is_tls13 = (min_version == TLS_VERSION_1_3) ? 1U : 0U;
+#if NOXTLS_FEATURE_TLS13
+    conn->config_offers_tls13 = (max_version >= TLS_VERSION_1_3) ? 1U : 0U;
+#endif
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+#if NOXTLS_FEATURE_TLS13
+noxtls_return_t noxtls_tls_connection_set_cnsa2_mode(noxtls_tls_connection_t *conn,
+                                                     noxtls_tls13_cnsa2_mode_t mode)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if((mode != NOXTLS_TLS13_CNSA2_DISABLED) && (mode != NOXTLS_TLS13_CNSA2_PREFER) &&
+       (mode != NOXTLS_TLS13_CNSA2_STRICT)) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if(conn->handshake_started != 0U) { return NOXTLS_RETURN_FAILED; }
+#if NOXTLS_CNSA2_TLS13
+    if(mode != NOXTLS_TLS13_CNSA2_STRICT) { return NOXTLS_RETURN_NOT_SUPPORTED; }
+#endif
+    if(mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+#if NOXTLS_FEATURE_HQC
+        if(conn->hqc_group != 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+#endif
+        if(!(NOXTLS_FEATURE_ML_KEM && NOXTLS_FEATURE_ML_DSA && NOXTLS_FEATURE_AES_GCM &&
+             NOXTLS_FEATURE_AES_256 && NOXTLS_FEATURE_SHA384 && NOXTLS_FEATURE_SHA3 &&
+             NOXTLS_TLS13_PEER_CERTIFICATES)) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        if((conn->config_offers_tls13 == 0U) || (conn->tls13_session_configured != 0U)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+    }
+    conn->cnsa2_mode = mode;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+#if NOXTLS_FEATURE_HQC
+noxtls_return_t noxtls_tls_connection_set_hqc_group(noxtls_tls_connection_t *conn, uint16_t group)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if(conn->handshake_started != 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if(group != 0U) {
+        if((conn->config_offers_tls13 == 0U) || (tls13_hqc_group(group) == NULL)) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+    }
+    conn->hqc_group = group;
+    return NOXTLS_RETURN_SUCCESS;
+}
+#endif
+
+int noxtls_tls_connection_is_cnsa2(const noxtls_tls_connection_t *conn)
+{
+    if((conn == NULL) || (conn->handshake_complete == 0U) || (conn->handshake_started == 0U) || (conn->is_tls13 == 0U)) {
+        return 0;
+    }
+    return noxtls_tls13_is_cnsa2(&conn->ver.tls13);
+}
+
+noxtls_return_t noxtls_tls_connection_set_tls13_peer_verify_policy(noxtls_tls_connection_t *conn,
+    const struct noxtls_x509_verify_policy *policy)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if(conn->handshake_started != 0U) { return NOXTLS_RETURN_FAILED; }
+    if(conn->config_offers_tls13 == 0U) { return NOXTLS_RETURN_NOT_SUPPORTED; }
+    conn->tls13_peer_verify_policy = policy;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_tls_connection_set_tls13_client_cert_chain(noxtls_tls_connection_t *conn,
+    const uint8_t **certs, const uint32_t *cert_lens, uint32_t count)
+{
+    if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+    if((conn->base.role != TLS_ROLE_CLIENT) || (conn->handshake_started != 0U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(conn->config_offers_tls13 == 0U) { return NOXTLS_RETURN_NOT_SUPPORTED; }
+    if((count != 0U) && ((certs == NULL) || (cert_lens == NULL))) { return NOXTLS_RETURN_INVALID_PARAM; }
+    conn->tls13_client_cert_chain = certs;
+    conn->tls13_client_cert_chain_lens = cert_lens;
+    conn->tls13_client_cert_chain_count = count;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+#if NOXTLS_FEATURE_ML_DSA
+noxtls_return_t noxtls_tls_connection_set_server_private_mldsa87(noxtls_tls_connection_t *conn,
+    const uint8_t *key, uint32_t key_len)
+{
+    if((conn == NULL) || (key == NULL)) { return NOXTLS_RETURN_NULL; }
+    if((conn->base.role != TLS_ROLE_SERVER) || (conn->handshake_started != 0U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(conn->config_offers_tls13 == 0U) { return NOXTLS_RETURN_NOT_SUPPORTED; }
+    if(key_len != noxtls_mldsa_secret_key_len(NOXTLS_MLDSA_87)) { return NOXTLS_RETURN_INVALID_KEY_SIZE; }
+    conn->server_private_mldsa87 = key;
+    conn->server_private_rsa = NULL;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_tls_connection_set_client_cert_mldsa87(noxtls_tls_connection_t *conn,
+    const uint8_t *cert_der, uint32_t cert_len, const uint8_t *key, uint32_t key_len)
+{
+    if((conn == NULL) || (cert_der == NULL) || (key == NULL)) { return NOXTLS_RETURN_NULL; }
+    if((conn->base.role != TLS_ROLE_CLIENT) || (conn->handshake_started != 0U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(conn->config_offers_tls13 == 0U) { return NOXTLS_RETURN_NOT_SUPPORTED; }
+    if(cert_len == 0U) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if(key_len != noxtls_mldsa_secret_key_len(NOXTLS_MLDSA_87)) { return NOXTLS_RETURN_INVALID_KEY_SIZE; }
+    conn->client_cert = cert_der;
+    conn->client_cert_len = cert_len;
+    conn->client_private_mldsa87 = key;
+    conn->client_private_rsa = NULL;
+    conn->client_private_ecdsa = NULL;
+    return NOXTLS_RETURN_SUCCESS;
+}
+#endif
+#endif
 
 /**
  * @brief Free a TLS connection
@@ -363,6 +670,9 @@ noxtls_return_t noxtls_tls_connection_set_server_cert_chain(noxtls_tls_connectio
 noxtls_return_t noxtls_tls_connection_set_server_private_key(noxtls_tls_connection_t *conn, void *rsa_key)
 {
     if(conn == NULL) { return NOXTLS_RETURN_NULL; }
+#if NOXTLS_FEATURE_TLS13 && NOXTLS_FEATURE_ML_DSA
+    conn->server_private_mldsa87 = NULL;
+#endif
     conn->server_private_rsa = rsa_key;
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -503,6 +813,9 @@ noxtls_return_t noxtls_tls_connection_set_client_cert_rsa(noxtls_tls_connection_
     }
     conn->client_cert = cert_der;
     conn->client_cert_len = cert_len;
+#if NOXTLS_FEATURE_TLS13 && NOXTLS_FEATURE_ML_DSA
+    conn->client_private_mldsa87 = NULL;
+#endif
     conn->client_private_rsa = rsa_key;
     conn->client_private_ecdsa = NULL;
     return NOXTLS_RETURN_SUCCESS;
@@ -520,6 +833,9 @@ noxtls_return_t noxtls_tls_connection_set_client_cert_ecdsa(noxtls_tls_connectio
     }
     conn->client_cert = cert_der;
     conn->client_cert_len = cert_len;
+#if NOXTLS_FEATURE_TLS13 && NOXTLS_FEATURE_ML_DSA
+    conn->client_private_mldsa87 = NULL;
+#endif
     conn->client_private_ecdsa = ecc_key;
     conn->client_private_rsa = NULL;
     return NOXTLS_RETURN_SUCCESS;
@@ -617,7 +933,8 @@ static noxtls_return_t unified_poll_result(noxtls_tls_connection_t *conn,
 static int unified_handshake_complete(noxtls_tls_connection_t *conn)
 {
     const tls_context_t *active = unified_active_base(conn);
-    return ((active != NULL) && (conn->negotiated_version != 0U) &&
+    return ((active != NULL) && (conn->handshake_complete != 0U) &&
+            (conn->negotiated_version != 0U) &&
             (active->state == TLS_STATE_CONNECTED)) ? 1 : 0;
 }
 
@@ -661,6 +978,9 @@ noxtls_return_t noxtls_tls_connection_set_tls13_session(
         return NOXTLS_RETURN_FAILED;
     }
 #if NOXTLS_FEATURE_TLS13
+    if(conn->cnsa2_mode != NOXTLS_TLS13_CNSA2_DISABLED) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     /* The version context does not exist yet: keep the copy in its (unused) storage. */
     conn->ver.pending_session = *session;
     conn->tls13_session_configured = 1U;
@@ -707,17 +1027,21 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
 #endif
         }
         if(rc == NOXTLS_RETURN_SUCCESS) {
+            conn->handshake_complete = 1U;
             return unified_poll_result(conn, rc);
         }
         if((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE)) {
             return unified_poll_result(conn, rc);
         }
+        /* SECURITY (NX-B46): clean up version context on terminal non-blocking error. */
+        unified_abort_active_handshake(conn);
         return rc;
     }
 
     rc = noxtls_tls_detect_version(&conn->base, &detected_version, &client_hello_data, &client_hello_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        if(conn->base.send_callback != NULL) {
+        if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+           (conn->base.send_callback != NULL)) {
             if(rc == NOXTLS_RETURN_NOT_SUPPORTED) {
                 (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
             } else if(rc == NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER) {
@@ -736,12 +1060,32 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
         return rc;
     }
 
+    /* SECURITY (NX-B16): enforce min_version/max_version and verify supported_versions on TLS 1.2 clamp. */
     if(conn->fixed_version != 0U) {
-        /* init_version(): only the configured version is used. A TLS 1.2-only server answers
-         * a TLS 1.3-capable ClientHello with TLS 1.2; a TLS 1.3-only server refuses older
-         * clients with protocol_version. */
         if(conn->is_tls13 == 0U) {
-            detected_version = TLS_VERSION_1_2;
+            if(detected_version < TLS_VERSION_1_2) {
+                if(conn->base.send_callback != NULL) {
+                    (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+                }
+                if(client_hello_data != NULL) {
+                    (void)noxtls_free(client_hello_data);
+                }
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if(detected_version == TLS_VERSION_1_3) {
+                if(noxtls_tls_client_hello_supported_versions_has(client_hello_data,
+                                                                  client_hello_len,
+                                                                  TLS_VERSION_1_2) == 0) {
+                    if(conn->base.send_callback != NULL) {
+                        (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+                    }
+                    if(client_hello_data != NULL) {
+                        (void)noxtls_free(client_hello_data);
+                    }
+                    return NOXTLS_RETURN_NOT_SUPPORTED;
+                }
+                detected_version = TLS_VERSION_1_2;
+            }
         } else if(detected_version != TLS_VERSION_1_3) {
             if(conn->base.send_callback != NULL) {
                 (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
@@ -753,19 +1097,52 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
         } else {
             /* MISRA 15.7: fixed TLS 1.3 and a TLS 1.3 ClientHello. */
         }
+    } else {
+        if(detected_version < conn->min_version) {
+            if(conn->base.send_callback != NULL) {
+                (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+            }
+            if(client_hello_data != NULL) {
+                (void)noxtls_free(client_hello_data);
+            }
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        if(detected_version > conn->max_version) {
+            if((detected_version == TLS_VERSION_1_3) && (conn->max_version == TLS_VERSION_1_2) &&
+               (noxtls_tls_client_hello_supported_versions_has(client_hello_data,
+                                                               client_hello_len,
+                                                               TLS_VERSION_1_2) != 0)) {
+                detected_version = TLS_VERSION_1_2;
+            } else {
+                if(conn->base.send_callback != NULL) {
+                    (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+                }
+                if(client_hello_data != NULL) {
+                    (void)noxtls_free(client_hello_data);
+                }
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    if((unified_requires_tls13(conn) != 0) && (detected_version != TLS_VERSION_1_3)) {
+        if(conn->base.send_callback != NULL) {
+            (void)noxtls_tls_send_alert(&conn->base, TLS_ALERT_LEVEL_FATAL, TLS_ALERT_PROTOCOL_VERSION);
+        }
+        (void)noxtls_free(client_hello_data);
+        return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
     if(detected_version == TLS_VERSION_1_3) {
 #if NOXTLS_FEATURE_TLS13
-        conn->negotiated_version = TLS_VERSION_1_3;
-        conn->is_tls13 = 1U;
-
-        rc = noxtls_tls13_context_init(&conn->ver.tls13, TLS_ROLE_SERVER);
+        rc = unified_tls13_init(conn, TLS_ROLE_SERVER);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             if(client_hello_data != NULL) { (void)noxtls_free(client_hello_data); }
             return rc;
         }
 
+        conn->negotiated_version = TLS_VERSION_1_3;
+        conn->is_tls13 = 1U;
         conn->ver.tls13.base.base.pending_client_hello = client_hello_data;
         conn->ver.tls13.base.base.pending_client_hello_len = client_hello_len;
         unified_copy_io_to_version_context(conn, &conn->ver.tls13.base.base);
@@ -797,20 +1174,30 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
         }
         unified_apply_server_client_auth_tls13(conn);
 
-        rc = noxtls_tls13_accept(&conn->ver.tls13);
+        rc = NOXTLS_RETURN_SUCCESS;
+#if NOXTLS_FEATURE_ML_DSA
+        if(conn->server_private_mldsa87 != NULL) {
+            rc = noxtls_tls13_set_server_private_mldsa(&conn->ver.tls13, NOXTLS_MLDSA_87,
+                                                     conn->server_private_mldsa87);
+        }
+#endif
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_tls13_accept(&conn->ver.tls13);
+        }
 
-        if(conn->ver.tls13.base.base.pending_client_hello != NULL) {
+        if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+           (conn->ver.tls13.base.base.pending_client_hello != NULL)) {
             (void)noxtls_free(conn->ver.tls13.base.base.pending_client_hello);
             conn->ver.tls13.base.base.pending_client_hello = NULL;
             conn->ver.tls13.base.base.pending_client_hello_len = 0U;
         }
 
-        if((rc != NOXTLS_RETURN_SUCCESS) && (rc != NOXTLS_RETURN_WANT_READ) &&
-           (rc != NOXTLS_RETURN_WANT_WRITE)) {
-            (void)noxtls_tls13_context_free(&conn->ver.tls13);
-            conn->negotiated_version = 0U;
-            conn->is_tls13 = 0U;
-            conn->handshake_started = 0U;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            conn->handshake_complete = 1U;
+        } else if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE)) {
+            unified_abort_active_handshake(conn);
+        } else {
+            /* Non-blocking handshake in progress. */
         }
         return unified_poll_result(conn, rc);
 #else
@@ -891,17 +1278,19 @@ noxtls_return_t noxtls_tls_connection_accept(noxtls_tls_connection_t *conn)
             noxtls_tls12_accept_poll(&conn->ver.tls12) :
             noxtls_tls12_accept(&conn->ver.tls12);
 
-        if(conn->ver.tls12.base.base.pending_client_hello != NULL) {
+        if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+           (conn->ver.tls12.base.base.pending_client_hello != NULL)) {
             (void)noxtls_free(conn->ver.tls12.base.base.pending_client_hello);
             conn->ver.tls12.base.base.pending_client_hello = NULL;
             conn->ver.tls12.base.base.pending_client_hello_len = 0U;
         }
 
-        if((rc != NOXTLS_RETURN_SUCCESS) && (rc != NOXTLS_RETURN_WANT_READ) &&
-           (rc != NOXTLS_RETURN_WANT_WRITE)) {
-            (void)noxtls_tls12_context_free(&conn->ver.tls12);
-            conn->negotiated_version = 0U;
-            conn->handshake_started = 0U;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            conn->handshake_complete = 1U;
+        } else if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE)) {
+            unified_abort_active_handshake(conn);
+        } else {
+            /* Non-blocking handshake in progress. */
         }
         return unified_poll_result(conn, rc);
     }
@@ -942,6 +1331,24 @@ static noxtls_return_t unified_client_downgrade_to_tls12(noxtls_tls_connection_t
 
     conn->ver.tls13.hs->client_tls12_downgrade_server_hello = NULL;
     conn->ver.tls13.hs->client_tls12_downgrade_server_hello_len = 0U;
+
+    /* SECURITY (NX-B16): fail closed if configured peer verification policy or force_cert_verify_fail
+     * cannot be enforced on the downgraded TLS 1.2 client context. */
+    if(unified_tls12_client_policy_unsupported(conn) != 0) {
+        if(conn->ver.tls13.base.base.send_callback != NULL) {
+            uint8_t alert_desc = (conn->force_cert_verify_fail != 0U) ?
+                TLS_ALERT_BAD_CERTIFICATE : TLS_ALERT_PROTOCOL_VERSION;
+            (void)noxtls_tls_send_alert(&conn->ver.tls13.base.base, TLS_ALERT_LEVEL_FATAL, alert_desc);
+        }
+        (void)noxtls_tls13_context_free(&conn->ver.tls13);
+        conn->handshake_started = 0U;
+        conn->handshake_complete = 0U;
+        conn->is_tls13 = 0U;
+        if(stash_sh != NULL) {
+            (void)noxtls_free(stash_sh);
+        }
+        return (conn->force_cert_verify_fail != 0U) ? NOXTLS_RETURN_FAILED : NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     if((stash_sh == NULL) || (stash_sh_len < 4U) || (ch_len < 4U) || (conn->ver.tls13.hs->handshake_messages == NULL)) {
         rc = NOXTLS_RETURN_FAILED;
@@ -986,6 +1393,7 @@ static noxtls_return_t unified_client_downgrade_to_tls12(noxtls_tls_connection_t
     rc = noxtls_tls12_client_resume_from_tls13_downgrade(&conn->ver.tls12, ch_copy, ch_len, stash_sh, stash_sh_len);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         conn->negotiated_version = TLS_VERSION_1_2;
+        conn->handshake_complete = 1U;
         return NOXTLS_RETURN_SUCCESS;
     }
     if((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE)) {
@@ -993,6 +1401,7 @@ static noxtls_return_t unified_client_downgrade_to_tls12(noxtls_tls_connection_t
     }
     (void)noxtls_tls12_context_free(&conn->ver.tls12);
     conn->handshake_started = 0U;
+    conn->handshake_complete = 0U;
     return rc;
 }
 #endif
@@ -1020,13 +1429,15 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             rc = noxtls_tls13_connect(&conn->ver.tls13);
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 conn->negotiated_version = TLS_VERSION_1_3;
+                conn->handshake_complete = 1U;
             } else if(rc == NOXTLS_RETURN_NEGOTIATED_TLS12) {
                 /*
                  * Caller-polled client: the TLS 1.2 ServerHello arrived on a later connect call.
                  * Handle it exactly like the first-call path instead of leaking the internal
                  * NEGOTIATED_TLS12 code to the caller.
                  */
-                if(conn->fixed_version != 0U) {
+                if((conn->fixed_version != 0U) || (unified_requires_tls13(conn) != 0) ||
+                   (conn->min_version > TLS_VERSION_1_2)) {
                     /* Fixed TLS 1.3-only: peer selected TLS 1.2 -> protocol_version. */
                     if(conn->ver.tls13.base.base.send_callback != NULL) {
                         (void)noxtls_tls_send_alert(&conn->ver.tls13.base.base, TLS_ALERT_LEVEL_FATAL,
@@ -1034,6 +1445,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
                     }
                     (void)noxtls_tls13_context_free(&conn->ver.tls13);
                     conn->handshake_started = 0U;
+                    conn->handshake_complete = 0U;
                     rc = NOXTLS_RETURN_NOT_SUPPORTED;
                 } else {
 #if NOXTLS_FEATURE_TLS12
@@ -1041,6 +1453,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
 #else
                     (void)noxtls_tls13_context_free(&conn->ver.tls13);
                     conn->handshake_started = 0U;
+                    conn->handshake_complete = 0U;
                     rc = NOXTLS_RETURN_NOT_SUPPORTED;
 #endif
                 }
@@ -1057,6 +1470,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
                 noxtls_tls12_connect(&conn->ver.tls12);
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 conn->negotiated_version = TLS_VERSION_1_2;
+                conn->handshake_complete = 1U;
             }
 #else
             rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -1066,6 +1480,8 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
            (rc == NOXTLS_RETURN_WANT_WRITE)) {
             return unified_poll_result(conn, rc);
         }
+        /* SECURITY (NX-B46): clean up version context on terminal non-blocking error. */
+        unified_abort_active_handshake(conn);
         return rc;
     }
 
@@ -1082,7 +1498,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             }
             noxtls_tls13_set_client_fallback_scsv(&conn->ver.tls13, (int)conn->client_send_fallback_scsv);
             unified_apply_client_auth_tls13(conn);
-    unified_apply_client_lists_tls13(conn);
+            unified_apply_client_lists_tls13(conn);
             rc = noxtls_tls13_connect(&conn->ver.tls13);
             if(rc == NOXTLS_RETURN_NEGOTIATED_TLS12) {
                 /* Fixed TLS 1.3-only: peer selected TLS 1.2 → protocol_version. */
@@ -1091,14 +1507,16 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
                                                  TLS_ALERT_PROTOCOL_VERSION);
                 }
                 (void)noxtls_tls13_context_free(&conn->ver.tls13);
+                conn->handshake_started = 0U;
+                conn->handshake_complete = 0U;
                 return NOXTLS_RETURN_NOT_SUPPORTED;
             }
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 conn->negotiated_version = TLS_VERSION_1_3;
                 conn->is_tls13 = 1U;
+                conn->handshake_complete = 1U;
             } else if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE)) {
-                (void)noxtls_tls13_context_free(&conn->ver.tls13);
-                conn->handshake_started = 0U;
+                unified_abort_active_handshake(conn);
             }
              else {
                  /* MISRA 15.7: no remaining alternative */
@@ -1108,6 +1526,14 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
         } else {
 /* MISRA 15.7: final else path */
 #if NOXTLS_FEATURE_TLS12
+            /* SECURITY (NX-B22): enforce TLS 1.3 requirement even on fixed-version TLS 1.2 client. */
+            if(unified_requires_tls13(conn) != 0) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            /* SECURITY (NX-B16): fail closed if peer verify policy or force_cert_verify_fail cannot be enforced. */
+            if(unified_tls12_client_policy_unsupported(conn) != 0) {
+                return (conn->force_cert_verify_fail != 0U) ? NOXTLS_RETURN_FAILED : NOXTLS_RETURN_NOT_SUPPORTED;
+            }
             rc = noxtls_tls12_context_init(&conn->ver.tls12, TLS_ROLE_CLIENT);
             if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
             unified_copy_io_to_version_context(conn, &conn->ver.tls12.base.base);
@@ -1117,7 +1543,7 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             }
             noxtls_tls12_set_client_fallback_scsv(&conn->ver.tls12, (int)conn->client_send_fallback_scsv);
             unified_apply_client_auth_tls12(conn);
-    unified_apply_client_lists_tls12(conn);
+            unified_apply_client_lists_tls12(conn);
             conn->handshake_started = 1U;
             rc = (conn->base.io_mode == TLS_IO_MODE_NON_BLOCKING) ?
                 noxtls_tls12_connect_poll(&conn->ver.tls12) :
@@ -1125,9 +1551,9 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 conn->negotiated_version = TLS_VERSION_1_2;
                 conn->is_tls13 = 0U;
+                conn->handshake_complete = 1U;
             } else if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE)) {
-                (void)noxtls_tls12_context_free(&conn->ver.tls12);
-                conn->handshake_started = 0U;
+                unified_abort_active_handshake(conn);
             }
              else {
                  /* MISRA 15.7: no remaining alternative */
@@ -1137,10 +1563,14 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
         }
     }
 
-    /* Auto: try TLS 1.3 first, then TLS 1.2 */
+    /* Auto: try TLS 1.3 first (when allowed by max_version), never silently downgrade on init error. */
 #if NOXTLS_FEATURE_TLS13
-    rc = unified_tls13_client_context_init(conn);
-    if(rc == NOXTLS_RETURN_SUCCESS) {
+    if(conn->max_version >= TLS_VERSION_1_3) {
+        rc = unified_tls13_client_context_init(conn);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            /* SECURITY (NX-B16): return TLS 1.3 init errors immediately instead of silently downgrading to TLS 1.2. */
+            return rc;
+        }
         conn->is_tls13 = 1U;
         unified_copy_io_to_version_context(conn, &conn->ver.tls13.base.base);
         conn->handshake_started = 1U;
@@ -1150,37 +1580,46 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
         }
         noxtls_tls13_set_client_fallback_scsv(&conn->ver.tls13, (int)conn->client_send_fallback_scsv);
         unified_apply_client_auth_tls13(conn);
-    unified_apply_client_lists_tls13(conn);
-
+        unified_apply_client_lists_tls13(conn);
         rc = noxtls_tls13_connect(&conn->ver.tls13);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             conn->negotiated_version = TLS_VERSION_1_3;
             conn->is_tls13 = 1U;
+            conn->handshake_complete = 1U;
             return unified_poll_result(conn, NOXTLS_RETURN_SUCCESS);
         }
         if((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE)) {
             return unified_poll_result(conn, rc);
         }
 #if NOXTLS_FEATURE_TLS12
-        if(rc == NOXTLS_RETURN_NEGOTIATED_TLS12) {
+        if((rc == NOXTLS_RETURN_NEGOTIATED_TLS12) && (unified_requires_tls13(conn) == 0) &&
+           (conn->min_version <= TLS_VERSION_1_2)) {
             rc = unified_client_downgrade_to_tls12(conn);
             return unified_poll_result(conn, rc);
         }
 #endif
+        if((rc == NOXTLS_RETURN_NEGOTIATED_TLS12) && (conn->ver.tls13.base.base.send_callback != NULL)) {
+            (void)noxtls_tls_send_alert(&conn->ver.tls13.base.base, TLS_ALERT_LEVEL_FATAL,
+                                         TLS_ALERT_PROTOCOL_VERSION);
+        }
         /*
          * The TLS 1.3 ClientHello was sent and the handshake failed. TLS 1.2 is used only when
          * the server selects it in reply (NEGOTIATED_TLS12 above, which keeps the RFC 8446
          * 4.1.3 downgrade check). Retrying as TLS 1.2 here would let an on-path attacker force
          * TLS 1.2 with one forged alert, so the TLS 1.3 error is returned.
          */
-        (void)noxtls_tls13_context_free(&conn->ver.tls13);
-        conn->handshake_started = 0U;
-        conn->is_tls13 = 0U;
-        return rc;
+        unified_abort_active_handshake(conn);
+        return (rc == NOXTLS_RETURN_NEGOTIATED_TLS12) ? NOXTLS_RETURN_NOT_SUPPORTED : rc;
     }
 #endif
 
 #if NOXTLS_FEATURE_TLS12
+    if(unified_requires_tls13(conn) != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    if(unified_tls12_client_policy_unsupported(conn) != 0) {
+        return (conn->force_cert_verify_fail != 0U) ? NOXTLS_RETURN_FAILED : NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     rc = noxtls_tls12_context_init(&conn->ver.tls12, TLS_ROLE_CLIENT);
     if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
     unified_copy_io_to_version_context(conn, &conn->ver.tls12.base.base);
@@ -1198,13 +1637,13 @@ noxtls_return_t noxtls_tls_connection_connect(noxtls_tls_connection_t *conn)
     if(rc == NOXTLS_RETURN_SUCCESS) {
         conn->negotiated_version = TLS_VERSION_1_2;
         conn->is_tls13 = 0U;
+        conn->handshake_complete = 1U;
         return unified_poll_result(conn, NOXTLS_RETURN_SUCCESS);
     }
     if((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE)) {
         return unified_poll_result(conn, rc);
     }
-    (void)noxtls_tls12_context_free(&conn->ver.tls12);
-    conn->handshake_started = 0U;
+    unified_abort_active_handshake(conn);
     return rc;
 #else
     return NOXTLS_RETURN_FAILED;
@@ -1236,7 +1675,7 @@ noxtls_return_t noxtls_tls_connection_handshake(noxtls_tls_connection_t *conn)
 noxtls_return_t noxtls_tls_connection_send(noxtls_tls_connection_t *conn, const uint8_t *data, uint32_t len)
 {
     if((conn == NULL) || (data == NULL)) { return NOXTLS_RETURN_NULL; }
-    if((conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) { return NOXTLS_RETURN_FAILED; }
+    if((conn->handshake_complete == 0U) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) { return NOXTLS_RETURN_FAILED; }
 
     if(conn->is_tls13 != 0U) {
 #if NOXTLS_FEATURE_TLS13
@@ -1265,7 +1704,7 @@ noxtls_return_t noxtls_tls_connection_send(noxtls_tls_connection_t *conn, const 
 noxtls_return_t noxtls_tls_connection_recv(noxtls_tls_connection_t *conn, uint8_t *buf, uint32_t *len)
 {
     if((conn == NULL) || (buf == NULL) || (len == NULL)) { return NOXTLS_RETURN_NULL; }
-    if((conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) { return NOXTLS_RETURN_FAILED; }
+    if((conn->handshake_complete == 0U) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) { return NOXTLS_RETURN_FAILED; }
 
     if(conn->is_tls13 != 0U) {
 #if NOXTLS_FEATURE_TLS13
@@ -1318,7 +1757,7 @@ noxtls_return_t noxtls_tls_connection_close(noxtls_tls_connection_t *conn)
  */
 uint16_t noxtls_tls_connection_get_version(const noxtls_tls_connection_t *conn)
 {
-    if(conn == NULL) { return 0U; }
+    if((conn == NULL) || (conn->handshake_complete == 0U)) { return 0U; }
     return conn->negotiated_version;
 }
 
@@ -1331,7 +1770,8 @@ noxtls_return_t noxtls_tls_connection_get_peer_certificate(
     }
     *certificate_der = NULL;
     *certificate_length = 0U;
-    if((conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
+    /* SECURITY (NX-B46): require completed handshake before exposing authenticated peer certificate. */
+    if((conn->handshake_complete == 0U) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
 #if NOXTLS_FEATURE_TLS13
@@ -1362,7 +1802,7 @@ noxtls_return_t noxtls_tls_connection_get_peer_certificate(
 
 uint16_t noxtls_tls_connection_get_cipher_suite(const noxtls_tls_connection_t *conn)
 {
-    if((conn == NULL) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
+    if((conn == NULL) || (conn->handshake_complete == 0U) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
         return 0U;
     }
 #if NOXTLS_FEATURE_TLS13
@@ -1386,7 +1826,7 @@ noxtls_return_t noxtls_tls_connection_export_keying_material(const noxtls_tls_co
     if(conn == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    if((conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
+    if((conn->handshake_complete == 0U) || (conn->negotiated_version == 0U) || (conn->handshake_started == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
 #if NOXTLS_FEATURE_TLS13
@@ -1407,7 +1847,7 @@ noxtls_return_t noxtls_tls_connection_export_keying_material(const noxtls_tls_co
 
 int noxtls_tls_connection_is_resumed(const noxtls_tls_connection_t *conn)
 {
-    if((conn == NULL) || (conn->handshake_started == 0U)) {
+    if((conn == NULL) || (conn->handshake_complete == 0U) || (conn->handshake_started == 0U)) {
         return 0;
     }
     if(conn->is_tls13 != 0U) {
@@ -1433,7 +1873,7 @@ noxtls_return_t noxtls_tls_connection_get_session_identity(
     }
     *identity = NULL;
     *identity_length = 0U;
-    if(conn->handshake_started == 0U) {
+    if((conn->handshake_complete == 0U) || (conn->handshake_started == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
     if(conn->is_tls13 != 0U) {

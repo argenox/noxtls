@@ -736,7 +736,7 @@ static noxtls_return_t noxtls_chacha20_poly1305_decrypt_impl(const uint8_t *key,
     
     /* Verify tag (constant-time comparison) */
     tag_match = (noxtls_ct_memcmp(computed_tag, tag, (size_t)POLY1305_TAG_SIZE) == 0) ? 1 : 0;
-    noxtls_secure_zero(computed_tag, sizeof(computed_tag));
+    noxtls_secure_zero(computed_tag, (size_t)POLY1305_TAG_SIZE);
     
     if (tag_match == 0) {
         /* Authentication failed - don't decrypt */

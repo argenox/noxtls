@@ -109,13 +109,15 @@ REGISTER_TEST(test_pka_scalar_multiply_known_answers)
 
 REGISTER_TEST(test_pka_scalar_multiply_scalar_width)
 {
-    /* k = 1 (1 bit) and k = 0xFF (8 bits): the bit length written is the exact one, the model checks it. */
+    /* k = 1 and k = 0xFF: fixed 256-bit scalar width is always written to avoid timing leaks (NX-A12). */
     UT_SETUP();
     UTNOX_EQUALS(noxtls_stm32wb_pka_p256_mul(k_ut_wb_mul[0].k, k_ut_wb_mul[0].px, k_ut_wb_mul[0].py, s_rx, s_ry),
                  NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(g_wb.pka_exp_bits, 256U);
     UTNOX_EQUALS(g_wb.proto_err, 0U);
     UTNOX_EQUALS(noxtls_stm32wb_pka_p256_mul(k_ut_wb_mul[4].k, k_ut_wb_mul[4].px, k_ut_wb_mul[4].py, s_rx, s_ry),
                  NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(g_wb.pka_exp_bits, 256U);
     UT_CLEAN();
     return 0;
 }
@@ -424,7 +426,7 @@ REGISTER_TEST(test_pka_modexp_strips_leading_zero_bytes)
     UTNOX_EQUALS(g_wb.pka_op_bits, 256U);
     UTNOX_EQUALS(out[0], 0U);
     UTNOX_MEM_EQUAL(out, v->res, v->mod_len);
-    /* Leading zero bytes of the exponent are dropped too: exponent 00 00 03. */
+    /* Leading zero bytes of the exponent are preserved to prevent exponent bit-length timing leaks (NX-A12). */
     {
         static const uint8_t exp3[3] = { 0, 0, 3 };
         uint8_t expect[8];
@@ -433,7 +435,7 @@ REGISTER_TEST(test_pka_modexp_strips_leading_zero_bytes)
 
         ut_ref_modexp(expect, w->base, &exp3[2], 1U, w->mod, 8U);
         UTNOX_EQUALS(noxtls_stm32wb_pka_modexp(got, w->base, exp3, 3U, w->mod, 8U), NOXTLS_RETURN_SUCCESS);
-        UTNOX_EQUALS(g_wb.pka_exp_bits, 8U);
+        UTNOX_EQUALS(g_wb.pka_exp_bits, 24U);
         UTNOX_MEM_EQUAL(got, expect, 8U);
     }
     UT_CLEAN();

@@ -60,6 +60,18 @@ extern "C" {
 /** RFC 8446 4.6.1: servers MUST NOT use a ticket lifetime above seven days. */
 #define TLS13_PSK_TICKET_LIFETIME_MAX 604800U
 
+/**
+ * Maximum number of PSK identities accepted in one ClientHello. Keeping this
+ * small bounds pre-authentication parsing and the per-connection view table.
+ * Applications may override it in noxtls_config.h or with a compiler define.
+ */
+#ifndef NOXTLS_TLS13_PSK_MAX_IDENTITIES
+#define NOXTLS_TLS13_PSK_MAX_IDENTITIES 8U
+#endif
+#if (NOXTLS_TLS13_PSK_MAX_IDENTITIES < 1U) || (NOXTLS_TLS13_PSK_MAX_IDENTITIES > 64U)
+#error "TLS 1.3 ClientHello PSK identity limit must be in the range 1..64"
+#endif
+
 /* Ticket store (server-side session cache for resumption) */
 typedef struct
 {
@@ -108,6 +120,34 @@ typedef struct
  * @param mode TLS13_PSK_KE_MODE_PSK_KE (0) or TLS13_PSK_KE_MODE_PSK_DHE_KE (1)
  */
 int noxtls_tls13_psk_mode_offered(const uint8_t *data, uint16_t len, uint8_t mode);
+
+/** Validated offsets for one identity and its corresponding binder. */
+typedef struct
+{
+    uint32_t identity_offset;
+    uint32_t binder_offset;
+    uint16_t identity_len;
+    uint16_t binder_len;
+} tls13_psk_clienthello_entry_t;
+
+/** Bounded, validated view of a ClientHello pre_shared_key extension. */
+typedef struct
+{
+    tls13_psk_clienthello_entry_t entries[NOXTLS_TLS13_PSK_MAX_IDENTITIES];
+    uint16_t count;
+} tls13_psk_clienthello_t;
+
+/**
+ * Parse and validate a ClientHello pre_shared_key extension once.
+ * @param client_hello     Full ClientHello handshake message
+ * @param client_hello_len Length of client_hello
+ * @param parsed           Output identity/binder pairs
+ * @return SUCCESS on a valid extension, BAD_DATA on malformed or over-limit
+ *         input, FAILED when the extension is absent, or NULL for bad pointers
+ */
+noxtls_return_t tls13_psk_parse_clienthello(const uint8_t *client_hello,
+                                            uint32_t client_hello_len,
+                                            tls13_psk_clienthello_t *parsed);
 
 /**
  * Find pre_shared_key extension and return binder offset/length for an identity index.

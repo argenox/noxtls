@@ -93,7 +93,7 @@ static void gcm_xor_stream_partial(uint8_t *out, const uint8_t *in, const uint8_
 #define NOXTLS_GCM_BLOCK_BYTES          16U
 
 #ifndef NOXTLS_GCM_TABLE_BITS
-#define NOXTLS_GCM_TABLE_BITS 4
+#define NOXTLS_GCM_TABLE_BITS 0
 #endif
 #if (NOXTLS_GCM_TABLE_BITS != 0) && (NOXTLS_GCM_TABLE_BITS != 4)
 #error "NOXTLS_GCM_TABLE_BITS must be 0 (bit-serial) or 4 (Shoup 4-bit table)"
@@ -215,12 +215,10 @@ static void gcm_gen_table_rightshift(uint64_t dst[2], const uint64_t src[2])
 {
     const uint64_t hi = src[0];
     const uint64_t lo = src[1];
+    const uint64_t lsb_mask = (uint64_t)0U - (lo & 1ULL);
 
     dst[1] = (lo >> 1) | (hi << 63);
-    dst[0] = (hi >> 1);
-    if((lo & 1U) != 0U) {
-        dst[0] ^= ((uint64_t)NOXTLS_GCM_POLY_R_BYTE << 56);
-    }
+    dst[0] = (hi >> 1) ^ (lsb_mask & ((uint64_t)NOXTLS_GCM_POLY_R_BYTE << 56));
 }
 
 /**
@@ -529,6 +527,9 @@ noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
     if ((key == NULL) || (nonce == NULL) || (plaintext == NULL) || (ciphertext == NULL) || (tag == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if ((aad == NULL) && (aad_len > 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
 
     {
         const noxtls_return_t port_result = noxtls_aes_gcm_encrypt_accel_port(
@@ -599,6 +600,9 @@ noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t typ
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
     if ((key == NULL) || (nonce == NULL) || (ciphertext == NULL) || (plaintext == NULL) || (tag == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((aad == NULL) && (aad_len > 0U)) {
         return NOXTLS_RETURN_NULL;
     }
 

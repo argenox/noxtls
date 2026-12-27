@@ -47,19 +47,31 @@
 #include "noxtls_ecdh.h"
 #include "noxtls_ecdsa_accel_port.h"
 #include "noxtls_efr32_se_ops.h"
+#include "common/noxtls_ct.h"
 
-/** NIST P-256 prime p (SP 800-186 §3.2.1.3), big-endian. */
-static const uint8_t s_noxtls_efr32_p256_p[NOXTLS_EFR32_SE_P256_BYTES] = {
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-    0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU
-};
+/**
+ * @brief Match full domain parameters (p, a, b, n, G) against a reference NIST curve.
+ * @internal
+ */
+static uint8_t noxtls_efr32_curve_matches(const ecc_curve_params_t *curve, const ecc_curve_params_t *ref)
+{
+    uint8_t ok = 0U;
 
-/** NIST P-384 prime p = 2^384 - 2^128 - 2^96 + 2^32 - 1 (SP 800-186 §3.2.1.4), big-endian. */
-static const uint8_t s_noxtls_efr32_p384_p[NOXTLS_EFR32_SE_P384_BYTES] = {
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFEU,
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0xFFU, 0xFFU, 0xFFU
-};
+    if ((curve != NULL) && (ref != NULL) && (curve->size == ref->size) &&
+        ((curve->n_size == 0U) || (curve->n_size == ref->size)) &&
+        (curve->p != NULL) && (curve->a != NULL) && (curve->b != NULL) && (curve->n != NULL) &&
+        (curve->G.size == ref->size)) {
+        if ((memcmp(curve->p, ref->p, ref->size) == 0) &&
+            (memcmp(curve->a, ref->a, ref->size) == 0) &&
+            (memcmp(curve->b, ref->b, ref->size) == 0) &&
+            (memcmp(curve->n, ref->n, ref->size) == 0) &&
+            (memcmp(curve->G.x, ref->G.x, ref->size) == 0) &&
+            (memcmp(curve->G.y, ref->G.y, ref->size) == 0)) {
+            ok = 1U;
+        }
+    }
+    return ok;
+}
 
 /** Point-multiply port telemetry (NoxTLS noxtls_ecc_accel_* interface). */
 typedef struct {
@@ -92,12 +104,12 @@ static uint32_t noxtls_efr32_port_curve_size(const ecc_curve_params_t *curve)
 {
     uint32_t size = 0U;
 
-    if ((curve != NULL) && (curve->p != NULL) && (curve->size <= (uint32_t)ECC_MAX_KEY_SIZE)) {
+    if ((curve != NULL) && (curve->size <= (uint32_t)ECC_MAX_KEY_SIZE)) {
         if ((curve->size == NOXTLS_EFR32_SE_P256_BYTES) &&
-            (memcmp(curve->p, s_noxtls_efr32_p256_p, sizeof(s_noxtls_efr32_p256_p)) == 0)) {
+            (noxtls_efr32_curve_matches(curve, noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1)) != 0U)) {
             size = NOXTLS_EFR32_SE_P256_BYTES;
         } else if ((curve->size == NOXTLS_EFR32_SE_P384_BYTES) &&
-                   (memcmp(curve->p, s_noxtls_efr32_p384_p, sizeof(s_noxtls_efr32_p384_p)) == 0)) {
+                   (noxtls_efr32_curve_matches(curve, noxtls_ecc_curve_get(NOXTLS_ECC_SECP384R1)) != 0U)) {
             size = NOXTLS_EFR32_SE_P384_BYTES;
         } else {
             /* Not a curve of the SE. */
@@ -167,7 +179,8 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
             st->last_stage = NOXTLS_EFR32_PORT_STAGE_CHECK;
             rc = noxtls_efr32_se_ecc_mul(size, scalar, point->x, point->y, check_x, check_y);
             if ((rc == NOXTLS_RETURN_SUCCESS) &&
-                ((memcmp(check_x, result->x, size) != 0) || (memcmp(check_y, result->y, size) != 0))) {
+                ((noxtls_ct_memcmp(check_x, result->x, size) != 0) ||
+                 (noxtls_ct_memcmp(check_y, result->y, size) != 0))) {
                 rc = NOXTLS_RETURN_FAILED;
             }
             noxtls_efr32_wipe(check_x, (uint32_t)sizeof(check_x));
@@ -248,6 +261,21 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret_accel_port(const ecc_key_t *pr
         uint8_t y[NOXTLS_EFR32_SE_COORD_MAX];
 
         rc = noxtls_efr32_se_ecc_mul(size, private_key->d, peer_public_key->x, peer_public_key->y, shared_secret, y);
+#if (NOXTLS_EFR32_CONFIG_PTMUL_DOUBLE_CHECK != 0)
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            uint8_t check_x[NOXTLS_EFR32_SE_COORD_MAX];
+            uint8_t check_y[NOXTLS_EFR32_SE_COORD_MAX];
+
+            rc = noxtls_efr32_se_ecc_mul(size, private_key->d, peer_public_key->x, peer_public_key->y, check_x, check_y);
+            if ((rc == NOXTLS_RETURN_SUCCESS) &&
+                ((noxtls_ct_memcmp(check_x, shared_secret, size) != 0) ||
+                 (noxtls_ct_memcmp(check_y, y, size) != 0))) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
+            noxtls_efr32_wipe(check_x, (uint32_t)sizeof(check_x));
+            noxtls_efr32_wipe(check_y, (uint32_t)sizeof(check_y));
+        }
+#endif
         noxtls_efr32_wipe(y, (uint32_t)sizeof(y));
         if ((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_efr32_is_zero(shared_secret, size) == 0U)) {
             *shared_secret_len = size;

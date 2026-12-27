@@ -357,8 +357,14 @@ static noxtls_return_t noxtls_nrf54_aes_run(noxtls_nrf54_aes_req_t *req, uint8_t
                     }
                 }
             }
-            if ((rc == NOXTLS_RETURN_SUCCESS) && (iv != NULL)) {
-                (void)memcpy(iv, req->chain, NOXTLS_NRF54_AES_BLOCK);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                if (iv != NULL) {
+                    (void)memcpy(iv, req->chain, NOXTLS_NRF54_AES_BLOCK);
+                }
+            } else if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+                noxtls_nrf54_wipe(out, len);
+            } else {
+                /* Nothing was started. */
             }
         }
         noxtls_nrf54_wipe(st->key, (uint32_t)sizeof(st->key));

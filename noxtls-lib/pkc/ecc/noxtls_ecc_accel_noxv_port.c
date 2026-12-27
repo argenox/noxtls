@@ -13,6 +13,7 @@
 
 #include "noxtls_ecc.h"
 #include "noxtls_common.h"
+#include "noxtls_ct.h"
 
 #ifndef NOXTLS_NOXV_ECC_P256_BASE_ADDR
 #define NOXTLS_NOXV_ECC_P256_BASE_ADDR ((uintptr_t)0x20007000u)
@@ -33,6 +34,7 @@
 #define NOXTLS_NOXV_ECC_CTRL_CLEAR     (1u << 2)
 #define NOXTLS_NOXV_ECC_CTRL_ZEROIZE   (1u << 3)
 #define NOXTLS_NOXV_ECC_OP_ECDH        (1u << 4)
+#define NOXTLS_NOXV_ECC_STATUS_BUSY    (1u << 0)
 #define NOXTLS_NOXV_ECC_STATUS_DONE    (1u << 1)
 #define NOXTLS_NOXV_ECC_STATUS_VALID   (1u << 2)
 #define NOXTLS_NOXV_ECC_STATUS_ERRORS  (0x3f30u)
@@ -50,6 +52,29 @@ static uint32_t s_noxv_ecc_ready;
 static int32_t s_noxv_ecc_last_rc = NOXTLS_RETURN_NOT_SUPPORTED;
 static uint32_t s_noxv_ecc_last_status;
 static uint32_t s_noxv_ecc_last_stage;
+static volatile uint32_t s_noxv_ecc_busy;
+
+static int noxv_ecc_try_lock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (__atomic_exchange_n(&s_noxv_ecc_busy, 1u, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+#else
+    if(s_noxv_ecc_busy != 0u) {
+        return 0;
+    }
+    s_noxv_ecc_busy = 1u;
+    return 1;
+#endif
+}
+
+static void noxv_ecc_unlock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&s_noxv_ecc_busy, 0u, __ATOMIC_RELEASE);
+#else
+    s_noxv_ecc_busy = 0u;
+#endif
+}
 
 int noxtls_ecc_accel_is_ready(void) { return s_noxv_ecc_ready != 0u; }
 uint32_t noxtls_ecc_accel_operation_count(void) { return s_noxv_ecc_operations; }
@@ -60,22 +85,20 @@ uint32_t noxtls_ecc_accel_last_status(void) { return s_noxv_ecc_last_status; }
 uint32_t noxtls_ecc_accel_last_stage(void) { return s_noxv_ecc_last_stage; }
 int noxtls_ecc_accel_input_echo_ok(void) { return 0; }
 
-static const uint8_t s_p256_prime_be[32] = {
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
-};
-
-static const uint8_t s_p256_a_be[32] = {
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfc
-};
-
 uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset);
 void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset, uint32_t value);
+
+/* Availability gate of the block.  A platform whose bitstream may be built without the P-256 block (ENABLE_ECC_P256 = 0) overrides this hook (strong definition) and returns 0 until
+ * it has proven the block (SYSINFO capability bit and a known-answer test).  While it returns 0 the port answers NOXTLS_RETURN_NOT_SUPPORTED without touching the block, which is the
+ * one answer that makes NoxTLS compute the point multiplication in software (noxtls_ecc.c: an accelerator failure or timeout is never recomputed in software).  The default is 1:
+ * existing platforms behave exactly as before. */
+int noxtls_noxv_ecc_p256_available(void);
+#if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
+NOXTLS_NOXV_WEAK int noxtls_noxv_ecc_p256_available(void)
+{
+    return 1;
+}
+#endif
 
 /* Explicit injection also supports toolchains without weak interposition. */
 #if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
@@ -113,10 +136,17 @@ static void store_be32(uint32_t word, uint8_t *bytes)
 
 static int curve_is_p256(const ecc_curve_params_t *curve)
 {
-    return curve != NULL && curve->size == 32u && curve->p != NULL &&
-           curve->a != NULL &&
-           memcmp(curve->p, s_p256_prime_be, sizeof(s_p256_prime_be)) == 0 &&
-           memcmp(curve->a, s_p256_a_be, sizeof(s_p256_a_be)) == 0;
+    const ecc_curve_params_t *ref = noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1);
+    return curve != NULL && ref != NULL && curve->size == 32u &&
+           (curve->n_size == 0u || curve->n_size == 32u) &&
+           curve->p != NULL && curve->a != NULL && curve->b != NULL && curve->n != NULL &&
+           curve->G.size == 32u &&
+           memcmp(curve->p, ref->p, 32u) == 0 &&
+           memcmp(curve->a, ref->a, 32u) == 0 &&
+           memcmp(curve->b, ref->b, 32u) == 0 &&
+           memcmp(curve->n, ref->n, 32u) == 0 &&
+           memcmp(curve->G.x, ref->G.x, 32u) == 0 &&
+           memcmp(curve->G.y, ref->G.y, 32u) == 0;
 }
 
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(
@@ -125,12 +155,17 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(
     const ecc_point_t *point,
     const ecc_curve_params_t *curve)
 {
+    static const uint8_t s_zero_coord[32] = { 0u };
     uint32_t status = 0u;
     uint32_t i;
     uint32_t spins;
+    noxtls_return_t rc;
 
-    s_noxv_ecc_last_stage = 1u;
-    s_noxv_ecc_last_status = 0u;
+    if(noxtls_noxv_ecc_p256_available() == 0) {
+        s_noxv_ecc_last_stage = 0u;
+        s_noxv_ecc_last_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
 
     if(result == NULL || scalar == NULL || point == NULL || curve == NULL) {
         s_noxv_ecc_last_rc = NOXTLS_RETURN_NULL;
@@ -138,6 +173,22 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(
     }
     if(!curve_is_p256(curve) || point->size != 32u) {
         s_noxv_ecc_last_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
+    if(!noxv_ecc_try_lock()) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
+    s_noxv_ecc_last_stage = 1u;
+    s_noxv_ecc_last_status = 0u;
+
+    /* Reject entry if hardware is still busy so an in-flight operation is never clobbered. */
+    status = noxtls_noxv_ecc_p256_mmio_read(NOXTLS_NOXV_ECC_STATUS_OFF);
+    if((status & NOXTLS_NOXV_ECC_STATUS_BUSY) != 0u) {
+        s_noxv_ecc_last_status = status;
+        s_noxv_ecc_last_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        noxv_ecc_unlock();
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
@@ -159,6 +210,7 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(
                                     NOXTLS_NOXV_ECC_OP_ECDH |
                                     NOXTLS_NOXV_ECC_CTRL_START);
 
+    status = 0u;
     for(spins = 0u; spins < NOXTLS_NOXV_ECC_P256_TIMEOUT_SPINS; ++spins) {
         status = noxtls_noxv_ecc_p256_mmio_read(NOXTLS_NOXV_ECC_STATUS_OFF);
         if((status & NOXTLS_NOXV_ECC_STATUS_DONE) != 0u) {
@@ -183,16 +235,34 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(
         result->size = 32u;
         noxtls_noxv_ecc_p256_mmio_write(NOXTLS_NOXV_ECC_CTRL_OFF,
                                         NOXTLS_NOXV_ECC_CTRL_ZEROIZE);
+
+        if((noxtls_ct_memcmp(result->x, s_zero_coord, 32u) == 0 &&
+            noxtls_ct_memcmp(result->y, s_zero_coord, 32u) == 0) ||
+           noxtls_ecc_point_is_on_curve(result, curve) != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(result->x, 32u);
+            noxtls_secure_zero(result->y, 32u);
+            result->size = 0u;
+            s_noxv_ecc_last_rc = NOXTLS_RETURN_FAILED;
+            noxv_ecc_unlock();
+            return NOXTLS_RETURN_FAILED;
+        }
+
         s_noxv_ecc_ready = 1u;
         ++s_noxv_ecc_operations;
         s_noxv_ecc_last_rc = NOXTLS_RETURN_SUCCESS;
         s_noxv_ecc_last_stage = 4u;
+        noxv_ecc_unlock();
         return NOXTLS_RETURN_SUCCESS;
     }
 
     noxtls_noxv_ecc_p256_mmio_write(NOXTLS_NOXV_ECC_CTRL_OFF,
                                     NOXTLS_NOXV_ECC_CTRL_ZEROIZE);
-    s_noxv_ecc_last_rc = (spins == NOXTLS_NOXV_ECC_P256_TIMEOUT_SPINS) ?
+    noxtls_secure_zero(result->x, 32u);
+    noxtls_secure_zero(result->y, 32u);
+    result->size = 0u;
+    rc = (spins == NOXTLS_NOXV_ECC_P256_TIMEOUT_SPINS) ?
         NOXTLS_RETURN_TIMEOUT : NOXTLS_RETURN_FAILED;
-    return (noxtls_return_t)s_noxv_ecc_last_rc;
+    s_noxv_ecc_last_rc = rc;
+    noxv_ecc_unlock();
+    return rc;
 }

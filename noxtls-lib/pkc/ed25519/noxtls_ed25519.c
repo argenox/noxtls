@@ -422,6 +422,22 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_verify_finalize(const uin
     rc = ge25519_decode_n(&A_n, public_key);
     if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
 
+    /* Reject small-order public keys ([8]A == O) to prevent trivial / cross-message forgeries. */
+    {
+        static const uint8_t k_ed25519_identity[NOXTLS_ED25519_FE25519_BYTES] = { 0x01U };
+        ge25519_n_t A2;
+        ge25519_n_t A4;
+        ge25519_n_t A8;
+        uint8_t enc8[NOXTLS_ED25519_FE25519_BYTES];
+        ge25519_n_dbl(&A2, &A_n);
+        ge25519_n_dbl(&A4, &A2);
+        ge25519_n_dbl(&A8, &A4);
+        ge25519_encode_n(enc8, &A8);
+        if(noxtls_secret_memcmp(enc8, k_ed25519_identity, NOXTLS_ED25519_FE25519_BYTES) == 0) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+
     sc25519_reduce(k_le, k_in);
     ge25519_n_neg(&A_n, &A_n);
 

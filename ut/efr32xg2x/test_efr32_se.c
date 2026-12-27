@@ -570,3 +570,38 @@ REGISTER_TEST(test_se_ecdsa_sign_roundtrip_p256_p384)
     UTNOX_IS_TRUE(ut_clean() != 0U);
     return 0;
 }
+
+REGISTER_TEST(test_se_stale_rxint_rejected_and_resynced)
+{
+    uint8_t qx[32];
+    uint8_t qy[32];
+    uint8_t h[32];
+    uint8_t r[32];
+    uint8_t s[32];
+
+    ut_setup();
+    (void)ut_hex(s_qx, qx);
+    (void)ut_hex(s_qy, qy);
+    (void)ut_hex(s_h, h);
+    (void)ut_hex(s_r, r);
+    (void)ut_hex(s_s, s);
+    /* Forge the signature. */
+    s[31] ^= 0x01U;
+    /* Inject a stale SE_RESP_OK in RXINT before ECDSA verify is called (NX-B34). */
+    g_ut.sem_rx_ready = 1U;
+    g_ut.sem_rx_header = NOXTLS_EFR32_SE_RESP_OK;
+    g_ut.se_cmds = 0U;
+    UTNOX_EQUALS(noxtls_efr32_se_ecdsa_verify(32U, qx, qy, h, r, s), NOXTLS_RETURN_FAILED);
+    UTNOX_EQUALS(g_ut.se_cmds, 0U);
+    UTNOX_EQUALS(noxtls_efr32_se_is_hung(), 1U);
+    UTNOX_EQUALS(noxtls_efr32_se_acquire(), NOXTLS_RETURN_NOT_SUPPORTED);
+    /* Explicit recovery drains stale RXINT and restores normal verification. */
+    noxtls_efr32_se_set_hung(0U);
+    UTNOX_EQUALS(noxtls_efr32_se_is_hung(), 0U);
+    UTNOX_EQUALS(g_ut.sem_rx_ready, 0U);
+    UTNOX_EQUALS(noxtls_efr32_se_ecdsa_verify(32U, qx, qy, h, r, s), NOXTLS_RETURN_BAD_DATA);
+    s[31] ^= 0x01U;
+    UTNOX_EQUALS(noxtls_efr32_se_ecdsa_verify(32U, qx, qy, h, r, s), NOXTLS_RETURN_SUCCESS);
+    UTNOX_IS_TRUE(ut_clean() != 0U);
+    return 0;
+}

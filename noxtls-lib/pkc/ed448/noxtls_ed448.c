@@ -586,7 +586,7 @@ static noxtls_return_t sc448_reduce_mod_l(uint8_t out_le[NOXTLS_ED448_PRIVATE_KE
     for(i = 0U; i < NOXTLS_ED448_SHAKE_WIDE_BYTES; i += 1U) {
         in_be[i] = in_le[NOXTLS_ED448_SHAKE_WIDE_BYTES - 1U - i];
     }
-    rc = noxtls_bn_mod(out_be, in_be, NOXTLS_ED448_SHAKE_WIDE_BYTES, ed448_L, NOXTLS_ED448_FE448_BYTES);
+    rc = noxtls_bn_mod_ct(out_be, in_be, NOXTLS_ED448_SHAKE_WIDE_BYTES, ed448_L, NOXTLS_ED448_FE448_BYTES);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         for(i = 0U; i < NOXTLS_ED448_FE448_BYTES; i += 1U) {
             out_le[i] = out_be[NOXTLS_ED448_FE448_BYTES - 1U - i];
@@ -928,6 +928,17 @@ static noxtls_return_t ed448_verify_finalize(const uint8_t public_key[NOXTLS_ED4
     }
     if(ge448_decode(&A, public_key) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
+    }
+    /* Reject small-order public keys ([4]A == O) to prevent trivial / cross-message forgeries. */
+    {
+        ge448_pt_t A4;
+        ge448_pt_t id;
+        ge448_dbl(&A4, &A);
+        ge448_dbl(&A4, &A4);
+        ge448_identity(&id);
+        if(ge448_equal(&A4, &id) != 0U) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
     if(ge448_decode(&R, signature) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;

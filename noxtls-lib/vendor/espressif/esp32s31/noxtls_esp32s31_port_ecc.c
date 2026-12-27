@@ -219,8 +219,9 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result, const 
                 st->ready = 1U;
                 rc = NOXTLS_RETURN_SUCCESS;
             } else {
-                noxtls_secure_zero(result->x, esp32s31_ecc_curve_bytes(ec));
-                noxtls_secure_zero(result->y, esp32s31_ecc_curve_bytes(ec));
+                noxtls_secure_zero(result->x, sizeof(result->x));
+                noxtls_secure_zero(result->y, sizeof(result->y));
+                result->size = 0U;
             }
             st->last_rc = (int32_t)rc;
         }
@@ -246,6 +247,10 @@ noxtls_return_t noxtls_ecdsa_sign_accel_port(const ecc_key_t *key, const uint8_t
                                     (NOXTLS_ESP32S31_ECDSA_RANDOMIZED == 0) ? true : false) == NOXDRV_SUCCESS) {
                 signature->size = size;
                 rc = NOXTLS_RETURN_SUCCESS;
+            } else {
+                noxtls_secure_zero(signature->r, sizeof(signature->r));
+                noxtls_secure_zero(signature->s, sizeof(signature->s));
+                signature->size = 0U;
             }
             noxtls_secure_zero(z, sizeof(z));
         }

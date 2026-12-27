@@ -148,8 +148,14 @@ uint8_t noxtls_efr32_flag_op(uint32_t unit, uint8_t take)
  */
 static uint8_t noxtls_efr32_any_owned(void)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    uint32_t aes = __atomic_load_n(&s_noxtls_efr32_flag_aes, __ATOMIC_ACQUIRE);
+    uint32_t se = __atomic_load_n(&s_noxtls_efr32_flag_se, __ATOMIC_ACQUIRE);
+    return ((aes != NOXTLS_EFR32_FLAG_FREE) || (se != NOXTLS_EFR32_FLAG_FREE)) ? 1U : 0U;
+#else
     return ((s_noxtls_efr32_flag_aes != NOXTLS_EFR32_FLAG_FREE) || (s_noxtls_efr32_flag_se != NOXTLS_EFR32_FLAG_FREE)) ?
            1U : 0U;
+#endif
 }
 
 noxtls_return_t noxtls_efr32_io_set(const noxtls_efr32_io_t *io)

@@ -45,7 +45,7 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
 {
     (void)key;
     (void)data;
-    if(output != NULL) { output[0] = (uint8_t)(output[0] ^ 0U); }
+    (void)output;
     (void)type;
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
@@ -68,7 +68,7 @@ noxtls_return_t noxtls_aes_accel_port_decrypt_block(const uint8_t *key,
 {
     (void)key;
     (void)data;
-    if(output != NULL) { output[0] = (uint8_t)(output[0] ^ 0U); }
+    (void)output;
     (void)type;
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
@@ -93,7 +93,7 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
 {
     (void)key;
     (void)input;
-    if(output != NULL) { output[0] = (uint8_t)(output[0] ^ 0U); }
+    (void)output;
     (void)block_count;
     (void)type;
     return NOXTLS_RETURN_NOT_SUPPORTED;
@@ -132,8 +132,8 @@ noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
     (void)aad_len;
     (void)plaintext;
     (void)plaintext_len;
-    if(ciphertext != NULL) { ciphertext[0] = (uint8_t)(ciphertext[0] ^ 0U); }
-    tag[0] = (uint8_t)(tag[0] ^ 0U);
+    (void)ciphertext;
+    (void)tag;
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
@@ -172,7 +172,7 @@ noxtls_return_t noxtls_aes_gcm_decrypt_accel_port(const uint8_t *key,
     (void)ciphertext;
     (void)ciphertext_len;
     (void)tag;
-    if(plaintext != NULL) { plaintext[0] = (uint8_t)(plaintext[0] ^ 0U); }
+    (void)plaintext;
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 

@@ -159,6 +159,7 @@ static int ecc_modulus_is_secp256r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp384r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp521r1(const uint8_t *p, uint32_t size);
 static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, uint32_t size, uint32_t field);
+static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size, uint8_t *tmp);
 #define ECC_FE_P384 1U
 #define ECC_FE_P521 2U
 
@@ -203,22 +204,25 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
 
     /* Every bignum status is checked: an allocation failure inside the
      * reduction or the verification product must never be mistaken for a
-     * valid inverse (or for a non-invertible input). */
-    rc = noxtls_bn_mod(scratch.a_mod, a, size, p, size);
+     * valid inverse (or for a non-invertible input). Constant-time mod/inv (NX-B26). */
+    scratch.one[size - 1U] = 0x01U;
+    if((ecc_modulus_is_secp256r1(p, size) != 0) ||
+       (ecc_modulus_is_secp384r1(p, size) != 0) ||
+       (ecc_modulus_is_secp521r1(p, size) != 0)) {
+        rc = ecc_mul_mod(scratch.a_mod, a, scratch.one, p, size, scratch.prod);
+    } else {
+        rc = noxtls_bn_mod_ct(scratch.a_mod, a, size, p, size);
+    }
     if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_is_zero(scratch.a_mod, size) != 0)) {
         rc = NOXTLS_RETURN_FAILED;
     }
 
     if(rc == NOXTLS_RETURN_SUCCESS) {
         scratch.two[size - 1U] = 0x02U;
-        scratch.one[size - 1U] = 0x01U;
         (void)noxtls_bn_copy(scratch.p_minus_2, p, size);
         (void)noxtls_bn_sub(scratch.p_minus_2, scratch.p_minus_2, scratch.two, size);
 
-        /* The P-256 inverse is already Fermat exponentiation in the bignum
-         * backend. Pass the per-call service hook through its public loop
-         * boundaries instead of blocking a cooperative worker for the whole
-         * power. Other prime fields retain their generic inverse fast path. */
+        /* All prime-field inversions run in constant time (Fermat modexp). */
         noxtls_return_t inverse_rc;
         if(ecc_modulus_is_secp384r1(p, size) != 0) {
             ecc_fe_inv_fermat(result, scratch.a_mod, p, size, ECC_FE_P384);
@@ -230,14 +234,11 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
             inverse_rc = noxtls_bn_mod_exp_service(result, scratch.a_mod,
                 scratch.p_minus_2, size, p, size, noxtls_ecc_yield);
         } else {
-            inverse_rc = noxtls_bn_mod_inv(result, scratch.a_mod, size, p, size);
+            inverse_rc = noxtls_bn_mod_inv_prime_ct(result, scratch.a_mod, size, p, size);
         }
         if(inverse_rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mul(scratch.prod, scratch.a_mod, size, result, size);
-            if(rc == NOXTLS_RETURN_SUCCESS) {
-                rc = noxtls_bn_mod(scratch.check, scratch.prod, size * 2U, p, size);
-            }
-            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_cmp(scratch.check, scratch.one, size) == 0)) {
+            rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
+            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
                 verified = 1;
             }
         }
@@ -247,12 +248,9 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
         /* Fallback for edge cases: Fermat inverse. */
         rc = noxtls_bn_mod_exp_service(result, scratch.a_mod, scratch.p_minus_2, size, p, size, noxtls_ecc_yield);
         if(rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mul(scratch.prod, scratch.a_mod, size, result, size);
+            rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
         }
-        if(rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mod(scratch.check, scratch.prod, size * 2U, p, size);
-        }
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_cmp(scratch.check, scratch.one, size) == 0)) {
+        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
             verified = 1;
         }
     }
@@ -1062,15 +1060,50 @@ static int ecc_point_equal(const ecc_point_t *p1, const ecc_point_t *p2, uint32_
  * @param len Length of the buffers
  * @param b Condition
  */
+static uint32_t ecc_ct_barrier_u32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
+/** Return 1 iff all @p len bytes of @p buf are zero, 0 otherwise (branchless). */
+static uint8_t ecc_ct_is_zero_bytes(const uint8_t *buf, uint32_t len)
+{
+    uint32_t acc = 0U;
+    uint32_t i = 0U;
+
+    for(i = 0U; i < len; i += 1U) {
+        acc |= (uint32_t)buf[i];
+    }
+    return (uint8_t)ecc_ct_barrier_u32(1U ^ ((acc | (0U - acc)) >> 31U));
+}
+
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static void ecc_cond_select(uint8_t *out, const uint8_t *src1, const uint8_t *src2, uint32_t len, uint8_t b)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t mask = (uint8_t)(0U - (uint8_t)(b & 1U));
+    uint8_t mask = (uint8_t)ecc_ct_barrier_u32(0U - (uint32_t)(b & 1U));
     uint32_t i = 0U;
     for(i = 0U; i < len; i += 1U) {
         out[i] = (uint8_t)(src2[i] ^ (mask & (src1[i] ^ src2[i])));
     }
+}
+
+static void ecc_jpoint_cond_select(ecc_jpoint_t *out,
+                                   const ecc_jpoint_t *src1,
+                                   const ecc_jpoint_t *src2,
+                                   uint32_t size,
+                                   uint8_t b)
+{
+    ecc_cond_select(out->X, src1->X, src2->X, size, b);
+    ecc_cond_select(out->Y, src1->Y, src2->Y, size, b);
+    ecc_cond_select(out->Z, src1->Z, src2->Z, size, b);
+    out->size = size;
 }
 
 /** Get bit at bit_index (0 = MSB of scalar[0]) from big-endian scalar. */
@@ -1252,131 +1285,16 @@ static void p256_words_to_be(uint8_t *out, const uint32_t *in)
 }
 
 /**
- * @brief Check if the words are zero
- *
- * @param a The input buffer
- * @return The return value
- */
-static int p256_words_is_zero(const uint32_t *a)
-{
-    uint32_t i = 0U;
-
-    for(i = 0U; i < 8U; i += 1U) {
-        if(a[i] != 0U) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/**
- * @brief Compare two words
- *
- * @param a The first word
- * @param b The second word
- * @return The return value
- */
-static int p256_words_cmp(const uint32_t *a, const uint32_t *b)
-{
-    uint32_t i = 0U;
-
-    for(i = 8U; i > 0U; i -= 1U) {
-        uint32_t idx = (uint32_t)(i - 1U);
-        if(a[idx] > b[idx]) {
-            return 1;
-        }
-        if(a[idx] < b[idx]) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
-/**
- * @brief Subtract two words
- *
- * @param out The output buffer
- * @param a The first word
- * @param b The second word
- */
-static void p256_words_sub_raw(uint32_t *out, const uint32_t *a, const uint32_t *b)
-{
-    uint64_t borrow = 0U;
-    uint32_t i = 0U;
-
-    for(i = 0U; i < 8U; i += 1U) {
-        uint64_t ai = (uint64_t)a[i];
-        uint64_t bi = (uint64_t)b[i] + borrow;
-        if(ai < bi) {
-            out[i] = (uint32_t)(ai + (1ULL << 32U) - bi);
-            borrow = 1U;
-        } else {
-            out[i] = (uint32_t)(ai - bi);
-            borrow = 0U;
-        }
-    }
-}
-
-static void p256_fold_acc(int64_t *acc, uint32_t idx);
-
-/**
- * @brief Reduce the accumulated words
- *
- * @param out The output buffer
- * @param acc The accumulated words
- */
-static void p256_reduce_acc_words(uint32_t *out, int64_t *acc)
-{
-    uint32_t i = 0U;
-    int changed = 1;
-    const int64_t base = 0x100000000LL;
-
-    while(changed != 0) {
-        changed = 0;
-
-        for(i = 8U; i < 24U; i += 1U) {
-            if(acc[i] != 0) {
-                p256_fold_acc(acc, i);
-                changed = 1;
-            }
-        }
-
-        for(i = 0U; i < 8U; i += 1U) {
-            int64_t v = acc[i];
-            if((v < 0) || (v >= base)) {
-                int64_t carry = v / base;
-                int64_t rem = v % base;
-                if(rem < 0) {
-                    rem += base;
-                    carry -= 1;
-                }
-                acc[i] = rem;
-                acc[i + 1U] += carry;
-                changed = 1;
-            }
-        }
-    }
-
-    for(i = 0U; i < 8U; i += 1U) {
-        out[i] = (uint32_t)acc[i];
-    }
-
-    while(p256_words_cmp(out, s_p256_prime_words) >= 0) {
-        p256_words_sub_raw(out, out, s_p256_prime_words);
-    }
-}
-
-/**
- * @brief Add two words
- *
- * @param out The output buffer
- * @param a The first word
- * @param b The second word
+ * @brief Branchless P-256 modular addition: out = (a + b) mod p (NX-B26)
  */
 static void p256_words_add_mod(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
     uint32_t sum[8];
+    uint32_t sub[8];
     uint64_t carry = 0U;
+    uint64_t borrow = 0U;
+    uint32_t use_sum = 0U;
+    uint32_t mask = 0U;
     uint32_t i = 0U;
 
     for(i = 0U; i < 8U; i += 1U) {
@@ -1384,76 +1302,58 @@ static void p256_words_add_mod(uint32_t *out, const uint32_t *a, const uint32_t 
         sum[i] = (uint32_t)v;
         carry = v >> 32U;
     }
-
-    if((carry == 0U) && (p256_words_cmp(sum, s_p256_prime_words) < 0)) {
-        noxtls_copy_u8((uint8_t *)(void *)(out), (size_t)(8U * sizeof(uint32_t)), (const uint8_t *)(const void *)(sum), (size_t)(8U * sizeof(uint32_t)));
-        return;
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t d = (uint64_t)sum[i] - (uint64_t)s_p256_prime_words[i] - borrow;
+        sub[i] = (uint32_t)d;
+        borrow = (d >> 63U) & 1U;
     }
-
-    {
-        int64_t acc[24];
-        noxtls_fill_u8((uint8_t *)(void *)(acc), sizeof(acc), 0U, sizeof(acc));
-        for(i = 0U; i < 8U; i += 1U) {
-            acc[i] = (int64_t)sum[i];
-        }
-        acc[8] = (int64_t)carry;
-        p256_reduce_acc_words(out, acc);
+    /* Keep sum iff carry == 0 && sum < p (borrow == 1). */
+    use_sum = (uint32_t)((1U ^ (uint32_t)carry) & (uint32_t)borrow);
+    mask = ecc_ct_barrier_u32(0U - use_sum);
+    for(i = 0U; i < 8U; i += 1U) {
+        out[i] = (sum[i] & mask) | (sub[i] & ~mask);
     }
+    ecc_wipe_u32(sum, 8U);
+    ecc_wipe_u32(sub, 8U);
 }
 
 /**
- * @brief Subtract two words modulo the order
- *
- * @param out The output buffer
- * @param a The first word
- * @param b The second word
+ * @brief Branchless P-256 modular subtraction: out = (a - b) mod p (NX-B26)
  */
 static void p256_words_sub_mod(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
     uint32_t diff[8];
+    uint32_t corr[8];
     uint64_t borrow = 0U;
+    uint64_t carry = 0U;
+    uint32_t mask = 0U;
     uint32_t i = 0U;
 
     for(i = 0U; i < 8U; i += 1U) {
-        uint64_t ai = (uint64_t)a[i];
-        uint64_t bi = (uint64_t)b[i] + borrow;
-        if(ai < bi) {
-            diff[i] = (uint32_t)(ai + (1ULL << 32U) - bi);
-            borrow = 1U;
-        } else {
-            diff[i] = (uint32_t)(ai - bi);
-            borrow = 0U;
-        }
+        uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
+        diff[i] = (uint32_t)d;
+        borrow = (d >> 63U) & 1U;
     }
-
-    if(borrow == 0U) {
-        noxtls_copy_u8((uint8_t *)(void *)(out), (size_t)(8U * sizeof(uint32_t)), (const uint8_t *)(const void *)(diff), (size_t)(8U * sizeof(uint32_t)));
-        return;
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t v = (uint64_t)diff[i] + (uint64_t)s_p256_prime_words[i] + carry;
+        corr[i] = (uint32_t)v;
+        carry = v >> 32U;
     }
-
-    {
-        int64_t acc[24];
-        noxtls_fill_u8((uint8_t *)(void *)(acc), sizeof(acc), 0U, sizeof(acc));
-        for(i = 0U; i < 8U; i += 1U) {
-            acc[i] = (int64_t)diff[i];
-        }
-        acc[8] = -1;
-        p256_reduce_acc_words(out, acc);
+    mask = ecc_ct_barrier_u32(0U - (uint32_t)borrow);
+    for(i = 0U; i < 8U; i += 1U) {
+        out[i] = (corr[i] & mask) | (diff[i] & ~mask);
     }
+    ecc_wipe_u32(diff, 8U);
+    ecc_wipe_u32(corr, 8U);
 }
 
 /**
- * @brief Multiply two words
- *
- * @param out The output buffer
- * @param a The first word
- * @param b The second word
+ * @brief Branchless 256x256->512-bit schoolbook multiply (NX-B26)
  */
 static void p256_mul_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
     uint32_t i = 0U;
     uint32_t j = 0U;
-    uint32_t k = 0U;
 
     noxtls_fill_u8((uint8_t *)(void *)(out), (size_t)(16U * sizeof(uint32_t)), 0U, (size_t)(16U * sizeof(uint32_t)));
 
@@ -1464,52 +1364,106 @@ static void p256_mul_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
             out[i + j] = (uint32_t)t;
             carry = t >> 32U;
         }
-        k = i + 8U;
-        while((carry != 0U) && (k < 16U)) {
-            uint64_t t = (uint64_t)out[k] + carry;
-            out[k] = (uint32_t)t;
-            carry = t >> 32U;
-            k += 1U;
-        }
+        out[i + 8U] = (uint32_t)carry;
     }
 }
 
 /**
- * @brief Fold the accumulated words
+ * @brief Fixed-schedule branchless NIST P-256 Solinas reduction (NX-B26)
  *
- * @param acc The accumulated words
- * @param idx The index
- */
-static void p256_fold_acc(int64_t *acc, uint32_t idx)
-{
-    int64_t c = acc[idx];
-    uint32_t k = (uint32_t)(idx - 8U);
-
-    acc[idx] = 0;
-    acc[k] += c;
-    acc[k + 7U] += c;
-    acc[k + 6U] -= c;
-    acc[k + 3U] -= c;
-}
-
-/**
- * @brief Reduce the words
- *
- * @param out The output buffer
- * @param in The input buffer
+ * Reduces 512-bit little-endian @p in[0..15] modulo p = 2^256 - 2^224 + 2^192 + 2^96 - 1
+ * with zero data-dependent branches, loops, or divisions.
  */
 static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 {
-    int64_t acc[24];
+    int64_t t[8];
+    uint32_t w[8];
+    uint32_t w2[8];
+    uint32_t w_plus[8];
+    uint32_t w_sub[8];
+    int64_t carry = 0;
+    int64_t carry2 = 0;
+    uint64_t ucarry = 0U;
+    uint64_t borrow = 0U;
+    uint32_t add_mask = 0U;
+    uint32_t sub_mask = 0U;
+    uint32_t c3 = 0U;
     uint32_t i = 0U;
+    const uint64_t bias = 16ULL << 32U;
 
-    noxtls_fill_u8((uint8_t *)(void *)(acc), sizeof(acc), 0U, sizeof(acc));
-    for(i = 0U; i < 16U; i += 1U) {
-        acc[i] = (int64_t)in[i];
+    /* NIST FIPS 186-4 D.2.3: s1 + 2*s2 + 2*s3 + s4 + s5 - s6 - s7 - s8 - s9. */
+    t[0] = (int64_t)in[0] + (int64_t)in[8] + (int64_t)in[9]
+           - (int64_t)in[11] - (int64_t)in[12] - (int64_t)in[13] - (int64_t)in[14];
+    t[1] = (int64_t)in[1] + (int64_t)in[9] + (int64_t)in[10]
+           - (int64_t)in[12] - (int64_t)in[13] - (int64_t)in[14] - (int64_t)in[15];
+    t[2] = (int64_t)in[2] + (int64_t)in[10] + (int64_t)in[11]
+           - (int64_t)in[13] - (int64_t)in[14] - (int64_t)in[15];
+    t[3] = (int64_t)in[3] + (2LL * (int64_t)in[11]) + (2LL * (int64_t)in[12]) + (int64_t)in[13]
+           - (int64_t)in[8] - (int64_t)in[9] - (int64_t)in[15];
+    t[4] = (int64_t)in[4] + (2LL * (int64_t)in[12]) + (2LL * (int64_t)in[13]) + (int64_t)in[14]
+           - (int64_t)in[9] - (int64_t)in[10];
+    t[5] = (int64_t)in[5] + (2LL * (int64_t)in[13]) + (2LL * (int64_t)in[14]) + (int64_t)in[15]
+           - (int64_t)in[10] - (int64_t)in[11];
+    t[6] = (int64_t)in[6] + (int64_t)in[13] + (3LL * (int64_t)in[14]) + (2LL * (int64_t)in[15])
+           - (int64_t)in[8] - (int64_t)in[9];
+    t[7] = (int64_t)in[7] + (int64_t)in[8] + (3LL * (int64_t)in[15])
+           - (int64_t)in[10] - (int64_t)in[11] - (int64_t)in[12] - (int64_t)in[13];
+
+    /* Pass 1 carry propagation (carry in [-5, +7]). */
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t shifted = (uint64_t)(t[i] + carry) + bias;
+        w[i] = (uint32_t)shifted;
+        carry = (int64_t)(shifted >> 32U) - 16LL;
     }
-    p256_reduce_acc_words(out, acc);
-    /* acc[0..7] now hold the reduced result: never leave it in a released frame. */
-    ecc_wipe_u32((uint32_t *)(void *)acc, (uint32_t)(2U * (sizeof(acc) / sizeof(acc[0]))));
+
+    /* Fold carry * 2^256 == carry * (2^224 - 2^192 - 2^96 + 1) mod p.
+     * Result S1 lies strictly in (-p, 2p), so carry2 is in {-1, 0, +1}. */
+    t[0] = (int64_t)w[0] + carry;
+    t[1] = (int64_t)w[1];
+    t[2] = (int64_t)w[2];
+    t[3] = (int64_t)w[3] - carry;
+    t[4] = (int64_t)w[4];
+    t[5] = (int64_t)w[5];
+    t[6] = (int64_t)w[6] - carry;
+    t[7] = (int64_t)w[7] + carry;
+
+    carry2 = 0;
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t shifted = (uint64_t)(t[i] + carry2) + bias;
+        w2[i] = (uint32_t)shifted;
+        carry2 = (int64_t)(shifted >> 32U) - 16LL;
+    }
+
+    /* If carry2 < 0 (-p < S1 < 0): add p once so result is in (0, p). */
+    add_mask = ecc_ct_barrier_u32(0U - (uint32_t)((uint64_t)carry2 >> 63U));
+    ucarry = 0U;
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t v = (uint64_t)w2[i] + (uint64_t)s_p256_prime_words[i] + ucarry;
+        w_plus[i] = (uint32_t)v;
+        ucarry = v >> 32U;
+    }
+    for(i = 0U; i < 8U; i += 1U) {
+        w[i] = (w_plus[i] & add_mask) | (w2[i] & ~add_mask);
+    }
+    c3 = (uint32_t)carry2 & ~add_mask; /* 0 or 1; value w + c3*2^256 is in [0, 2p) */
+
+    /* If c3 == 1 || w >= p: subtract p once so result is in [0, p). */
+    borrow = 0U;
+    for(i = 0U; i < 8U; i += 1U) {
+        uint64_t d = (uint64_t)w[i] - (uint64_t)s_p256_prime_words[i] - borrow;
+        w_sub[i] = (uint32_t)d;
+        borrow = (d >> 63U) & 1U;
+    }
+    sub_mask = ecc_ct_barrier_u32(0U - (c3 | (1U ^ (uint32_t)borrow)));
+    for(i = 0U; i < 8U; i += 1U) {
+        out[i] = (w_sub[i] & sub_mask) | (w[i] & ~sub_mask);
+    }
+
+    ecc_wipe_u32((uint32_t *)(void *)t, (uint32_t)(2U * 8U));
+    ecc_wipe_u32(w, 8U);
+    ecc_wipe_u32(w2, 8U);
+    ecc_wipe_u32(w_plus, 8U);
+    ecc_wipe_u32(w_sub, 8U);
 }
 
 /**
@@ -2154,12 +2108,12 @@ static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t
     } else if(size == 32U) {
         uint8_t prod64[64];
         ecc_mul_256_to_512(prod64, a, b);
-        rc = noxtls_bn_mod(out, prod64, 64U, p, 32U);
+        rc = noxtls_bn_mod_ct(out, prod64, 64U, p, 32U);
         noxtls_secure_zero(prod64, sizeof(prod64));
     } else {
         rc = noxtls_bn_mul(tmp2n, a, size, b, size);
         if(rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mod(out, tmp2n, size * 2U, p, size);
+            rc = noxtls_bn_mod_ct(out, tmp2n, size * 2U, p, size);
         }
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -2183,11 +2137,38 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
                                          const uint8_t *p, uint32_t size, uint8_t *tmp)
 {
     noxtls_return_t rc;
+    uint8_t kv = k[0];
 
+    /* Fast constant-time path for public small multipliers 2, 3, 4, 8 (avoids O(n^2) bn_mod_ct). */
+    if((kv == 2U) || (kv == 3U) || (kv == 4U) || (kv == 8U)) {
+        uint8_t t[ECC_MAX_KEY_SIZE];
+        if((size == 0U) || (size > ECC_MAX_KEY_SIZE)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        (void)tmp;
+        rc = ecc_mod_add(t, a, a, p, size);          /* t = 2*a */
+        if((rc == NOXTLS_RETURN_SUCCESS) && (kv == 2U)) {
+            noxtls_copy_u8(out, size, t, size);
+        } else if((rc == NOXTLS_RETURN_SUCCESS) && (kv == 3U)) {
+            rc = ecc_mod_add(out, t, a, p, size);    /* out = 3*a */
+        } else if((rc == NOXTLS_RETURN_SUCCESS) && (kv == 4U)) {
+            rc = ecc_mod_add(out, t, t, p, size);    /* out = 4*a */
+        } else if((rc == NOXTLS_RETURN_SUCCESS) && (kv == 8U)) {
+            rc = ecc_mod_add(t, t, t, p, size);      /* t = 4*a */
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                rc = ecc_mod_add(out, t, t, p, size);/* out = 8*a */
+            }
+        }
+        noxtls_secure_zero(t, size);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            (void)noxtls_bn_zero(out, size);
+        }
+        return rc;
+    }
     if(ecc_modulus_is_secp384r1(p, size) != 0) {
         uint8_t k_fe[P384_FE_BYTES];
         (void)noxtls_bn_zero(k_fe, P384_FE_BYTES);
-        k_fe[P384_FE_BYTES - 1U] = k[0];
+        k_fe[P384_FE_BYTES - 1U] = kv;
         p384_fe_mul(out, a, k_fe);
         (void)tmp;
         return NOXTLS_RETURN_SUCCESS;
@@ -2195,13 +2176,13 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
     if(ecc_modulus_is_secp521r1(p, size) != 0) {
         uint8_t k_fe[P521_FE_BYTES];
         (void)noxtls_bn_zero(k_fe, P521_FE_BYTES);
-        k_fe[P521_FE_BYTES - 1U] = k[0];
+        k_fe[P521_FE_BYTES - 1U] = kv;
         p521_fe_mul(out, a, k_fe);
         return NOXTLS_RETURN_SUCCESS;
     }
     rc = noxtls_bn_mul(tmp, a, size, k, 1U);
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_bn_mod(out, tmp, size + 1U, p, size);
+        rc = noxtls_bn_mod_ct(out, tmp, size + 1U, p, size);
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_bn_zero(out, size);
@@ -2223,6 +2204,12 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
  */
 static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 {
+    uint8_t diff[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t corr[ECC_MAX_KEY_SIZE] = {0};
+    uint32_t borrow = 0U;
+    uint32_t carry = 0U;
+    uint32_t i = 0U;
+
     if(ecc_modulus_is_secp256r1(p, size) != 0) {
         p256_fe_sub(out, a, b);
         return NOXTLS_RETURN_SUCCESS;
@@ -2230,20 +2217,25 @@ static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t
     if((size == 0U) || (size > ECC_MAX_KEY_SIZE)) {
         return NOXTLS_RETURN_FAILED;
     }
-    if(noxtls_bn_cmp(a, b, size) >= 0) {
-        /* a,b < p so (a-b) is already canonical. */
-        (void)noxtls_bn_sub(out, a, b, size);
-    } else {
-        uint8_t p_minus_b[ECC_MAX_KEY_SIZE];
-        (void)noxtls_bn_zero(p_minus_b, size);
-        (void)noxtls_bn_sub(p_minus_b, p, b, size);  /* p >= b, so p_minus_b = p - b */
-        (void)noxtls_bn_add(out, a, p_minus_b, size); /* (a - b) mod p = a + (p - b); result < p */
+    /* Branchless (a - b) mod p (NX-B26). */
+    for(i = size; i > 0U; i -= 1U) {
+        uint32_t d = (uint32_t)a[i - 1U] - (uint32_t)b[i - 1U] - borrow;
+        diff[i - 1U] = (uint8_t)(d & 0xFFU);
+        borrow = (d >> 31U) & 1U;
     }
+    for(i = size; i > 0U; i -= 1U) {
+        uint32_t s = (uint32_t)diff[i - 1U] + (uint32_t)p[i - 1U] + carry;
+        corr[i - 1U] = (uint8_t)(s & 0xFFU);
+        carry = s >> 8U;
+    }
+    ecc_cond_select(out, corr, diff, size, (uint8_t)borrow);
+    noxtls_secure_zero(diff, size);
+    noxtls_secure_zero(corr, size);
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
- * @brief Compute (a + b) mod p (big-endian)
+ * @brief Compute (a + b) mod p (big-endian, branchless NX-B26)
  *
  * @param out Output buffer
  * @param a First operand
@@ -2256,9 +2248,12 @@ static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t
 static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint16_t carry = 0U;
-    uint16_t borrow = 0U;
+    uint8_t sum[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t sub[ECC_MAX_KEY_SIZE] = {0};
+    uint32_t carry = 0U;
+    uint32_t borrow = 0U;
     uint32_t i = 0U;
+    uint8_t use_sub = 0U;
 
     if(ecc_modulus_is_secp256r1(p, size) != 0) {
         p256_fe_add(out, a, b);
@@ -2270,24 +2265,20 @@ static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t
     }
 
     for(i = size; i > 0U; i -= 1U) {
-        uint16_t sum = (uint16_t)a[i - 1U] + (uint16_t)b[i - 1U] + carry;
-        out[i - 1U] = (uint8_t)(sum & 0xFFU);
-        carry = (uint16_t)((uint32_t)sum >> 8U);
+        uint32_t s = (uint32_t)a[i - 1U] + (uint32_t)b[i - 1U] + carry;
+        sum[i - 1U] = (uint8_t)(s & 0xFFU);
+        carry = s >> 8U;
     }
-    /* Since a,b < p, sum < 2p. Reduce with a single conditional subtraction. */
-    if((carry != 0U) || (noxtls_bn_cmp(out, p, size) >= 0)) {
-        for(i = size; i > 0U; i -= 1U) {
-            uint16_t ai = (uint16_t)out[i - 1U];
-            uint16_t bi = (uint16_t)p[i - 1U] + borrow;
-            if(ai < bi) {
-                out[i - 1U] = (uint8_t)(ai + 256U - bi);
-                borrow = 1U;
-            } else {
-                out[i - 1U] = (uint8_t)(ai - bi);
-                borrow = 0U;
-            }
-        }
+    for(i = size; i > 0U; i -= 1U) {
+        uint32_t d = (uint32_t)sum[i - 1U] - (uint32_t)p[i - 1U] - borrow;
+        sub[i - 1U] = (uint8_t)(d & 0xFFU);
+        borrow = (d >> 31U) & 1U;
     }
+    /* Since a,b < p, sum < 2p. Select sub iff carry == 1 || borrow == 0. */
+    use_sub = (uint8_t)(carry | (1U ^ borrow));
+    ecc_cond_select(out, sub, sum, size, use_sub);
+    noxtls_secure_zero(sum, size);
+    noxtls_secure_zero(sub, size);
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -2300,7 +2291,6 @@ static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t
  */
 static noxtls_return_t p256_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t *P)
 {
-    uint32_t y_words[8];
     uint8_t delta[32];
     uint8_t gamma[32];
     uint8_t beta[32];
@@ -2309,15 +2299,14 @@ static noxtls_return_t p256_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t 
     uint8_t tmp1[32];
     uint8_t tmp2[32];
     uint8_t tmp3[32];
+    ecc_jpoint_t res;
+    ecc_jpoint_t inf_pt;
+    uint8_t is_inf = 0U;
 
-    p256_words_from_be(y_words, P->Y);
-    if((p256_words_is_zero(y_words) != 0) || (noxtls_bn_is_zero(P->Z, 32U) != 0)) {
-        (void)noxtls_bn_zero(out->X, 32U);
-        (void)noxtls_bn_zero(out->Y, 32U);
-        (void)noxtls_bn_zero(out->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    /* Branchless doubling (NX-B26): compute unconditionally, mask to infinity if Y==0 || Z==0. */
+    is_inf = (uint8_t)(ecc_ct_is_zero_bytes(P->Y, 32U) | ecc_ct_is_zero_bytes(P->Z, 32U));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
+    noxtls_fill_u8((uint8_t *)(void *)(&res), sizeof(res), 0U, sizeof(res));
 
     p256_fe_sqr(delta, P->Z);          /* delta = Z^2 */
     p256_fe_sqr(gamma, P->Y);          /* gamma = Y^2 */
@@ -2328,33 +2317,29 @@ static noxtls_return_t p256_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t 
     p256_fe_mul(alpha, tmp1, tmp2);
     p256_fe_triple(alpha, alpha);      /* alpha = 3U * (X-delta)*(X+delta) */
 
-    p256_fe_sqr(out->X, alpha);
+    p256_fe_sqr(res.X, alpha);
     p256_fe_oct(tmp3, beta);           /* 8*beta */
-    p256_fe_sub(out->X, out->X, tmp3);
+    p256_fe_sub(res.X, res.X, tmp3);
 
     p256_fe_add(tmp1, P->Y, P->Z);
-    p256_fe_sqr(out->Z, tmp1);
-    p256_fe_sub(out->Z, out->Z, gamma);
-    p256_fe_sub(out->Z, out->Z, delta);
+    p256_fe_sqr(res.Z, tmp1);
+    p256_fe_sub(res.Z, res.Z, gamma);
+    p256_fe_sub(res.Z, res.Z, delta);
 
     p256_fe_quad(tmp1, beta);          /* 4*beta */
-    p256_fe_sub(tmp1, tmp1, out->X);
+    p256_fe_sub(tmp1, tmp1, res.X);
     p256_fe_mul(tmp1, alpha, tmp1);
     p256_fe_sqr(gamma2, gamma);
     p256_fe_oct(tmp2, gamma2);         /* 8*gamma^2 */
-    p256_fe_sub(out->Y, tmp1, tmp2);
+    p256_fe_sub(res.Y, tmp1, tmp2);
 
-    out->size = 32U;
+    ecc_jpoint_cond_select(out, &inf_pt, &res, 32U, is_inf);
+    noxtls_secure_zero(&res, sizeof(res));
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
- * @brief Add a Jacobian point to an affine point
- *
- * @param out The output buffer
- * @param P The input point
- * @param Q_affine The affine point
- * @return The return value
+ * @brief Branchless mixed addition of Jacobian P and affine Q (Q.Z == 1 or 0) (NX-B26)
  */
 static noxtls_return_t p256_jpoint_add_mixed(ecc_jpoint_t *out,
                                              const ecc_jpoint_t *P,
@@ -2372,69 +2357,76 @@ static noxtls_return_t p256_jpoint_add_mixed(ecc_jpoint_t *out,
     uint8_t V[32];
     uint8_t tmp1[32];
     uint8_t tmp2[32];
-    uint32_t h_words[8];
-    uint32_t r_words[8];
+    ecc_jpoint_t add_res;
+    ecc_jpoint_t dbl_res;
+    ecc_jpoint_t inf_pt;
+    ecc_jpoint_t q_pt;
+    ecc_jpoint_t p_copy;
+    ecc_jpoint_t res;
+    uint8_t p_inf = 0U;
+    uint8_t q_inf = 0U;
+    uint8_t h_zero = 0U;
+    uint8_t r_zero = 0U;
 
-    if(noxtls_bn_is_zero(P->Z, 32U) != 0) {
-        (void)noxtls_bn_copy(out->X, Q_affine->X, 32U);
-        (void)noxtls_bn_copy(out->Y, Q_affine->Y, 32U);
-        (void)noxtls_bn_zero(out->Z, 32U);
-        out->Z[31] = 0x01U;
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    noxtls_copy_u8((uint8_t *)(void *)(&p_copy), sizeof(p_copy), (const uint8_t *)(const void *)(P), sizeof(ecc_jpoint_t));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
+    noxtls_fill_u8((uint8_t *)(void *)(&add_res), sizeof(add_res), 0U, sizeof(add_res));
+    noxtls_fill_u8((uint8_t *)(void *)(&q_pt), sizeof(q_pt), 0U, sizeof(q_pt));
+    noxtls_copy_u8(q_pt.X, 32U, Q_affine->X, 32U);
+    noxtls_copy_u8(q_pt.Y, 32U, Q_affine->Y, 32U);
+    q_pt.Z[31] = 0x01U;
+    q_pt.size = 32U;
 
-    if(noxtls_bn_is_zero(Q_affine->Z, 32U) != 0) {
-        (void)noxtls_bn_copy(out->X, P->X, 32U);
-        (void)noxtls_bn_copy(out->Y, P->Y, 32U);
-        (void)noxtls_bn_copy(out->Z, P->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    p_inf = ecc_ct_is_zero_bytes(p_copy.Z, 32U);
+    q_inf = ecc_ct_is_zero_bytes(Q_affine->Z, 32U);
+    ecc_jpoint_cond_select(&q_pt, &inf_pt, &q_pt, 32U, q_inf);
 
-    p256_fe_sqr(Z1Z1, P->Z);
+    p256_fe_sqr(Z1Z1, p_copy.Z);
     p256_fe_mul(U2, Q_affine->X, Z1Z1);
-    p256_fe_mul(tmp1, Z1Z1, P->Z);
+    p256_fe_mul(tmp1, Z1Z1, p_copy.Z);
     p256_fe_mul(S2, Q_affine->Y, tmp1);
 
-    p256_fe_sub(H, U2, P->X);
-    p256_fe_sub(R, S2, P->Y);
-    p256_words_from_be(h_words, H);
-    p256_words_from_be(r_words, R);
-    if(p256_words_is_zero(h_words) != 0) {
-        if(p256_words_is_zero(r_words) != 0) {
-            return p256_jpoint_double(out, P);
-        }
-        (void)noxtls_bn_zero(out->X, 32U);
-        (void)noxtls_bn_zero(out->Y, 32U);
-        (void)noxtls_bn_zero(out->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    p256_fe_sub(H, U2, p_copy.X);
+    p256_fe_sub(R, S2, p_copy.Y);
+    h_zero = ecc_ct_is_zero_bytes(H, 32U);
+    r_zero = ecc_ct_is_zero_bytes(R, 32U);
 
     p256_fe_sqr(HH, H);
     p256_fe_quad(I, HH);               /* I = 4*HH */
     p256_fe_mul(J, H, I);
     p256_fe_double(r, R);              /* r = 2U * (S2 - Y1) */
-    p256_fe_mul(V, P->X, I);
+    p256_fe_mul(V, p_copy.X, I);
 
-    p256_fe_sqr(out->X, r);
-    p256_fe_sub(out->X, out->X, J);
+    p256_fe_sqr(add_res.X, r);
+    p256_fe_sub(add_res.X, add_res.X, J);
     p256_fe_double(tmp1, V);
-    p256_fe_sub(out->X, out->X, tmp1);
+    p256_fe_sub(add_res.X, add_res.X, tmp1);
 
-    p256_fe_sub(tmp1, V, out->X);
+    p256_fe_sub(tmp1, V, add_res.X);
     p256_fe_mul(tmp1, r, tmp1);
-    p256_fe_mul(tmp2, P->Y, J);
+    p256_fe_mul(tmp2, p_copy.Y, J);
     p256_fe_double(tmp2, tmp2);
-    p256_fe_sub(out->Y, tmp1, tmp2);
+    p256_fe_sub(add_res.Y, tmp1, tmp2);
 
-    p256_fe_add(tmp1, P->Z, H);
-    p256_fe_sqr(out->Z, tmp1);
-    p256_fe_sub(out->Z, out->Z, Z1Z1);
-    p256_fe_sub(out->Z, out->Z, HH);
+    p256_fe_add(tmp1, p_copy.Z, H);
+    p256_fe_sqr(add_res.Z, tmp1);
+    p256_fe_sub(add_res.Z, add_res.Z, Z1Z1);
+    p256_fe_sub(add_res.Z, add_res.Z, HH);
+    add_res.size = 32U;
 
-    out->size = 32U;
+    (void)p256_jpoint_double(&dbl_res, &p_copy);
+
+    /* Constant-time selection across all cases (general, P==Q, P==-Q, Q==O, P==O). */
+    ecc_jpoint_cond_select(&res, &dbl_res, &add_res, 32U, (uint8_t)(h_zero & r_zero));
+    ecc_jpoint_cond_select(&res, &inf_pt, &res, 32U, (uint8_t)(h_zero & (1U ^ r_zero)));
+    ecc_jpoint_cond_select(&res, &p_copy, &res, 32U, q_inf);
+    ecc_jpoint_cond_select(out, &q_pt, &res, 32U, p_inf);
+
+    noxtls_secure_zero(&add_res, sizeof(add_res));
+    noxtls_secure_zero(&dbl_res, sizeof(dbl_res));
+    noxtls_secure_zero(&q_pt, sizeof(q_pt));
+    noxtls_secure_zero(&p_copy, sizeof(p_copy));
+    noxtls_secure_zero(&res, sizeof(res));
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -2454,61 +2446,66 @@ static noxtls_return_t p256_jpoint_add(ecc_jpoint_t *out,
     uint8_t R[32];
     uint8_t V[32];
     uint8_t tmp1[32];
-    uint32_t h_words[8];
-    uint32_t r_words[8];
+    ecc_jpoint_t add_res;
+    ecc_jpoint_t dbl_res;
+    ecc_jpoint_t inf_pt;
+    ecc_jpoint_t p_copy;
+    ecc_jpoint_t q_copy;
+    ecc_jpoint_t res;
+    uint8_t p_inf = 0U;
+    uint8_t q_inf = 0U;
+    uint8_t h_zero = 0U;
+    uint8_t r_zero = 0U;
 
-    if(noxtls_bn_is_zero(P->Z, 32U) != 0) {
-        (void)noxtls_bn_copy(out->X, Q->X, 32U);
-        (void)noxtls_bn_copy(out->Y, Q->Y, 32U);
-        (void)noxtls_bn_copy(out->Z, Q->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    if(noxtls_bn_is_zero(Q->Z, 32U) != 0) {
-        (void)noxtls_bn_copy(out->X, P->X, 32U);
-        (void)noxtls_bn_copy(out->Y, P->Y, 32U);
-        (void)noxtls_bn_copy(out->Z, P->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    noxtls_copy_u8((uint8_t *)(void *)(&p_copy), sizeof(p_copy), (const uint8_t *)(const void *)(P), sizeof(ecc_jpoint_t));
+    noxtls_copy_u8((uint8_t *)(void *)(&q_copy), sizeof(q_copy), (const uint8_t *)(const void *)(Q), sizeof(ecc_jpoint_t));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
+    noxtls_fill_u8((uint8_t *)(void *)(&add_res), sizeof(add_res), 0U, sizeof(add_res));
 
-    p256_fe_sqr(Z1Z1, P->Z);
-    p256_fe_sqr(Z2Z2, Q->Z);
-    p256_fe_mul(U1, P->X, Z2Z2);
-    p256_fe_mul(U2, Q->X, Z1Z1);
-    p256_fe_mul(tmp1, Z2Z2, Q->Z);
-    p256_fe_mul(S1, P->Y, tmp1);
-    p256_fe_mul(tmp1, Z1Z1, P->Z);
-    p256_fe_mul(S2, Q->Y, tmp1);
+    p_inf = ecc_ct_is_zero_bytes(p_copy.Z, 32U);
+    q_inf = ecc_ct_is_zero_bytes(q_copy.Z, 32U);
+
+    p256_fe_sqr(Z1Z1, p_copy.Z);
+    p256_fe_sqr(Z2Z2, q_copy.Z);
+    p256_fe_mul(U1, p_copy.X, Z2Z2);
+    p256_fe_mul(U2, q_copy.X, Z1Z1);
+    p256_fe_mul(tmp1, Z2Z2, q_copy.Z);
+    p256_fe_mul(S1, p_copy.Y, tmp1);
+    p256_fe_mul(tmp1, Z1Z1, p_copy.Z);
+    p256_fe_mul(S2, q_copy.Y, tmp1);
     p256_fe_sub(H, U2, U1);
     p256_fe_sub(R, S2, S1);
-    p256_words_from_be(h_words, H);
-    p256_words_from_be(r_words, R);
-    if(p256_words_is_zero(h_words) != 0) {
-        if(p256_words_is_zero(r_words) != 0) {
-            return p256_jpoint_double(out, P);
-        }
-        (void)noxtls_bn_zero(out->X, 32U);
-        (void)noxtls_bn_zero(out->Y, 32U);
-        (void)noxtls_bn_zero(out->Z, 32U);
-        out->size = 32U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    h_zero = ecc_ct_is_zero_bytes(H, 32U);
+    r_zero = ecc_ct_is_zero_bytes(R, 32U);
 
     p256_fe_sqr(HH, H);
     p256_fe_mul(HHH, H, HH);
     p256_fe_mul(V, U1, HH);
-    p256_fe_sqr(out->X, R);
-    p256_fe_sub(out->X, out->X, HHH);
+    p256_fe_sqr(add_res.X, R);
+    p256_fe_sub(add_res.X, add_res.X, HHH);
     p256_fe_double(tmp1, V);
-    p256_fe_sub(out->X, out->X, tmp1);
-    p256_fe_sub(tmp1, V, out->X);
+    p256_fe_sub(add_res.X, add_res.X, tmp1);
+    p256_fe_sub(tmp1, V, add_res.X);
     p256_fe_mul(tmp1, R, tmp1);
-    p256_fe_mul(out->Y, S1, HHH);
-    p256_fe_sub(out->Y, tmp1, out->Y);
-    p256_fe_mul(tmp1, P->Z, Q->Z);
-    p256_fe_mul(out->Z, tmp1, H);
-    out->size = 32U;
+    p256_fe_mul(add_res.Y, S1, HHH);
+    p256_fe_sub(add_res.Y, tmp1, add_res.Y);
+    p256_fe_mul(tmp1, p_copy.Z, q_copy.Z);
+    p256_fe_mul(add_res.Z, tmp1, H);
+    add_res.size = 32U;
+
+    (void)p256_jpoint_double(&dbl_res, &p_copy);
+
+    /* Constant-time selection across all cases (NX-B26). */
+    ecc_jpoint_cond_select(&res, &dbl_res, &add_res, 32U, (uint8_t)(h_zero & r_zero));
+    ecc_jpoint_cond_select(&res, &inf_pt, &res, 32U, (uint8_t)(h_zero & (1U ^ r_zero)));
+    ecc_jpoint_cond_select(&res, &p_copy, &res, 32U, q_inf);
+    ecc_jpoint_cond_select(out, &q_copy, &res, 32U, p_inf);
+
+    noxtls_secure_zero(&add_res, sizeof(add_res));
+    noxtls_secure_zero(&dbl_res, sizeof(dbl_res));
+    noxtls_secure_zero(&p_copy, sizeof(p_copy));
+    noxtls_secure_zero(&q_copy, sizeof(q_copy));
+    noxtls_secure_zero(&res, sizeof(res));
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -2537,17 +2534,17 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_double_generic(ecc_jpoint_t *out,
     static const uint8_t three_arr[1] = {0x03U};
     static const uint8_t four_arr[1] = {0x04U};
     static const uint8_t eight_arr[1] = {0x08U};
+    ecc_jpoint_t res;
+    ecc_jpoint_t inf_pt;
+    uint8_t is_inf = 0U;
     if((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (size > (uint32_t)(UINT32_MAX / 2U)) || (size == UINT32_MAX)) {
         return NOXTLS_RETURN_FAILED;
     }
 
-    if((ecc_jpoint_is_infinity(P, size) != 0)) {
-        (void)noxtls_bn_zero(out->X, size);
-        (void)noxtls_bn_zero(out->Y, size);
-        (void)noxtls_bn_zero(out->Z, size);
-        out->size = size;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    /* Branchless doubling (NX-B26): compute unconditionally, mask to infinity if Y==0 || Z==0. */
+    is_inf = (uint8_t)(ecc_ct_is_zero_bytes(P->Y, size) | ecc_ct_is_zero_bytes(P->Z, size));
+    noxtls_fill_u8((uint8_t *)(void *)(&res), sizeof(res), 0U, sizeof(res));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
 
     (void)noxtls_bn_zero(t1, size * 2U);
     (void)noxtls_bn_zero(t2, size * 2U);
@@ -2573,26 +2570,29 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_double_generic(ecc_jpoint_t *out,
     /* X3 = M^2 - 2*S mod p */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t2, M, M, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_small_mod(t3, S, two_arr, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mod_sub(out->X, t2, t3, p, size));
+    rc = ecc_rc_merge(rc, ecc_mod_sub(res.X, t2, t3, p, size));
 
     /* Y3 = M*(S - X3) - 8*Y1^4 mod p */
-    rc = ecc_rc_merge(rc, ecc_mod_sub(t2, S, out->X, p, size));
+    rc = ecc_rc_merge(rc, ecc_mod_sub(t2, S, res.X, p, size));
     rc = ecc_rc_merge(rc, ecc_mul_mod(t2, M, t2, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, P->Y, P->Y, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, t3, t3, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_small_mod(t3, t3, eight_arr, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mod_sub(out->Y, t2, t3, p, size));
+    rc = ecc_rc_merge(rc, ecc_mod_sub(res.Y, t2, t3, p, size));
 
     /* Z3 = 2*Y1*Z1 mod p */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t2, P->Y, P->Z, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_small_mod(out->Z, t2, two_arr, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_small_mod(res.Z, t2, two_arr, p, size, t1));
 
-    if(rc != NOXTLS_RETURN_SUCCESS) {
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_jpoint_cond_select(out, &inf_pt, &res, size, is_inf);
+    } else {
         (void)noxtls_bn_zero(out->X, size);
         (void)noxtls_bn_zero(out->Y, size);
         (void)noxtls_bn_zero(out->Z, size);
+        out->size = size;
     }
-    out->size = size;
+    noxtls_secure_zero(&res, sizeof(res));
     return rc;
 }
 
@@ -2611,9 +2611,28 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_add_generic(ecc_jpoint_t *out, co
     uint8_t t3[ECC_MAX_KEY_SIZE * 2U];
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
     static const uint8_t two_arr[1] = {0x02U};
+    ecc_jpoint_t p_copy;
+    ecc_jpoint_t q_copy;
+    ecc_jpoint_t add_res;
+    ecc_jpoint_t dbl_res;
+    ecc_jpoint_t inf_pt;
+    ecc_jpoint_t res;
+    uint8_t p_inf = 0U;
+    uint8_t q_inf = 0U;
+    uint8_t h_zero = 0U;
+    uint8_t r_zero = 0U;
     if((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (size > (uint32_t)(UINT32_MAX / 2U))) {
         return NOXTLS_RETURN_FAILED;
     }
+
+    noxtls_copy_u8((uint8_t *)(void *)(&p_copy), sizeof(p_copy), (const uint8_t *)(const void *)(P), sizeof(ecc_jpoint_t));
+    noxtls_copy_u8((uint8_t *)(void *)(&q_copy), sizeof(q_copy), (const uint8_t *)(const void *)(Q), sizeof(ecc_jpoint_t));
+    noxtls_fill_u8((uint8_t *)(void *)(&add_res), sizeof(add_res), 0U, sizeof(add_res));
+    noxtls_fill_u8((uint8_t *)(void *)(&dbl_res), sizeof(dbl_res), 0U, sizeof(dbl_res));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
+
+    p_inf = ecc_ct_is_zero_bytes(p_copy.Z, size);
+    q_inf = ecc_ct_is_zero_bytes(q_copy.Z, size);
 
     (void)noxtls_bn_zero(U1, size);
     (void)noxtls_bn_zero(U2, size);
@@ -2626,48 +2645,23 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_add_generic(ecc_jpoint_t *out, co
     (void)noxtls_bn_zero(t3, size * 2U);
 
     /* Z1^2, Z2^2 */
-    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, P->Z, P->Z, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_mod(t3, Q->Z, Q->Z, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, p_copy.Z, p_copy.Z, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t3, q_copy.Z, q_copy.Z, p, size, t1));
     /* U1 = X1*Z2^2, U2 = X2*Z1^2 */
-    rc = ecc_rc_merge(rc, ecc_mul_mod(U1, P->X, t3, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_mod(U2, Q->X, t2, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(U1, p_copy.X, t3, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(U2, q_copy.X, t2, p, size, t1));
     /* Z2^3 = Z2^2*Z2, Z1^3 = Z1^2*Z1 */
-    rc = ecc_rc_merge(rc, ecc_mul_mod(t3, t3, Q->Z, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, t2, P->Z, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t3, t3, q_copy.Z, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, t2, p_copy.Z, p, size, t1));
     /* S1 = Y1*Z2^3, S2 = Y2*Z1^3 */
-    rc = ecc_rc_merge(rc, ecc_mul_mod(S1, P->Y, t3, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_mod(S2, Q->Y, t2, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(S1, p_copy.Y, t3, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(S2, q_copy.Y, t2, p, size, t1));
 
     /* H = U2 - U1, R = S2 - S1 */
     rc = ecc_rc_merge(rc, ecc_mod_sub(H, U2, U1, p, size));
     rc = ecc_rc_merge(rc, ecc_mod_sub(R, S2, S1, p, size));
-
-    /* H and R select the special cases below: they are only meaningful when
-     * every operation above succeeded. */
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        (void)noxtls_bn_zero(out->X, size);
-        (void)noxtls_bn_zero(out->Y, size);
-        (void)noxtls_bn_zero(out->Z, size);
-        out->size = size;
-        return rc;
-    }
-
-    if(noxtls_bn_is_zero(H, size) != 0) {
-        /* Same x coordinate: P == Q (R == 0) or P == -Q (R != 0). Precompute
-         * tables and joint (Shamir) tables legitimately hit P == Q, e.g. when one
-         * muladd operand is a small multiple of the other, so double here
-         * instead of failing. P is copied first so out may alias it. */
-        if(noxtls_bn_is_zero(R, size) != 0) {
-            ecc_jpoint_t P_copy;
-            noxtls_copy_u8((uint8_t *)(void *)(&P_copy), sizeof(P_copy), (const uint8_t *)(const void *)(P), sizeof(ecc_jpoint_t));
-            return ecc_jpoint_double_generic(out, &P_copy, curve);
-        }
-        (void)noxtls_bn_zero(out->X, size);
-        (void)noxtls_bn_zero(out->Y, size);
-        (void)noxtls_bn_zero(out->Z, size);
-        out->size = size; /* infinity */
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    h_zero = ecc_ct_is_zero_bytes(H, size);
+    r_zero = ecc_ct_is_zero_bytes(R, size);
 
     /* X3 = R^2 - H^3 - 2*U1*H^2; also keep U1*H^2 and H^3 for Y3 */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t2, H, H, p, size, t1));         /* t2 = H^2 */
@@ -2677,24 +2671,39 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_add_generic(ecc_jpoint_t *out, co
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, U1, H, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, t3, H, p, size, t1));        /* t3 = U1*H^2 */
     rc = ecc_rc_merge(rc, ecc_mul_small_mod(t1, t3, two_arr, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mod_sub(out->X, t2, t1, p, size));
-    /* Y3 = R*(U1*H^2 - X3) - S1*H^3; t3 = U1*H^2, need H^3 again */
-    rc = ecc_rc_merge(rc, ecc_mod_sub(t2, t3, out->X, p, size));       /* t2 = U1*H^2 - X3 */
+    rc = ecc_rc_merge(rc, ecc_mod_sub(add_res.X, t2, t1, p, size));
+    /* Y3 = R*(U1*H^2 - X3) - S1*H^3 */
+    rc = ecc_rc_merge(rc, ecc_mod_sub(t2, t3, add_res.X, p, size));    /* t2 = U1*H^2 - X3 */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t2, R, t2, p, size, t1));        /* t2 = R*(U1*H^2 - X3) */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, H, H, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, t3, H, p, size, t1));        /* t3 = H^3 */
     rc = ecc_rc_merge(rc, ecc_mul_mod(t3, S1, t3, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mod_sub(out->Y, t2, t3, p, size));
+    rc = ecc_rc_merge(rc, ecc_mod_sub(add_res.Y, t2, t3, p, size));
 
     /* Z3 = Z1*Z2*H */
-    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, P->Z, Q->Z, p, size, t1));
-    rc = ecc_rc_merge(rc, ecc_mul_mod(out->Z, t2, H, p, size, t1));
-    if(rc != NOXTLS_RETURN_SUCCESS) {
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t2, p_copy.Z, q_copy.Z, p, size, t1));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(add_res.Z, t2, H, p, size, t1));
+    add_res.size = size;
+
+    /* Compute 2*P unconditionally for branchless P==Q handling (NX-B26). */
+    rc = ecc_rc_merge(rc, ecc_jpoint_double_generic(&dbl_res, &p_copy, curve));
+
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_jpoint_cond_select(&res, &dbl_res, &add_res, size, (uint8_t)(h_zero & r_zero));
+        ecc_jpoint_cond_select(&res, &inf_pt, &res, size, (uint8_t)(h_zero & (1U ^ r_zero)));
+        ecc_jpoint_cond_select(&res, &p_copy, &res, size, q_inf);
+        ecc_jpoint_cond_select(out, &q_copy, &res, size, p_inf);
+    } else {
         (void)noxtls_bn_zero(out->X, size);
         (void)noxtls_bn_zero(out->Y, size);
         (void)noxtls_bn_zero(out->Z, size);
+        out->size = size;
     }
-    out->size = size;
+    noxtls_secure_zero(&p_copy, sizeof(p_copy));
+    noxtls_secure_zero(&q_copy, sizeof(q_copy));
+    noxtls_secure_zero(&add_res, sizeof(add_res));
+    noxtls_secure_zero(&dbl_res, sizeof(dbl_res));
+    noxtls_secure_zero(&res, sizeof(res));
     return rc;
 }
 
@@ -2731,27 +2740,8 @@ static noxtls_return_t ecc_jpoint_add(ecc_jpoint_t *out, const ecc_jpoint_t *P, 
     if((size == 0U) || (size > ECC_MAX_KEY_SIZE)) {
         return NOXTLS_RETURN_FAILED;
     }
-    if((ecc_jpoint_is_infinity(P, size) != 0)) {
-        (void)noxtls_bn_copy(out->X, Q->X, size);
-        (void)noxtls_bn_copy(out->Y, Q->Y, size);
-        (void)noxtls_bn_copy(out->Z, Q->Z, size);
-        out->size = size;
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    if((ecc_jpoint_is_infinity(Q, size) != 0)) {
-        (void)noxtls_bn_copy(out->X, P->X, size);
-        (void)noxtls_bn_copy(out->Y, P->Y, size);
-        (void)noxtls_bn_copy(out->Z, P->Z, size);
-        out->size = size;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    /* Never branch on secret P->Z / Q->Z values (infinity or Z==1) (NX-B26). */
     if(ecc_curve_is_secp256r1(curve) != 0) {
-        if(noxtls_bn_is_one(Q->Z, size) != 0) {
-            return p256_jpoint_add_mixed(out, P, Q);
-        }
-        if(noxtls_bn_is_one(P->Z, size) != 0) {
-            return p256_jpoint_add_mixed(out, Q, P);
-        }
         return p256_jpoint_add(out, P, Q);
     }
     return ecc_jpoint_add_generic(out, P, Q, curve);
@@ -3894,7 +3884,7 @@ static noxtls_return_t p256_ecc_jpoint_mul_comb(ecc_jpoint_t *result,
         digit = p256_comb_digit(ks, i - 1U, d, w);
         zero_mask = ecc_ct_eq_mask_u32(digit, 0U);
         ecc_ctable_select_raw(&Txi, xy, id_mask, table_len, 32U, digit | (zero_mask & 1U));
-        rc = ecc_jpoint_add(&Tdbl, &R, &Txi, curve);
+        rc = p256_jpoint_add_mixed(&Tdbl, &R, &Txi);
         keep = (uint8_t)(zero_mask & 1U);
         ecc_cond_select(R.X, R.X, Tdbl.X, 32U, keep);
         ecc_cond_select(R.Y, R.Y, Tdbl.Y, 32U, keep);
@@ -4104,6 +4094,11 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
     uint32_t size = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
+    uint8_t k_eff[ECC_MAX_KEY_SIZE];
+    uint8_t k_one[ECC_MAX_KEY_SIZE];
+    uint8_t k_is_zero = 0U;
+    ecc_jpoint_t inf_pt;
+
     if((result == NULL) || (scalar == NULL) || (point == NULL) || (curve == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
@@ -4113,24 +4108,26 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
     }
 
     noxtls_fill_u8((uint8_t *)(void *)(result), sizeof(*result), 0U, sizeof(*result));
+    noxtls_fill_u8((uint8_t *)(void *)(&inf_pt), sizeof(inf_pt), 0U, sizeof(inf_pt));
     result->size = size;
+    inf_pt.size = size;
 
-    if((noxtls_bn_is_zero(scalar, size) != 0) || (ecc_point_is_infinity(point, size) != 0)) {
+    if(ecc_point_is_infinity(point, size) != 0) {
         return NOXTLS_RETURN_SUCCESS;
     }
 
-    if(noxtls_bn_is_one(scalar, size) != 0) {
-        (void)noxtls_bn_copy(result->X, point->x, size);
-        (void)noxtls_bn_copy(result->Y, point->y, size);
-        (void)noxtls_bn_zero(result->Z, size);
-        result->Z[size - 1U] = 0x01U;
-        return NOXTLS_RETURN_SUCCESS;
-    }
+    /* No secret-dependent early exits on scalar == 0 or scalar == 1 (NX-B26). */
+    k_is_zero = ecc_ct_is_zero_bytes(scalar, size);
+    noxtls_fill_u8(k_one, sizeof(k_one), 0U, sizeof(k_one));
+    k_one[size - 1U] = 0x01U;
+    ecc_cond_select(k_eff, k_one, scalar, size, k_is_zero);
 
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
     if((size != 66U) && (size != 64U)) {
-        rc = ecc_point_mul_windowed_jpoint(result, scalar, point, curve);
+        rc = ecc_point_mul_windowed_jpoint(result, k_eff, point, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
+            ecc_jpoint_cond_select(result, &inf_pt, result, size, k_is_zero);
+            noxtls_secure_zero(k_eff, sizeof(k_eff));
             return rc;
         }
         noxtls_fill_u8((uint8_t *)(void *)(result), sizeof(*result), 0U, sizeof(*result));
@@ -4142,7 +4139,8 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
         ecc_point_t affine;
 
         (void)noxtls_ecc_point_init(&affine, size);
-        rc = noxtls_ecc_point_multiply(&affine, scalar, point, curve);
+        rc = noxtls_ecc_point_multiply(&affine, k_eff, point, curve);
+        noxtls_secure_zero(k_eff, sizeof(k_eff));
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
@@ -4153,6 +4151,7 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
         (void)noxtls_bn_copy(result->Y, affine.y, size);
         (void)noxtls_bn_zero(result->Z, size);
         result->Z[size - 1U] = 0x01U;
+        ecc_jpoint_cond_select(result, &inf_pt, result, size, k_is_zero);
     }
 
     return NOXTLS_RETURN_SUCCESS;
@@ -4300,35 +4299,44 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
 
     uint32_t size = (uint32_t)(curve->size);
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    uint8_t k_eff[ECC_MAX_KEY_SIZE];
+    uint8_t k_one[ECC_MAX_KEY_SIZE];
+    uint8_t zeros[ECC_MAX_KEY_SIZE];
+    uint8_t k_is_zero = 0U;
 
+    if((size == 0U) || (size > ECC_MAX_KEY_SIZE)) {
+        return NOXTLS_RETURN_FAILED;
+    }
     (void)noxtls_bn_zero(result->x, size);
     (void)noxtls_bn_zero(result->y, size);
     result->size = size;
 
-    if(noxtls_bn_is_zero(scalar, size) != 0) {
-        return NOXTLS_RETURN_SUCCESS;
-    }
     /* k*O = O. The affine encoding of the identity, (0, 0), must never reach the
      * precompute/ladder code, which would treat it as the Jacobian point (0, 0, 1). */
-    if((size != 0U) && (size <= ECC_MAX_KEY_SIZE) && (ecc_point_is_infinity(point, size) != 0)) {
+    if(ecc_point_is_infinity(point, size) != 0) {
         return NOXTLS_RETURN_SUCCESS;
     }
-    /* 1*P = P: avoid full scalar loop for key gen and any 1*point case */
-    if(noxtls_bn_is_one(scalar, size) != 0) {
-        noxtls_copy_u8(result->x, sizeof(result->x), point->x, (size_t)size);
-        noxtls_copy_u8(result->y, sizeof(result->y), point->y, (size_t)size);
-        return NOXTLS_RETURN_SUCCESS;
-    }
+
+    /* No secret-dependent early exits on scalar == 0 or scalar == 1 (NX-B26).
+     * Substitute dummy scalar 1 when scalar == 0 and mask the output back to O. */
+    k_is_zero = ecc_ct_is_zero_bytes(scalar, size);
+    noxtls_fill_u8(k_one, sizeof(k_one), 0U, sizeof(k_one));
+    noxtls_fill_u8(zeros, sizeof(zeros), 0U, sizeof(zeros));
+    k_one[size - 1U] = 0x01U;
+    ecc_cond_select(k_eff, k_one, scalar, size, k_is_zero);
 
 #if NOXTLS_ECC_PERFORMANCE_DIAGNOSTICS
     phase_start_us = noxtls_ecc_diagnostic_time_us();
 #endif
-    rc = noxtls_ecc_point_multiply_accel_port(result, scalar, point, curve);
+    rc = noxtls_ecc_point_multiply_accel_port(result, k_eff, point, curve);
 #if NOXTLS_ECC_PERFORMANCE_DIAGNOSTICS
     noxtls_ecc_point_multiply_last_accel_us =
         noxtls_ecc_diagnostic_elapsed_us(phase_start_us);
 #endif
     if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
+        ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
+        noxtls_secure_zero(k_eff, sizeof(k_eff));
 #if NOXTLS_ECC_PERFORMANCE_DIAGNOSTICS
         noxtls_ecc_point_multiply_last_used_accel = 1U;
         noxtls_ecc_point_multiply_last_total_us =
@@ -4340,6 +4348,7 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
      * actual accelerator failures and timeouts rather than reporting a
      * successful software calculation after failed physical execution. */
     if(rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        noxtls_secure_zero(k_eff, sizeof(k_eff));
         noxtls_secure_zero(result->x, sizeof(result->x));
         noxtls_secure_zero(result->y, sizeof(result->y));
         result->size = 0U;
@@ -4355,8 +4364,11 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
      * ECDSA CertificateVerify interop; use the Montgomery ladder only for these sizes.
      */
     if((size != 66U) && (size != 64U)) {
-        rc = ecc_point_mul_windowed_affine(result, scalar, point, curve);
+        rc = ecc_point_mul_windowed_affine(result, k_eff, point, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
+            ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
+            ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
+            noxtls_secure_zero(k_eff, sizeof(k_eff));
             return rc;
         }
         /* Table allocation or arithmetic failure: fall back to the ladder. */
@@ -4365,7 +4377,13 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
     }
 #endif
 
-    return ecc_point_mul_ladder(result, scalar, point, curve);
+    rc = ecc_point_mul_ladder(result, k_eff, point, curve);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
+        ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
+    }
+    noxtls_secure_zero(k_eff, sizeof(k_eff));
+    return rc;
 }
 
 /**

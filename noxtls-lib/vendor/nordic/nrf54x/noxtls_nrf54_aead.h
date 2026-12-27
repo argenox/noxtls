@@ -56,7 +56,7 @@ extern "C" {
 
 /** AEAD module state (defined in noxtls_nrf54_aead.c; read and written by the DMA). */
 typedef struct {
-    noxtls_nrf54_desc_t fetch[8];                     /**< Config, key, IV, AAD (2), data, final block. */
+    noxtls_nrf54_desc_t fetch[10];                    /**< Config, key, IV, AAD (up to 3), data (up to 2), final block. */
     noxtls_nrf54_desc_t push[6];                      /**< AAD discard, data, pad discard, tag, tag pad. */
     uint32_t cfg;                                     /**< Configuration word. */
     uint8_t key[32];                                  /**< Key copy. */

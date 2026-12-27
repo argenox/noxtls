@@ -77,6 +77,7 @@
 #include "noxtls-lib/certs/noxtls_x509.h"
 #include "noxtls-lib/pkc/rsa/noxtls_rsa.h"
 #include "noxtls-lib/pkc/rsa/noxtls_bignum.h"
+#include "noxtls-lib/mdigest/sha256/noxtls_sha256.h"
 #include "noxtls-lib/drbg/noxtls_drbg.h"
 #include "noxtls-lib/tls/noxtls_tls_noxsight.h"
 
@@ -167,9 +168,229 @@ static const uint8_t *tls_test_key_paths[] = {
     "../../../applications/tls_test/testdata/tls_test_server_key.der"
 };
 
-static const uint8_t tls_test_ocsp_response_der[] = {
-    0x30, 0x03, 0x0A, 0x01, 0x00
-};
+static uint32_t tls_test_der_len_size(uint32_t len)
+{
+    if(len < 128U) { return 1U; }
+    if(len < 256U) { return 2U; }
+    return 3U;
+}
+
+static uint32_t tls_test_der_wrap(uint8_t *dst, uint32_t dst_cap, uint8_t tag,
+                                  const uint8_t *body, uint32_t body_len)
+{
+    uint32_t lsz = tls_test_der_len_size(body_len);
+    uint32_t total = 1U + lsz + body_len;
+    uint32_t off = 0U;
+    if(total > dst_cap) {
+        return 0U;
+    }
+    dst[off++] = tag;
+    if(body_len < 128U) {
+        dst[off++] = (uint8_t)body_len;
+    } else if(body_len < 256U) {
+        dst[off++] = 0x81U;
+        dst[off++] = (uint8_t)body_len;
+    } else {
+        dst[off++] = 0x82U;
+        dst[off++] = (uint8_t)(body_len >> 8U);
+        dst[off++] = (uint8_t)(body_len & 0xFFU);
+    }
+    if(body_len > 0U) {
+        memcpy(&dst[off], body, body_len);
+    }
+    return total;
+}
+
+static int tls_test_format_gtime(time_t t, uint8_t out[16])
+{
+    struct tm gm;
+#if defined(_WIN32)
+    if(gmtime_s(&gm, &t) != 0) {
+        return 0;
+    }
+#else
+    if(gmtime_r(&t, &gm) == NULL) {
+        return 0;
+    }
+#endif
+    return (snprintf((char *)out, 16U, "%04d%02d%02d%02d%02d%02dZ",
+                     gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday,
+                     gm.tm_hour, gm.tm_min, gm.tm_sec) == 15) ? 1 : 0;
+}
+
+/* Build a real RFC 6960 signed DER OCSPResponse for the self-signed test server cert. */
+static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
+                                        const rsa_key_t *key,
+                                        uint8_t *out, uint32_t out_cap, uint32_t *out_len)
+{
+    static const uint8_t oid_sha256[] = { 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U, 0x01U };
+    static const uint8_t oid_rsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0BU };
+    static const uint8_t oid_ocsp_basic[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x30U, 0x01U, 0x01U };
+    static const uint8_t der_null[] = { 0x05U, 0x00U };
+    uint8_t name_tlv[256];
+    uint32_t name_tlv_len = 0U;
+    uint8_t issuer_name_hash[32];
+    uint8_t issuer_key_hash[32];
+    noxtls_sha_ctx_t sha;
+    uint8_t tmp1[512];
+    uint8_t tmp2[512];
+    uint8_t tbs_body[512];
+    uint8_t tbs_tlv[520];
+    uint8_t basic_body[1024];
+    uint8_t basic_tlv[1040];
+    uint8_t resp_bytes_body[1080];
+    uint8_t resp_bytes_tlv[1100];
+    uint8_t ocsp_body[1120];
+    uint8_t sig[256];
+    uint32_t sig_len = (uint32_t)sizeof(sig);
+    uint8_t gtime_this[16];
+    uint8_t gtime_next[16];
+    time_t now = time(NULL);
+    uint32_t off = 0U, n = 0U, tbs_tlv_len = 0U;
+
+    if((cert == NULL) || (key == NULL) || (out == NULL) || (out_len == NULL) ||
+       (cert->subject == NULL) || (cert->public_key == NULL) || (cert->serial_number == NULL)) {
+        return 0;
+    }
+    name_tlv_len = tls_test_der_wrap(name_tlv, (uint32_t)sizeof(name_tlv), 0x30U,
+                                     cert->subject, cert->subject_len);
+    if(name_tlv_len == 0U) { return 0; }
+    if((noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_update(&sha, name_tlv, name_tlv_len) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_finish(&sha, issuer_name_hash) != NOXTLS_RETURN_SUCCESS)) {
+        return 0;
+    }
+    if((noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_update(&sha, cert->public_key, cert->public_key_len) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_finish(&sha, issuer_key_hash) != NOXTLS_RETURN_SUCCESS)) {
+        return 0;
+    }
+    if((tls_test_format_gtime(now - 60, gtime_this) == 0) ||
+       (tls_test_format_gtime(now + 3600, gtime_next) == 0)) {
+        return 0;
+    }
+
+    /* CertID: SEQUENCE { hashAlgorithm, issuerNameHash, issuerKeyHash, serialNumber } */
+    off = 0U;
+    n = tls_test_der_wrap(&tmp1[off], (uint32_t)sizeof(tmp1) - off, 0x06U, oid_sha256, (uint32_t)sizeof(oid_sha256));
+    if(n == 0U) { return 0; }
+    off += n;
+    memcpy(&tmp1[off], der_null, sizeof(der_null));
+    off += (uint32_t)sizeof(der_null);
+    {
+        uint8_t cid_body[256];
+        uint32_t coff = 0U;
+        n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x30U, tmp1, off);
+        if(n == 0U) { return 0; }
+        coff += n;
+        n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, issuer_name_hash, 32U);
+        if(n == 0U) { return 0; }
+        coff += n;
+        n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, issuer_key_hash, 32U);
+        if(n == 0U) { return 0; }
+        coff += n;
+        n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x02U,
+                              cert->serial_number, cert->serial_number_len);
+        if(n == 0U) { return 0; }
+        coff += n;
+
+        /* SingleResponse: SEQUENCE { certID, certStatus [0] IMPLICIT NULL, thisUpdate, nextUpdate [0] EXPLICIT } */
+        off = 0U;
+        n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x30U, cid_body, coff);
+        if(n == 0U) { return 0; }
+        off += n;
+        tmp2[off++] = 0x80U;
+        tmp2[off++] = 0x00U;
+        n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x18U, gtime_this, 15U);
+        if(n == 0U) { return 0; }
+        off += n;
+        {
+            uint8_t nu_gt[32];
+            uint32_t nu_gt_len = tls_test_der_wrap(nu_gt, (uint32_t)sizeof(nu_gt), 0x18U, gtime_next, 15U);
+            n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0xA0U, nu_gt, nu_gt_len);
+            if(n == 0U) { return 0; }
+            off += n;
+        }
+    }
+    /* responses = SEQUENCE OF SingleResponse */
+    n = tls_test_der_wrap(tmp1, (uint32_t)sizeof(tmp1), 0x30U, tmp2, off);
+    if(n == 0U) { return 0; }
+    {
+        uint32_t resps_len = tls_test_der_wrap(tmp2, (uint32_t)sizeof(tmp2), 0x30U, tmp1, n);
+        if(resps_len == 0U) { return 0; }
+        /* tbsResponseData = SEQUENCE { responderID [1] EXPLICIT Name, producedAt, responses } */
+        off = 0U;
+        n = tls_test_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0xA1U, name_tlv, name_tlv_len);
+        if(n == 0U) { return 0; }
+        off += n;
+        n = tls_test_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0x18U, gtime_this, 15U);
+        if(n == 0U) { return 0; }
+        off += n;
+        if((off + resps_len) > sizeof(tbs_body)) { return 0; }
+        memcpy(&tbs_body[off], tmp2, resps_len);
+        off += resps_len;
+    }
+    tbs_tlv_len = tls_test_der_wrap(tbs_tlv, (uint32_t)sizeof(tbs_tlv), 0x30U, tbs_body, off);
+    if(tbs_tlv_len == 0U) { return 0; }
+
+    /* Sign tbsResponseData with sha256WithRSAEncryption. */
+    if(noxtls_rsa_sign(key, tbs_tlv, tbs_tlv_len, sig, &sig_len, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) {
+        return 0;
+    }
+
+    /* BasicOCSPResponse */
+    off = 0U;
+    memcpy(&basic_body[off], tbs_tlv, tbs_tlv_len);
+    off += tbs_tlv_len;
+    {
+        uint8_t alg_body[32];
+        uint32_t aoff = tls_test_der_wrap(alg_body, (uint32_t)sizeof(alg_body), 0x06U,
+                                          oid_rsa_sha256, (uint32_t)sizeof(oid_rsa_sha256));
+        memcpy(&alg_body[aoff], der_null, sizeof(der_null));
+        aoff += (uint32_t)sizeof(der_null);
+        n = tls_test_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x30U, alg_body, aoff);
+        if(n == 0U) { return 0; }
+        off += n;
+    }
+    {
+        uint8_t sig_bits[260];
+        if((sig_len + 1U) > sizeof(sig_bits)) { return 0; }
+        sig_bits[0] = 0x00U;
+        memcpy(&sig_bits[1], sig, sig_len);
+        n = tls_test_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x03U, sig_bits, sig_len + 1U);
+        if(n == 0U) { return 0; }
+        off += n;
+    }
+    {
+        uint32_t basic_tlv_len = tls_test_der_wrap(basic_tlv, (uint32_t)sizeof(basic_tlv), 0x30U, basic_body, off);
+        uint32_t rboff = 0U;
+        uint32_t rb_seq_len = 0U;
+        uint32_t rb_ctx_len = 0U;
+        uint32_t ocsp_off = 0U;
+        if(basic_tlv_len == 0U) { return 0; }
+        n = tls_test_der_wrap(&resp_bytes_body[rboff], (uint32_t)sizeof(resp_bytes_body) - rboff, 0x06U,
+                              oid_ocsp_basic, (uint32_t)sizeof(oid_ocsp_basic));
+        if(n == 0U) { return 0; }
+        rboff += n;
+        n = tls_test_der_wrap(&resp_bytes_body[rboff], (uint32_t)sizeof(resp_bytes_body) - rboff, 0x04U,
+                              basic_tlv, basic_tlv_len);
+        if(n == 0U) { return 0; }
+        rboff += n;
+        rb_seq_len = tls_test_der_wrap(resp_bytes_tlv, (uint32_t)sizeof(resp_bytes_tlv), 0x30U,
+                                       resp_bytes_body, rboff);
+        if(rb_seq_len == 0U) { return 0; }
+        /* OCSPResponse = SEQUENCE { ENUMERATED 0, [0] EXPLICIT ResponseBytes } */
+        ocsp_body[ocsp_off++] = 0x0AU;
+        ocsp_body[ocsp_off++] = 0x01U;
+        ocsp_body[ocsp_off++] = 0x00U;
+        rb_ctx_len = tls_test_der_wrap(&ocsp_body[ocsp_off], (uint32_t)sizeof(ocsp_body) - ocsp_off, 0xA0U,
+                                       resp_bytes_tlv, rb_seq_len);
+        if(rb_ctx_len == 0U) { return 0; }
+        ocsp_off += rb_ctx_len;
+        *out_len = tls_test_der_wrap(out, out_cap, 0x30U, ocsp_body, ocsp_off);
+        return (*out_len > 0U) ? 1 : 0;
+    }
+}
 
 /* Buffer for simulating network connection */
 typedef struct
@@ -1068,10 +1289,20 @@ int main(int argc, char **argv)
                             client_send_callback, 
                             client_recv_callback, 
                             &network);
+        uint8_t tls_test_ocsp_response_der[1200];
+        uint32_t tls_test_ocsp_response_len = 0U;
+        if(tls_test_build_ocsp_response(&trust_anchor, &server_key,
+                                        tls_test_ocsp_response_der,
+                                        (uint32_t)sizeof(tls_test_ocsp_response_der),
+                                        &tls_test_ocsp_response_len) == 0) {
+            printf("ERROR: Failed to build signed OCSP test response\n");
+            rc = NOXTLS_RETURN_FAILED;
+            break;
+        }
         noxtls_tls12_set_client_request_ocsp_status(&client_ctx, 1);
         noxtls_tls12_set_server_ocsp_response(&server_ctx,
                                               tls_test_ocsp_response_der,
-                                              (uint32_t)sizeof(tls_test_ocsp_response_der));
+                                              tls_test_ocsp_response_len);
         
         /* Perform TLS handshake */
         printf("[6/8] Performing TLS 1.2 handshake...\n");
@@ -1144,8 +1375,8 @@ int main(int argc, char **argv)
             rc = noxtls_tls12_get_peer_ocsp_response(&client_ctx, &peer_ocsp, &peer_ocsp_len);
             if(rc != NOXTLS_RETURN_SUCCESS ||
                peer_ocsp == NULL ||
-               peer_ocsp_len != (uint32_t)sizeof(tls_test_ocsp_response_der) ||
-               memcmp(peer_ocsp, tls_test_ocsp_response_der, sizeof(tls_test_ocsp_response_der)) != 0) {
+               peer_ocsp_len != tls_test_ocsp_response_len ||
+               memcmp(peer_ocsp, tls_test_ocsp_response_der, tls_test_ocsp_response_len) != 0) {
                 printf("ERROR: OCSP stapling regression check failed (rc=%d len=%u)\n", rc, peer_ocsp_len);
                 break;
             }

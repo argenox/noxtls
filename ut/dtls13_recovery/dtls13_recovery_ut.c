@@ -369,6 +369,9 @@ static int run_round_trip(uint32_t drops, uint32_t replay_mode)
     noxtls_return_t server_rc = NOXTLS_RETURN_SUCCESS;
     memset(&s_client, 0, sizeof(s_client));
     memset(&s_server, 0, sizeof(s_server));
+    s_sink_server = false;
+    s_drop_client_finished = false;
+    s_burst_count = 0U;
     s_client.peer = &s_server;
     s_server.peer = &s_client;
     s_client.drop_mask = drops;

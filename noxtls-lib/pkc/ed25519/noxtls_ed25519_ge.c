@@ -672,6 +672,8 @@ static void ge25519_n_scalarmult_windowed(ge25519_n_t *r,
         ge25519_n_add(&t, r, &selected);
         *r = t;
     }
+    noxtls_secure_zero(&t, sizeof(t));
+    noxtls_secure_zero(&selected, sizeof(selected));
 }
 
 /**
@@ -1143,6 +1145,9 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
         }
     }
 #endif
+    noxtls_secure_zero(n, sizeof(n));
+    noxtls_secure_zero(&t, sizeof(t));
+    noxtls_secure_zero(&p1, sizeof(p1));
 }
 #endif /* !SMALL_BASE */
 

@@ -44,6 +44,7 @@
 
 #include "noxtls_efr32_aes_engine.h"
 #include "noxtls_efr32_se_ops.h"
+#include "common/noxtls_ct.h"
 
 /** @brief Bytes of the BA411E configuration word. */
 #define NOXTLS_EFR32_AES_CFG_BYTES      4U
@@ -149,8 +150,12 @@ static uint32_t s_noxtls_efr32_aes_off;
 /** Non-zero: CBC runs natively in the engine. */
 static uint8_t s_noxtls_efr32_aes_cbc_native = (uint8_t)NOXTLS_EFR32_CONFIG_AES_CBC_NATIVE;
 
-/** Last mask word (0: not seeded). */
-static uint32_t s_noxtls_efr32_aes_mask;
+/** Mask CSPRNG state (256-bit, seeded from SE TRNG outside the RADIOAES lock). */
+static uint32_t s_noxtls_efr32_mask_state[8];
+/** Mask CSPRNG counter. */
+static uint32_t s_noxtls_efr32_mask_ctr;
+/** Non-zero once s_noxtls_efr32_mask_state has been seeded from SE TRNG. */
+static uint8_t s_noxtls_efr32_mask_seeded;
 
 /** Parameters of one ECB / CBC / CTR request. */
 typedef struct {
@@ -167,8 +172,10 @@ const noxtls_efr32_aes_caps_t *noxtls_efr32_aes_caps(void)
 
 void noxtls_efr32_aes_reset(void)
 {
-    s_noxtls_efr32_aes_caps.valid = 0U;
-    s_noxtls_efr32_aes_mask = 0U;
+    noxtls_efr32_wipe(&s_noxtls_efr32_aes_caps, (uint32_t)sizeof(s_noxtls_efr32_aes_caps));
+    noxtls_efr32_wipe(s_noxtls_efr32_mask_state, (uint32_t)sizeof(s_noxtls_efr32_mask_state));
+    s_noxtls_efr32_mask_ctr = 0U;
+    s_noxtls_efr32_mask_seeded = 0U;
     s_noxtls_efr32_aes_off = 0U;
     s_noxtls_efr32_aes_cbc_native = (uint8_t)NOXTLS_EFR32_CONFIG_AES_CBC_NATIVE;
 }
@@ -201,17 +208,109 @@ static void noxtls_efr32_aes_read_caps(void)
 }
 
 /**
- * @brief Acquire the engine and make sure the capabilities are known.
+ * @brief Rotate a 32-bit word left.
+ * @internal
+ */
+static uint32_t noxtls_efr32_rotl32(uint32_t v, uint32_t n)
+{
+    return (v << n) | (v >> (32U - n));
+}
+
+/**
+ * @brief ChaCha-style ARX quarter-round for BA411E DPA mask derivation.
+ * @internal
+ */
+static void noxtls_efr32_qr(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
+{
+    *a += *b; *d ^= *a; *d = noxtls_efr32_rotl32(*d, 16U);
+    *c += *d; *b ^= *c; *b = noxtls_efr32_rotl32(*b, 12U);
+    *a += *b; *d ^= *a; *d = noxtls_efr32_rotl32(*d, 8U);
+    *c += *d; *b ^= *c; *b = noxtls_efr32_rotl32(*b, 7U);
+}
+
+/**
+ * @brief Derive an unpredictable 31-bit DPA mask word (top bit set).
+ * @internal
+ */
+static uint32_t noxtls_efr32_aes_mask_next(void)
+{
+    uint32_t x[8];
+    uint32_t i;
+    uint32_t out;
+
+    s_noxtls_efr32_mask_ctr++;
+    for (i = 0U; i < 8U; i++) {
+        x[i] = s_noxtls_efr32_mask_state[i];
+    }
+    x[0] ^= s_noxtls_efr32_mask_ctr;
+    x[4] += UINT32_C(0x61707865);
+    x[5] += UINT32_C(0x3320646E);
+    x[6] += UINT32_C(0x79622D32);
+    x[7] += UINT32_C(0x6B206574);
+    for (i = 0U; i < 4U; i++) {
+        noxtls_efr32_qr(&x[0], &x[2], &x[4], &x[6]);
+        noxtls_efr32_qr(&x[1], &x[3], &x[5], &x[7]);
+        noxtls_efr32_qr(&x[0], &x[3], &x[5], &x[6]);
+        noxtls_efr32_qr(&x[1], &x[2], &x[4], &x[7]);
+    }
+    out = (x[0] + s_noxtls_efr32_mask_state[0]) ^ (x[4] + s_noxtls_efr32_mask_state[4]);
+    s_noxtls_efr32_mask_state[0] ^= x[1];
+    s_noxtls_efr32_mask_state[1] ^= x[2];
+    s_noxtls_efr32_mask_state[2] ^= x[3];
+    s_noxtls_efr32_mask_state[3] ^= x[5];
+    noxtls_efr32_wipe(x, (uint32_t)sizeof(x));
+    return out | NOXTLS_EFR32_AES_MASK_TOP_BIT;
+}
+
+/**
+ * @brief Acquire the engine, read capabilities, and seed DPA masking strictly outside RADIOAES lock.
  * @internal
  *
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NOT_SUPPORTED.
  */
 static noxtls_return_t noxtls_efr32_aes_begin(void)
 {
-    noxtls_return_t rc = noxtls_efr32_aes_acquire();
+    uint32_t seed[8];
+    uint8_t have_seed = 0U;
+    noxtls_return_t rc;
 
-    if ((rc == NOXTLS_RETURN_SUCCESS) && (s_noxtls_efr32_aes_caps.valid == 0U)) {
-        noxtls_efr32_aes_read_caps();
+    if ((s_noxtls_efr32_aes_caps.valid != 0U) && (s_noxtls_efr32_aes_caps.masking != 0U) &&
+        (s_noxtls_efr32_mask_seeded == 0U)) {
+        /* Seed before taking RADIOAES so SEMAILBOX is never acquired under the RADIOAES lock. */
+        rc = noxtls_efr32_se_trng_fill((uint8_t *)seed, (uint32_t)sizeof(seed));
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_efr32_wipe(seed, (uint32_t)sizeof(seed));
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        have_seed = 1U;
+    }
+
+    rc = noxtls_efr32_aes_acquire();
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        if (s_noxtls_efr32_aes_caps.valid == 0U) {
+            noxtls_efr32_aes_read_caps();
+        }
+        if ((s_noxtls_efr32_aes_caps.masking != 0U) && (s_noxtls_efr32_mask_seeded == 0U)) {
+            if (have_seed == 0U) {
+                /* Release RADIOAES before touching SEMAILBOX to prevent lock-order inversion. */
+                noxtls_efr32_aes_release();
+                rc = noxtls_efr32_se_trng_fill((uint8_t *)seed, (uint32_t)sizeof(seed));
+                if (rc != NOXTLS_RETURN_SUCCESS) {
+                    noxtls_efr32_wipe(seed, (uint32_t)sizeof(seed));
+                    return NOXTLS_RETURN_NOT_SUPPORTED;
+                }
+                have_seed = 1U;
+                rc = noxtls_efr32_aes_acquire();
+            }
+            if ((rc == NOXTLS_RETURN_SUCCESS) && (s_noxtls_efr32_mask_seeded == 0U)) {
+                (void)memcpy(s_noxtls_efr32_mask_state, seed, sizeof(s_noxtls_efr32_mask_state));
+                s_noxtls_efr32_mask_ctr = 0U;
+                s_noxtls_efr32_mask_seeded = 1U;
+            }
+        }
+    }
+    if (have_seed != 0U) {
+        noxtls_efr32_wipe(seed, (uint32_t)sizeof(seed));
     }
     return rc;
 }
@@ -224,6 +323,7 @@ static void noxtls_efr32_aes_end(void)
 {
     noxtls_efr32_aes_t *st = &s_noxtls_efr32_aes;
 
+    noxtls_efr32_wipe(&st->mask, (uint32_t)sizeof(st->mask));
     noxtls_efr32_wipe(st->key, (uint32_t)sizeof(st->key));
     noxtls_efr32_wipe(st->iv, (uint32_t)sizeof(st->iv));
     noxtls_efr32_wipe(st->hdr, (uint32_t)sizeof(st->hdr));
@@ -332,17 +432,11 @@ static noxtls_return_t noxtls_efr32_aes_mask(const noxtls_efr32_desc_t *fetch, c
 
     *first = fetch;
     if (s_noxtls_efr32_aes_caps.masking != 0U) {
-        if (s_noxtls_efr32_aes_mask == 0U) {
-            rc = noxtls_efr32_se_trng_fill((uint8_t *)&s_noxtls_efr32_aes_mask, (uint32_t)sizeof(s_noxtls_efr32_aes_mask));
-            if (rc != NOXTLS_RETURN_SUCCESS) {
-                s_noxtls_efr32_aes_mask = 0U;
-                rc = NOXTLS_RETURN_NOT_SUPPORTED;
-            }
-        }
-        if (rc == NOXTLS_RETURN_SUCCESS) {
-            /* A different mask per job; the engine requires the top bit set. */
-            s_noxtls_efr32_aes_mask = (s_noxtls_efr32_aes_mask + 1U) | NOXTLS_EFR32_AES_MASK_TOP_BIT;
-            st->mask = s_noxtls_efr32_aes_mask;
+        if (s_noxtls_efr32_mask_seeded == 0U) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        } else {
+            /* Fresh unpredictable 31-bit mask per job (top bit set), derived without holding SEMAILBOX. */
+            st->mask = noxtls_efr32_aes_mask_next();
             noxtls_efr32_desc_set(&st->mask_desc, &st->mask, NOXTLS_EFR32_AES_MASK_BYTES | NOXTLS_EFR32_DESC_REALIGN,
                                   NOXTLS_EFR32_AES_TAG_MASK);
             st->mask_desc.next = (uint32_t)(uintptr_t)fetch;
@@ -588,16 +682,18 @@ static noxtls_return_t noxtls_efr32_aes_cbc_composed(noxtls_efr32_aes_req_t *req
             noxtls_efr32_aes_mark(&st->used_bin, n);
             noxtls_efr32_aes_mark(&st->used_bout, n);
             (void)memcpy(st->bin, &in[off], n);
-            (void)memcpy(last, &in[(off + n) - NOXTLS_EFR32_AES_BLOCK], sizeof(last));
+            (void)memcpy(last, &st->bin[n - NOXTLS_EFR32_AES_BLOCK], sizeof(last));
             rc = noxtls_efr32_aes_job(req, NOXTLS_EFR32_AES_MODE_ECB, 1U, 0U, st->bin, st->bout, n);
             if (rc == NOXTLS_RETURN_SUCCESS) {
                 for (i = 0U; i < n; i++) {
-                    uint8_t prev = (i < NOXTLS_EFR32_AES_BLOCK) ? req->chain[i] : in[(off + i) - NOXTLS_EFR32_AES_BLOCK];
+                    /* Read previous ciphertext from st->bin so in-place decryption (out == in) is safe. */
+                    uint8_t prev = (i < NOXTLS_EFR32_AES_BLOCK) ? req->chain[i] : st->bin[i - NOXTLS_EFR32_AES_BLOCK];
 
                     out[off + i] = (uint8_t)(st->bout[i] ^ prev);
                 }
                 (void)memcpy(req->chain, last, sizeof(last));
             }
+            noxtls_efr32_wipe(last, (uint32_t)sizeof(last));
             off += n;
         } else {
             noxtls_efr32_aes_mark(&st->used_bin, NOXTLS_EFR32_AES_BLOCK);
@@ -1046,7 +1142,7 @@ static noxtls_return_t noxtls_efr32_ccm_empty(uint8_t decrypt, const uint8_t *ke
     uint32_t off = 0U;
     uint32_t i;
     uint32_t q = NOXTLS_EFR32_CCM_NQ - nonce_len;
-    uint8_t diff = 0U;
+    uint8_t computed[NOXTLS_EFR32_AES_TAG_MAX];
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     /* CBC-MAC: one CBC job per batch of blocks; the IV chains the MAC between batches. */
@@ -1072,18 +1168,17 @@ static noxtls_return_t noxtls_efr32_ccm_empty(uint8_t decrypt, const uint8_t *ke
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
         for (i = 0U; i < tag_len; i++) {
-            uint8_t t = (uint8_t)(mac[i] ^ s0[i]);
-
-            if (decrypt == 0U) {
-                tag[i] = t;
-            } else {
-                diff |= (uint8_t)(t ^ tag[i]);
-            }
+            computed[i] = (uint8_t)(mac[i] ^ s0[i]);
         }
-        if (diff != 0U) {
+        if (decrypt == 0U) {
+            (void)memcpy(tag, computed, tag_len);
+        } else if (noxtls_ct_memcmp(computed, tag, tag_len) != 0) {
             rc = NOXTLS_RETURN_BAD_DATA;
+        } else {
+            /* Authentic tag. */
         }
     }
+    noxtls_efr32_wipe(computed, (uint32_t)sizeof(computed));
     noxtls_efr32_wipe(mac, (uint32_t)sizeof(mac));
     noxtls_efr32_wipe(s0, (uint32_t)sizeof(s0));
     noxtls_efr32_wipe(strm, (uint32_t)sizeof(strm));
@@ -1141,8 +1236,7 @@ noxtls_return_t noxtls_efr32_aes_ccm(uint8_t decrypt, const uint8_t *key, uint32
                     (len > (uint32_t)NOXTLS_EFR32_CONFIG_BOUNCE_SIZE))) {
             rc = NOXTLS_RETURN_NOT_SUPPORTED;
         } else {
-            uint32_t i;
-            uint8_t diff = 0U;
+            static const uint8_t s_zero_tag[NOXTLS_EFR32_AES_TAG_MAX] = { 0U };
 
             if (noxtls_efr32_dma_out_ok(out, len) == 0U) {
                 ch.out = st->bout;
@@ -1169,19 +1263,21 @@ noxtls_return_t noxtls_efr32_aes_ccm(uint8_t decrypt, const uint8_t *key, uint32
             noxtls_efr32_desc_link(st->push, ch.np);
             rc = noxtls_efr32_aes_run(st->fetch, st->push, hdr_len + aad_len + len);
             if (rc == NOXTLS_RETURN_SUCCESS) {
-                if (ch.out_bounced != 0U) {
-                    (void)memcpy(out, st->bout, len);
-                }
                 if (decrypt == 0U) {
+                    if (ch.out_bounced != 0U) {
+                        (void)memcpy(out, st->bout, len);
+                    }
                     (void)memcpy(tag, st->tag, tag_len);
                 } else {
-                    for (i = 0U; i < tag_len; i++) {
-                        diff |= st->tag[i];
-                    }
-                    if (diff != 0U) {
+                    /* Verify the tag in constant time BEFORE copying bounced plaintext to the caller buffer. */
+                    if (noxtls_ct_memcmp(st->tag, s_zero_tag, tag_len) != 0) {
                         /* Never release unauthenticated plaintext. */
                         noxtls_efr32_wipe(out, len);
                         rc = NOXTLS_RETURN_BAD_DATA;
+                    } else if (ch.out_bounced != 0U) {
+                        (void)memcpy(out, st->bout, len);
+                    } else {
+                        /* Output already in caller buffer and tag verified. */
                     }
                 }
             } else if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {

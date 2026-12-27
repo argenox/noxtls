@@ -389,6 +389,105 @@ static int t_handshake_reentry_after_want_write(void)
     return 0;
 }
 
+/* NX-B16, NX-B22, NX-B46: Unified min_version floor (rejects TLS 1.0/1.1), fixed TLS 1.2
+ * supported_versions check, force_cert_verify_fail & verify policy on TLS 1.2, and
+ * pre-handshake getter guards. */
+static int t_r2_unified_policy_and_version_floor(void)
+{
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    const uint8_t *der = NULL;
+    uint32_t der_len = 0U;
+    uint8_t ekm[16];
+    noxtls_return_t rc;
+    size_t base;
+
+    base = lb_alloc_live_bytes();
+    LB_RUN(lb_trust_all_roots());
+
+    /* 1. Default unified server rejects a TLS 1.0 ClientHello (min_version defaults to TLS 1.2). */
+    {
+        uint8_t ch10[5U + 4U + 2U + 32U + 1U + 4U + 2U];
+        uint32_t body = 2U + 32U + 1U + 4U + 2U;
+        memset(ch10, 0, sizeof(ch10));
+        ch10[0] = TLS_RECORD_HANDSHAKE;
+        ch10[1] = 0x03U; ch10[2] = 0x01U;
+        ch10[3] = 0U; ch10[4] = (uint8_t)(4U + body);
+        ch10[5] = TLS_HANDSHAKE_CLIENT_HELLO;
+        ch10[8] = (uint8_t)body;
+        ch10[9] = 0x03U; ch10[10] = 0x01U; /* TLS 1.0 */
+        lb_fill_pattern(&ch10[11], 32U, 11U);
+        ch10[43] = 0U;
+        ch10[44] = 0U; ch10[45] = 2U; ch10[46] = 0x00U; ch10[47] = 0x2FU;
+        ch10[48] = 1U; ch10[49] = 0U;
+
+        cfg_unified(&cfg, 0U, 0U);
+        LB_RUN(lb_pair_init(&pair, &cfg));
+        LB_CHECK_EQ(lb_io_send(&pair.link->client_port, ch10, sizeof(ch10)), (int32_t)sizeof(ch10));
+        rc = noxtls_tls_connection_accept(pair.server.uni);
+        LB_CHECK_EQ(rc, NOXTLS_RETURN_NOT_SUPPORTED);
+        lb_pair_free(&pair);
+    }
+
+    /* 2. Fixed TLS 1.2 unified server rejects a TLS 1.3-only ClientHello (no 0x0303 in supported_versions). */
+    {
+        uint8_t ch13_only[5U + 4U + 2U + 32U + 1U + 4U + 2U + 2U + 7U];
+        uint32_t body = 2U + 32U + 1U + 4U + 2U + 2U + 7U;
+        uint32_t o = 0U;
+        memset(ch13_only, 0, sizeof(ch13_only));
+        ch13_only[o++] = TLS_RECORD_HANDSHAKE;
+        ch13_only[o++] = 0x03U; ch13_only[o++] = 0x01U;
+        ch13_only[o++] = 0U; ch13_only[o++] = (uint8_t)(4U + body);
+        ch13_only[o++] = TLS_HANDSHAKE_CLIENT_HELLO;
+        ch13_only[o++] = 0U; ch13_only[o++] = 0U; ch13_only[o++] = (uint8_t)body;
+        ch13_only[o++] = 0x03U; ch13_only[o++] = 0x03U;
+        lb_fill_pattern(&ch13_only[o], 32U, 13U); o += 32U;
+        ch13_only[o++] = 0U;
+        ch13_only[o++] = 0U; ch13_only[o++] = 2U; ch13_only[o++] = 0x13U; ch13_only[o++] = 0x01U;
+        ch13_only[o++] = 1U; ch13_only[o++] = 0U;
+        ch13_only[o++] = 0U; ch13_only[o++] = 7U;
+        ch13_only[o++] = 0U; ch13_only[o++] = 0x2BU; ch13_only[o++] = 0U; ch13_only[o++] = 3U;
+        ch13_only[o++] = 2U; ch13_only[o++] = 0x03U; ch13_only[o++] = 0x04U; /* TLS 1.3 only */
+
+        lb_cfg_default(&cfg, LB_PROTO_UNIFIED);
+        cfg.server_auth = LB_AUTH_RSA;
+        cfg.unified_server_version = TLS_VERSION_1_2;
+        LB_RUN(lb_pair_init(&pair, &cfg));
+        LB_CHECK_EQ(lb_io_send(&pair.link->client_port, ch13_only, o), (int32_t)o);
+        rc = noxtls_tls_connection_accept(pair.server.uni);
+        LB_CHECK_EQ(rc, NOXTLS_RETURN_NOT_SUPPORTED);
+        lb_pair_free(&pair);
+    }
+
+    /* 3. force_cert_verify_fail MUST fail closed on fixed TLS 1.2 client as well as TLS 1.3. */
+    {
+        cfg_unified(&cfg, TLS_VERSION_1_2, TLS_VERSION_1_2);
+        LB_RUN(lb_pair_init(&pair, &cfg));
+        LB_CHECK_OK(noxtls_tls_connection_set_force_cert_verify_fail(pair.client.uni, 1));
+        g_lb_quiet = 1;
+        LB_CHECK(lb_pair_handshake(&pair) != 0);
+        g_lb_quiet = 0;
+        lb_pair_free(&pair);
+    }
+
+    /* 4. Pre-completion handshake_complete guard on getters/exporters mid-handshake. */
+    {
+        cfg_unified(&cfg, 0U, 0U);
+        LB_RUN(lb_pair_init(&pair, &cfg));
+        rc = noxtls_tls_connection_handshake(pair.client.uni);
+        LB_CHECK((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE));
+        LB_CHECK_EQ(noxtls_tls_connection_get_version(pair.client.uni), 0U);
+        LB_CHECK_EQ(noxtls_tls_connection_get_cipher_suite(pair.client.uni), 0U);
+        LB_CHECK(noxtls_tls_connection_get_peer_certificate(pair.client.uni, &der, &der_len) != NOXTLS_RETURN_SUCCESS);
+        LB_CHECK(noxtls_tls_connection_export_keying_material(
+            pair.client.uni, (const uint8_t *)"EXPORTER-test", 13U, NULL, 0U, 0, ekm, sizeof(ekm)) != NOXTLS_RETURN_SUCCESS);
+        lb_pair_free(&pair);
+    }
+
+    lb_trust_clear();
+    return lb_expect_no_leak(base, "r2 unified policy & version floor");
+}
+
 static const lb_test_case_t k_cases[] = {
     { "unified_tls13_negotiation", t_tls13_negotiation },
     { "unified_downgrade_to_tls12_server", t_downgrade_to_tls12_server },
@@ -407,6 +506,7 @@ static const lb_test_case_t k_cases[] = {
     { "unified_allow_bad_suite", t_allow_bad_suite },
     { "unified_allow_bad_sig", t_allow_bad_sig },
     { "unified_handshake_reentry_after_want_write", t_handshake_reentry_after_want_write },
+    { "unified_r2_policy_and_version_floor", t_r2_unified_policy_and_version_floor },
 };
 
 int main(int argc, char **argv)

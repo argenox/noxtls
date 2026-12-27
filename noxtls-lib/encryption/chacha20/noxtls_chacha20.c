@@ -141,11 +141,17 @@ noxtls_return_t noxtls_chacha20_init(noxtls_chacha20_context_t *ctx,
     };
 
 
+/* High bit of keystream_pos marks 32-bit block counter exhaustion (RFC 8439, NX-B50). */
+#define NOXTLS_CHACHA20_EXHAUSTED_FLAG (0x80000000U)
+
     if ((ctx == NULL) || (key == NULL) || (nonce == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
+    if (counter > (uint64_t)UINT32_MAX) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
 
-    /* Initialize state according to RFC 7539 */
+    /* Initialize state according to RFC 7539 / RFC 8439 */
     /* State layout: constants(4) + key(8) + block_counter(1) + nonce(3) = NOXTLS_CHACHA20_STATE_WORDS words */
 
     /* Constants (4 words) */
@@ -164,8 +170,8 @@ noxtls_return_t noxtls_chacha20_init(noxtls_chacha20_context_t *ctx,
     ctx->state[10] = ((uint32_t)key[24]) | (((uint32_t)key[25]) << 8U) | (((uint32_t)key[26]) << 16U) | (((uint32_t)key[27]) << 24U);
     ctx->state[11] = ((uint32_t)key[28]) | (((uint32_t)key[29]) << 8U) | (((uint32_t)key[30]) << 16U) | (((uint32_t)key[31]) << 24U);
 
-    /* Block counter (1 word = 32-bit, use low 32 bits of counter parameter) */
-    ctx->state[12] = (uint32_t)(counter & 0xFFFFFFFFU);
+    /* Block counter (1 word = 32-bit, validated <= UINT32_MAX above) */
+    ctx->state[12] = (uint32_t)counter;
 
     /* Nonce (3 words = 12 bytes, little-endian) */
     ctx->state[13] = ((uint32_t)nonce[0]) | (((uint32_t)nonce[1]) << 8U) | (((uint32_t)nonce[2]) << 16U) | (((uint32_t)nonce[3]) << 24U);
@@ -181,16 +187,21 @@ noxtls_return_t noxtls_chacha20_init(noxtls_chacha20_context_t *ctx,
 /**
  * @brief Generate next keystream block
  */
-static void chacha20_generate_keystream(noxtls_chacha20_context_t *ctx)
+static noxtls_return_t chacha20_generate_keystream(noxtls_chacha20_context_t *ctx)
 {
+    if ((ctx->keystream_pos & NOXTLS_CHACHA20_EXHAUSTED_FLAG) != 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     chacha20_block(ctx->state, ctx->keystream);
-    ctx->keystream_pos = 0U;
 
-    /* Increment counter for next block */
+    /* Increment 32-bit block counter; flag exhaustion if it wraps to 0. */
     ctx->state[12] += 1U;
     if (ctx->state[12] == 0U) {
-        /* Counter overflow - RFC 7539 uses 32-bit counter; rare wrap handled as no-op. */
+        ctx->keystream_pos = NOXTLS_CHACHA20_EXHAUSTED_FLAG;
+    } else {
+        ctx->keystream_pos = 0U;
     }
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
@@ -208,14 +219,20 @@ noxtls_return_t noxtls_chacha20_process(noxtls_chacha20_context_t *ctx,
     }
 
     for (i = 0U; i < input_len; i += 1U) {
+        uint32_t pos = ctx->keystream_pos & (~NOXTLS_CHACHA20_EXHAUSTED_FLAG);
         /* Generate new keystream block if needed */
-        if (ctx->keystream_pos >= (uint32_t)NOXTLS_CHACHA20_BLOCK_SIZE) {
-            chacha20_generate_keystream(ctx);
+        if (pos >= (uint32_t)NOXTLS_CHACHA20_BLOCK_SIZE) {
+            noxtls_return_t rc = chacha20_generate_keystream(ctx);
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, (size_t)input_len);
+                return rc;
+            }
+            pos = 0U;
         }
 
         /* XOR input with keystream */
-        output[i] = (uint8_t)(input[i] ^ ctx->keystream[ctx->keystream_pos]);
-        ctx->keystream_pos += 1U;
+        output[i] = (uint8_t)(input[i] ^ ctx->keystream[pos]);
+        ctx->keystream_pos = (ctx->keystream_pos & NOXTLS_CHACHA20_EXHAUSTED_FLAG) | (pos + 1U);
     }
 
     return NOXTLS_RETURN_SUCCESS;

@@ -1,6 +1,140 @@
 {
   "releases": [
     {
+      "version": "0.4.0",
+      "date": "2026-12-20",
+      "summary": "NoxTLS 0.4.0 adds CNSA 2.0 conformance profiles, experimental HQC v5.1.0 post-quantum key encapsulation, NoxV AES/ECC hardware port improvements, and resolves all 60 Round 2 deep security audit findings (NX-B01 through NX-B60) across TLS 1.3/DTLS 1.3, TLS 1.2/DTLS 1.2, X.509/ASN.1, PQC & core cryptography, memory allocators, and hardware crypto backends.",
+      "changes": [
+        "Added CNSA 2.0 TLS 1.3 and DTLS 1.3 conformance profiles (strict/prefer modes, ML-DSA-87 certificate chain and revocation policy, firmware verification and rollback protection, pinned NIST ACVP tests).",
+        "Added experimental HQC v5.1.0 KEM and draft HQC groups in TLS 1.3 and DTLS 1.3, with NULL guards and prior client key-share cleanup on HelloRetryRequest (NX-A25).",
+        "NoxV AES single-block encrypt now bounded-waits for idle and rejects denied START with balanced IRQ restore; NoxV P-256 port adds optional noxtls_noxv_ecc_p256_available() hook.",
+        "TLS 1.3 / DTLS 1.3 hardening (NX-B01..NX-B16, NX-B22..NX-B23, NX-B43, NX-B45..NX-B46, NX-B48, NX-B58): gated 0-RTT on explicit opt-in and single-use ticket consumption with RFC 8446 empty early_data wire framing; deferred DTLS 1.3 CID promotion until after AEAD auth; enforced DTLS 1.3 encrypted-flight anti-amplification, 48-bit sequence and AEAD confidentiality limits, strict epoch validation, and rejection of inner APPLICATION_DATA during handshake; hardened epoch-0 replay/ACK handling, plaintext alerts, coalesced record boundaries, mTLS EKU enforcement, CNSA 2.0 strict negotiation, and unified/auto wrapper state.",
+        "TLS 1.2 / DTLS 1.2 hardening (NX-B13, NX-B17..NX-B21, NX-B47..NX-B48, NX-B57): fixed inverted CCS guard, client session-resume error handling, cross-SNI ticket binding, and full RFC 6960 DER OCSP response/signature/CertID/freshness verification; rejected unsolicited extensions, enlarged ClientHello extension handling, blocked unsigned DHE/ECDHE fallback, and enforced mTLS EKU.",
+        "X.509 & ASN.1 hardening (NX-B28..NX-B33, NX-B51..NX-B53, NX-B59): hardened asn1_get_length overflow/error handling, CRL serial comparison, backtracking path builder, RSA key size validation, Name Constraints enforcement, Base64 length checks, strict DER encoding in x509_write, and RFC 9881 ML-DSA PKCS#8 round-trip testing.",
+        "PQC, core crypto & memory hardening (NX-B24..NX-B27, NX-B44, NX-B49..NX-B50, NX-B55..NX-B56, NX-B58): constant-time software IEEE-754 Falcon signing, branchless P-256 Solinas/Jacobian arithmetic, branchless HQC peak finding and ML-DSA rejection loop, constant-time GHASH default, 40-round randomized RSA Miller-Rabin primality testing, XMSS BDS k bounds validation, Ed25519/Ed448 small-order public key rejection, static allocator bounds and NOXTLS_MEM_LOCK support.",
+        "Hardware accelerator & platform port hardening (NX-B34..NX-B42, NX-B54, NX-B60): hardened EFR32xG2x SEMAILBOX stale RXINT verification and DPA masking, nRF54x DMA bounds, STM32 F4/H7/U5 peripheral locking and TrustZone NS guards, ESP32 ECC cache synchronization, CC312 fault-flag checks, ATECC608 zero-ECDH and slot release, and NoxV key register zeroization."
+      ],
+      "fixed": [
+        "TLS 1.3 HQC HelloRetryRequest key-share NULL guard and leak fix (NX-A25).",
+        "NoxV AES single-block busy/START-denied race.",
+        "Round 2 deep security audit findings NX-B01 through NX-B60 across protocol, X.509/ASN.1, PQC/core crypto, memory allocators, and hardware accelerator backends."
+      ],
+      "known_issues": [],
+      "anomalies": [],
+      "resolved": [
+        {
+          "id": "NOXTLS-RI-0.4.0-01",
+          "title": "TLS 1.3 HQC HelloRetryRequest key-share cleanup and NULL guard",
+          "description": "Added NULL guards and freed prior client HQC key shares on HelloRetryRequest in TLS 1.3.",
+          "refs": [
+            "NX-A25"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.4.0-02",
+          "title": "Round 2 TLS 1.3, DTLS 1.3, record layer, and unified wrapper security hardening",
+          "description": "Resolved 0-RTT replay/wire format, DTLS 1.3 CID promotion, anti-amplification, sequence/AEAD confidentiality limits, epoch/ACK/replay poisoning, plaintext alert/coalescing/NST/HRR invariants, CNSA 2.0 strict negotiation, and mTLS EKU enforcement.",
+          "refs": [
+            "NX-B01",
+            "NX-B02",
+            "NX-B03",
+            "NX-B04",
+            "NX-B05",
+            "NX-B06",
+            "NX-B07",
+            "NX-B08",
+            "NX-B09",
+            "NX-B10",
+            "NX-B11",
+            "NX-B12",
+            "NX-B13",
+            "NX-B14",
+            "NX-B15",
+            "NX-B16",
+            "NX-B22",
+            "NX-B23",
+            "NX-B43",
+            "NX-B45",
+            "NX-B46",
+            "NX-B48",
+            "NX-B58"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.4.0-03",
+          "title": "Round 2 TLS 1.2, DTLS 1.2, and RFC 6960 OCSP stapling hardening",
+          "description": "Fixed inverted CCS pre-Finished guard, client resume error handling, cross-SNI session ticket isolation, full RFC 6960 OCSP stapling verification, extension/SKE strictness, and mTLS EKU enforcement.",
+          "refs": [
+            "NX-B13",
+            "NX-B17",
+            "NX-B18",
+            "NX-B19",
+            "NX-B20",
+            "NX-B21",
+            "NX-B47",
+            "NX-B48",
+            "NX-B57"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.4.0-04",
+          "title": "Round 2 X.509, ASN.1, Base64, and certificate writer hardening",
+          "description": "Hardened ASN.1 length/error handling, CRL serial comparison, chain path building, RSA key bounds, Name Constraints, Base64 bounds, and DER encoding strictness in x509_write.",
+          "refs": [
+            "NX-B28",
+            "NX-B29",
+            "NX-B30",
+            "NX-B31",
+            "NX-B32",
+            "NX-B33",
+            "NX-B51",
+            "NX-B52",
+            "NX-B53",
+            "NX-B59"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.4.0-05",
+          "title": "Round 2 PQC, core cryptography, DRBG, and static allocator hardening",
+          "description": "Implemented constant-time Falcon/P-256/HQC/ML-DSA/GHASH paths, 40-round randomized RSA Miller-Rabin, XMSS BDS k bounds, Ed25519/Ed448 small-order rejection, and static allocator bounds/locking.",
+          "refs": [
+            "NX-B24",
+            "NX-B25",
+            "NX-B26",
+            "NX-B27",
+            "NX-B44",
+            "NX-B49",
+            "NX-B50",
+            "NX-B55",
+            "NX-B56",
+            "NX-B58"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.4.0-06",
+          "title": "Round 2 hardware crypto backend and platform port hardening",
+          "description": "Hardened EFR32xG2x SEMAILBOX/DPA, nRF54x DMA, STM32 F4/H7/U5 locking and TrustZone NS checks, ESP32 ECC cache sync, CC312 fault handling, ATECC608 ECDH/slot cleanup, and NoxV key wiping.",
+          "refs": [
+            "NX-B34",
+            "NX-B35",
+            "NX-B36",
+            "NX-B37",
+            "NX-B38",
+            "NX-B39",
+            "NX-B40",
+            "NX-B41",
+            "NX-B42",
+            "NX-B54",
+            "NX-B60"
+          ]
+        }
+      ],
+      "security": [],
+      "security_recommendations": [
+        "Enable NOXTLS_TLS13_CNSA2_STRICT for CNSA 2.0 deployments."
+      ]
+    },
+    {
       "version": "0.3.91",
       "date": "2026-12-17",
       "summary": "NoxTLS 0.3.91 resolves security findings from the December 2026 security audit across X.509/ASN.1, TLS 1.3/DTLS 1.3, TLS 1.2, static region memory, nRF54 CRACEN, and integrates the hardened ATECC608, STM32WB55, and ESP32-S31 hardware backends.",

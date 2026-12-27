@@ -497,8 +497,24 @@ noxtls_return_t noxtls_x448_shared_secret(const uint8_t *private_key,
                                          const uint8_t *peer_public_key,
                                          uint8_t *shared_secret)
 {
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint32_t acc = 0U;
+    uint32_t i = 0U;
+
     if ((private_key == NULL) || (peer_public_key == NULL) || (shared_secret == NULL)) { return NOXTLS_RETURN_NULL; }
-    return x448_scalar_mult(private_key, peer_public_key, shared_secret);
+    rc = x448_scalar_mult(private_key, peer_public_key, shared_secret);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    /* RFC 7748 Section 6.2: reject all-zero shared secret in constant time (NX-B50). */
+    for (i = 0U; i < (uint32_t)NOXTLS_X448_KEY_SIZE; i += 1U) {
+        acc |= (uint32_t)shared_secret[i];
+    }
+    if (acc == 0U) {
+        noxtls_secure_zero(shared_secret, (size_t)NOXTLS_X448_KEY_SIZE);
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**

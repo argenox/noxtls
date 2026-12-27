@@ -661,24 +661,6 @@ static void check_curve(uint32_t sign_off, uint32_t a_off, uint32_t p_off)
     }
 }
 
-static uint32_t bitlen(const uint8_t *d, uint32_t len)
-{
-    uint32_t i = 0U;
-    uint32_t bits = 0U;
-    uint8_t t;
-
-    while ((i < len) && (d[i] == 0U)) {
-        i++;
-    }
-    if (i < len) {
-        bits = (len - i - 1U) * 8U;
-        for (t = d[i]; t != 0U; t = (uint8_t)(t >> 1)) {
-            bits++;
-        }
-    }
-    return bits;
-}
-
 static void pka_op_mul(void)
 {
     uint8_t k[32];
@@ -695,7 +677,8 @@ static void pka_op_mul(void)
     ram_op(0x5B0U, py, 32U);
     g_wb.pka_exp_bits = ut_wb_ram_word(0x400U);
     g_wb.pka_op_bits = ut_wb_ram_word(0x404U);
-    if ((g_wb.pka_exp_bits != bitlen(k, 32U)) || (g_wb.pka_op_bits != 256U)) {
+    /* Fixed 256-bit scalar width prevents leading-zero scalar timing leaks (NX-A12). */
+    if ((g_wb.pka_exp_bits != 256U) || (g_wb.pka_op_bits != 256U)) {
         proto();
     }
     for (i = 0U; i < g_wb.mul_n; i++) {

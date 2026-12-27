@@ -122,11 +122,11 @@ DTLS 1.3 wire format and key derivation changed to align with RFC 9147. Peers bu
 
 Extension constants exist for SCT, certificate compression, delegated credentials, and token binding; dedicated handling is not yet complete. See the [TLS RFC feature analysis](https://github.com/argenox/noxtls/blob/main/tls-rfc-feature-implementation-analysis.md) in the repository for a full matrix.
 
-## Post-quantum TLS (experimental)
+## Post-quantum TLS
 
 When `NOXTLS_FEATURE_ML_KEM` and `NOXTLS_FEATURE_ML_DSA` are enabled:
 
-- TLS 1.3 key shares: ML-KEM-768 / ML-KEM-1024 and X25519+ML-KEM hybrids (private-use code points).
+- TLS 1.3 key shares include standalone ML-KEM groups and X25519+ML-KEM hybrids. Some experimental hybrids use private-use code points.
 - TLS 1.3 signatures: ML-DSA-65 / ML-DSA-87 and RSA+ML-DSA composites.
 
 See [Quantum crypto](./quantum-crypto), [TLS 1.3 PQC](./api/tls13_pqc), [ML-KEM](./api/mlkem), and [ML-DSA](./api/mldsa).

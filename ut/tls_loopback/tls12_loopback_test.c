@@ -22,6 +22,10 @@
 #include "lb_fixture.h"
 
 #include <string.h>
+#include <time.h>
+
+#include "mdigest/sha256/noxtls_sha256.h"
+#include "pkc/ecdsa/noxtls_ecdsa.h"
 
 #define PAYLOAD_MAX (65536U + 4096U)
 
@@ -411,25 +415,254 @@ static int t_secure_renegotiation_info(void)
 
 /* ---- Extensions ----------------------------------------------------------- */
 
+static uint32_t ocsp_der_wrap(uint8_t *dst, uint32_t cap, uint8_t tag,
+                              const uint8_t *body, uint32_t blen)
+{
+    uint32_t lsz = (blen < 128U) ? 1U : ((blen < 256U) ? 2U : 3U);
+    uint32_t off = 0U;
+    if((1U + lsz + blen) > cap) {
+        return 0U;
+    }
+    dst[off++] = tag;
+    if(blen < 128U) {
+        dst[off++] = (uint8_t)blen;
+    } else if(blen < 256U) {
+        dst[off++] = 0x81U;
+        dst[off++] = (uint8_t)blen;
+    } else {
+        dst[off++] = 0x82U;
+        dst[off++] = (uint8_t)(blen >> 8U);
+        dst[off++] = (uint8_t)(blen & 0xFFU);
+    }
+    if(blen > 0U) {
+        memcpy(&dst[off], body, blen);
+    }
+    return off + blen;
+}
+
+static uint32_t ocsp_der_int_u(uint8_t *dst, uint32_t cap, const uint8_t *be, uint32_t len)
+{
+    uint8_t tmp[68];
+    uint32_t off = 0U;
+    while((len > 1U) && (be[0] == 0x00U)) {
+        be += 1;
+        len -= 1U;
+    }
+    if((len + 1U) > sizeof(tmp)) {
+        return 0U;
+    }
+    if((be[0] & 0x80U) != 0U) {
+        tmp[off++] = 0x00U;
+    }
+    memcpy(&tmp[off], be, len);
+    off += len;
+    return ocsp_der_wrap(dst, cap, 0x02U, tmp, off);
+}
+
+static int ocsp_format_gtime(time_t t, uint8_t out[16])
+{
+    struct tm gm;
+#if defined(_WIN32)
+    if(gmtime_s(&gm, &t) != 0) { return 0; }
+#else
+    if(gmtime_r(&t, &gm) == NULL) { return 0; }
+#endif
+    return (snprintf((char *)out, 16U, "%04d%02d%02d%02d%02d%02dZ",
+                     gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday,
+                     gm.tm_hour, gm.tm_min, gm.tm_sec) == 15) ? 1 : 0;
+}
+
+static int ocsp_build_signed_ecdsa(const x509_certificate_t *leaf,
+                                   const x509_certificate_t *issuer,
+                                   const ecc_key_t *ca_key,
+                                   uint8_t *out, uint32_t cap, uint32_t *out_len)
+{
+    static const uint8_t oid_sha256[] = { 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U, 0x01U };
+    static const uint8_t oid_ecdsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U };
+    static const uint8_t oid_ocsp_basic[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x30U, 0x01U, 0x01U };
+    static const uint8_t der_null[] = { 0x05U, 0x00U };
+    uint8_t name_tlv[256];
+    uint32_t name_tlv_len = 0U;
+    uint8_t in_hash[32], ik_hash[32];
+    noxtls_sha_ctx_t sha;
+    ecdsa_signature_t ecdsa_sig;
+    uint8_t sig_seq[96], sig_der[100], sig_bits[104];
+    uint32_t s1 = 0U, s2 = 0U, sig_der_len = 0U;
+    uint8_t tmp1[512], tmp2[512], tbs_body[512], tbs_tlv[520];
+    uint8_t basic_body[768], basic_tlv[780], rb_body[800], rb_tlv[816], ocsp_body[832];
+    uint8_t gtime_this[16], gtime_next[16];
+    time_t now = time(NULL);
+    uint32_t off = 0U, n = 0U, tbs_tlv_len = 0U;
+
+    name_tlv_len = ocsp_der_wrap(name_tlv, (uint32_t)sizeof(name_tlv), 0x30U,
+                                 issuer->subject, issuer->subject_len);
+    if(name_tlv_len == 0U) { return 0; }
+    if((noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_update(&sha, name_tlv, name_tlv_len) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_finish(&sha, in_hash) != NOXTLS_RETURN_SUCCESS)) { return 0; }
+    if((noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_update(&sha, issuer->public_key, issuer->public_key_len) != NOXTLS_RETURN_SUCCESS) ||
+       (noxtls_sha256_finish(&sha, ik_hash) != NOXTLS_RETURN_SUCCESS)) { return 0; }
+    if((ocsp_format_gtime(now - 60, gtime_this) == 0) ||
+       (ocsp_format_gtime(now + 3600, gtime_next) == 0)) { return 0; }
+
+    off = 0U;
+    n = ocsp_der_wrap(&tmp1[off], (uint32_t)sizeof(tmp1) - off, 0x06U, oid_sha256, (uint32_t)sizeof(oid_sha256));
+    off += n;
+    memcpy(&tmp1[off], der_null, sizeof(der_null));
+    off += (uint32_t)sizeof(der_null);
+    {
+        uint8_t cid_body[256];
+        uint32_t coff = 0U;
+        coff += ocsp_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x30U, tmp1, off);
+        coff += ocsp_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, in_hash, 32U);
+        coff += ocsp_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, ik_hash, 32U);
+        coff += ocsp_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x02U,
+                              leaf->serial_number, leaf->serial_number_len);
+        off = 0U;
+        off += ocsp_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x30U, cid_body, coff);
+        tmp2[off++] = 0x80U;
+        tmp2[off++] = 0x00U;
+        off += ocsp_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x18U, gtime_this, 15U);
+        {
+            uint8_t nu_gt[32];
+            uint32_t nu_len = ocsp_der_wrap(nu_gt, (uint32_t)sizeof(nu_gt), 0x18U, gtime_next, 15U);
+            off += ocsp_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0xA0U, nu_gt, nu_len);
+        }
+    }
+    n = ocsp_der_wrap(tmp1, (uint32_t)sizeof(tmp1), 0x30U, tmp2, off);
+    n = ocsp_der_wrap(tmp2, (uint32_t)sizeof(tmp2), 0x30U, tmp1, n);
+    off = 0U;
+    off += ocsp_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0xA1U, name_tlv, name_tlv_len);
+    off += ocsp_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0x18U, gtime_this, 15U);
+    memcpy(&tbs_body[off], tmp2, n);
+    off += n;
+    tbs_tlv_len = ocsp_der_wrap(tbs_tlv, (uint32_t)sizeof(tbs_tlv), 0x30U, tbs_body, off);
+    if(tbs_tlv_len == 0U) { return 0; }
+
+    (void)noxtls_ecdsa_signature_init(&ecdsa_sig, 32U);
+    if(noxtls_ecdsa_sign(ca_key, tbs_tlv, tbs_tlv_len, &ecdsa_sig, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_ecdsa_signature_free(&ecdsa_sig);
+        return 0;
+    }
+    s1 = ocsp_der_int_u(sig_seq, (uint32_t)sizeof(sig_seq), ecdsa_sig.r, ecdsa_sig.size);
+    s2 = ocsp_der_int_u(&sig_seq[s1], (uint32_t)sizeof(sig_seq) - s1, ecdsa_sig.s, ecdsa_sig.size);
+    (void)noxtls_ecdsa_signature_free(&ecdsa_sig);
+    sig_der_len = ocsp_der_wrap(sig_der, (uint32_t)sizeof(sig_der), 0x30U, sig_seq, s1 + s2);
+    if((s1 == 0U) || (s2 == 0U) || (sig_der_len == 0U)) { return 0; }
+
+    off = 0U;
+    memcpy(&basic_body[off], tbs_tlv, tbs_tlv_len);
+    off += tbs_tlv_len;
+    {
+        uint8_t alg_body[16];
+        uint32_t aoff = ocsp_der_wrap(alg_body, (uint32_t)sizeof(alg_body), 0x06U,
+                                      oid_ecdsa_sha256, (uint32_t)sizeof(oid_ecdsa_sha256));
+        off += ocsp_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x30U, alg_body, aoff);
+    }
+    sig_bits[0] = 0x00U;
+    memcpy(&sig_bits[1], sig_der, sig_der_len);
+    off += ocsp_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x03U, sig_bits, sig_der_len + 1U);
+    {
+        uint32_t basic_len = ocsp_der_wrap(basic_tlv, (uint32_t)sizeof(basic_tlv), 0x30U, basic_body, off);
+        uint32_t rboff = 0U;
+        uint32_t rb_seq_len = 0U;
+        uint32_t ocsp_off = 0U;
+        rboff += ocsp_der_wrap(&rb_body[rboff], (uint32_t)sizeof(rb_body) - rboff, 0x06U,
+                               oid_ocsp_basic, (uint32_t)sizeof(oid_ocsp_basic));
+        rboff += ocsp_der_wrap(&rb_body[rboff], (uint32_t)sizeof(rb_body) - rboff, 0x04U, basic_tlv, basic_len);
+        rb_seq_len = ocsp_der_wrap(rb_tlv, (uint32_t)sizeof(rb_tlv), 0x30U, rb_body, rboff);
+        ocsp_body[ocsp_off++] = 0x0AU;
+        ocsp_body[ocsp_off++] = 0x01U;
+        ocsp_body[ocsp_off++] = 0x00U;
+        ocsp_off += ocsp_der_wrap(&ocsp_body[ocsp_off], (uint32_t)sizeof(ocsp_body) - ocsp_off,
+                                  0xA0U, rb_tlv, rb_seq_len);
+        *out_len = ocsp_der_wrap(out, cap, 0x30U, ocsp_body, ocsp_off);
+        return (*out_len > 0U) ? 1 : 0;
+    }
+}
+
 static int t_ocsp_stapling(void)
 {
-    static const uint8_t ocsp[] = { 0x30, 0x03, 0x0A, 0x01, 0x00 };
+    static const uint8_t oid_ec_pk[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x02U, 0x01U };
+    static const uint8_t oid_ecdsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U };
+    static const uint8_t ca_serial[] = { 0x01U, 0x01U };
+    static const uint8_t leaf_serial[] = { 0x01U, 0x02U };
+    static const uint8_t *const leaf_san[1] = { (const uint8_t *)"server.test" };
+    uint8_t ca_dn[64], leaf_dn[64];
+    uint32_t ca_dn_len = 0U, leaf_dn_len = 0U;
+    uint8_t ca_der[1024], leaf_der[1024];
+    uint32_t ca_der_len = 0U, leaf_der_len = 0U;
+    uint8_t ocsp[1024];
+    uint32_t ocsp_len = 0U;
+    ecc_key_t ca_key;
+    x509_certificate_t ca_cert, leaf_cert;
+    const uint8_t *trust_ders[1];
+    uint32_t trust_lens[1];
+    const uint8_t *chain_ders[1];
+    uint32_t chain_lens[1];
     lb_pair_t pair;
     lb_cfg_t cfg;
     const uint8_t *got = NULL;
     uint32_t got_len = 0U;
     size_t base;
 
-    LB_RUN(lb_trust_ec_root());
+    LB_CHECK_OK(noxtls_x509_dn_from_cn((const uint8_t *)"OCSP Loopback CA", ca_dn, (uint32_t)sizeof(ca_dn), &ca_dn_len));
+    LB_CHECK_OK(noxtls_x509_dn_from_cn((const uint8_t *)"ocsp.test", leaf_dn, (uint32_t)sizeof(leaf_dn), &leaf_dn_len));
+    LB_CHECK_OK(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(
+        ca_serial, (uint32_t)sizeof(ca_serial), ca_dn, ca_dn_len, ca_dn, ca_dn_len,
+        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z",
+        oid_ec_pk, (uint32_t)sizeof(oid_ec_pk), lb_ec_csr_point, lb_ec_csr_point_len,
+        oid_ecdsa_sha256, (uint32_t)sizeof(oid_ecdsa_sha256), lb_ec_csr_key, lb_ec_csr_key_len,
+        NOXTLS_HASH_SHA_256, NULL, 0U,
+        (uint16_t)(X509_KEY_USAGE_KEY_CERT_SIGN | X509_KEY_USAGE_DIGITAL_SIGNATURE), 1, 0, 0U,
+        NULL, 0U, ca_der, (uint32_t)sizeof(ca_der), &ca_der_len));
+    LB_CHECK_OK(noxtls_x509_certificate_generate_self_signed_with_extensions_ex(
+        leaf_serial, (uint32_t)sizeof(leaf_serial), ca_dn, ca_dn_len, leaf_dn, leaf_dn_len,
+        (const uint8_t *)"250101000000Z", (const uint8_t *)"491231235959Z",
+        oid_ec_pk, (uint32_t)sizeof(oid_ec_pk), lb_ec_server_point, lb_ec_server_point_len,
+        oid_ecdsa_sha256, (uint32_t)sizeof(oid_ecdsa_sha256), lb_ec_csr_key, lb_ec_csr_key_len,
+        NOXTLS_HASH_SHA_256, leaf_san, 1U,
+        (uint16_t)X509_KEY_USAGE_DIGITAL_SIGNATURE, 0, X509_BC_PATH_LEN_ABSENT, X509_EKU_SERVER_AUTH,
+        NULL, 0U, leaf_der, (uint32_t)sizeof(leaf_der), &leaf_der_len));
+
+    trust_ders[0] = ca_der;
+    trust_lens[0] = ca_der_len;
+    LB_RUN(lb_trust_set(trust_ders, trust_lens, 1U));
     base = lb_alloc_live_bytes();
+
+    memset(&ca_key, 0, sizeof(ca_key));
+    {
+        x509_private_key_t pk;
+        (void)noxtls_x509_private_key_init(&pk);
+        LB_CHECK_OK(noxtls_x509_private_key_parse_der(&pk, lb_ec_csr_key, lb_ec_csr_key_len));
+        LB_CHECK_OK(noxtls_x509_private_key_to_ecc_key(&pk, &ca_key));
+        (void)noxtls_x509_private_key_free(&pk);
+    }
+    (void)noxtls_x509_certificate_init(&ca_cert);
+    (void)noxtls_x509_certificate_init(&leaf_cert);
+    LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&ca_cert, ca_der, ca_der_len));
+    LB_CHECK_OK(noxtls_x509_certificate_parse_der_nocopy(&leaf_cert, leaf_der, leaf_der_len));
+    LB_CHECK(ocsp_build_signed_ecdsa(&leaf_cert, &ca_cert, &ca_key, ocsp, (uint32_t)sizeof(ocsp), &ocsp_len) != 0);
+    (void)noxtls_x509_certificate_free(&leaf_cert);
+    (void)noxtls_x509_certificate_free(&ca_cert);
+    (void)noxtls_ecc_key_free(&ca_key);
+
     lb_cfg_default(&cfg, LB_PROTO_TLS12);
+    cfg.send_chain = 0;
     LB_RUN(lb_pair_init(&pair, &cfg));
+    pair.server.t12->server_cert = leaf_der;
+    pair.server.t12->server_cert_len = leaf_der_len;
+    noxtls_tls12_set_server_ecdsa_leaf_certificate(pair.server.t12, leaf_der, leaf_der_len);
+    chain_ders[0] = ca_der;
+    chain_lens[0] = ca_der_len;
+    noxtls_tls12_set_server_certificate_chain(pair.server.t12, chain_ders, chain_lens, 1U);
     noxtls_tls12_set_client_request_ocsp_status(pair.client.t12, 1);
-    noxtls_tls12_set_server_ocsp_response(pair.server.t12, ocsp, (uint32_t)sizeof(ocsp));
+    noxtls_tls12_set_server_ocsp_response(pair.server.t12, ocsp, ocsp_len);
     LB_RUN(lb_pair_handshake(&pair));
     LB_CHECK_OK(noxtls_tls12_get_peer_ocsp_response(pair.client.t12, &got, &got_len));
-    LB_CHECK_EQ(got_len, sizeof(ocsp));
-    LB_CHECK(memcmp(got, ocsp, sizeof(ocsp)) == 0);
+    LB_CHECK_EQ(got_len, ocsp_len);
+    LB_CHECK(memcmp(got, ocsp, ocsp_len) == 0);
     LB_RUN(small_exchange(&pair));
     lb_pair_free(&pair);
     return lb_expect_no_leak(base, "ocsp");

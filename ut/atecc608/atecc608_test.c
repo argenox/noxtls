@@ -49,11 +49,14 @@ typedef struct
     uint32_t sign_calls;
     uint32_t keygen_calls;
     uint32_t ecdh_calls;
+    uint32_t ecdh_release_calls;
+    uint16_t last_released_key_id;
     uint32_t random_calls;
     uint32_t pub_calls;
     int fail_sign;
     int fail_keygen;
     int fail_ecdh;
+    int force_zero_ecdh;
     int fail_random;
     int fail_pub;
     int force_rs;
@@ -151,6 +154,10 @@ static int fake_ecdh(void *dev, uint16_t id, const uint8_t peer[64], uint8_t sec
     if ((c->fail_ecdh != 0) || (id < FAKE_EPH_FIRST) || (idx >= FAKE_EPH_COUNT) || (c->eph_valid[idx] == 0U)) {
         return -1;
     }
+    if (c->force_zero_ecdh != 0) {
+        memset(secret, 0, 32U);
+        return 0;
+    }
 
     if (noxtls_ecc_point_init(&pt, 32U) != NOXTLS_RETURN_SUCCESS) {
         return -1;
@@ -159,6 +166,14 @@ static int fake_ecdh(void *dev, uint16_t id, const uint8_t peer[64], uint8_t sec
     memcpy(pt.x, peer, 32U);
     memcpy(pt.y, &peer[32], 32U);
     return (noxtls_ecdh_compute_shared_secret(&c->eph[idx], &pt, secret, &len) == NOXTLS_RETURN_SUCCESS) ? 0 : -1;
+}
+
+static void fake_ecdh_release(void *dev, uint16_t key_id)
+{
+    fake_chip_t *c = (fake_chip_t *)dev;
+
+    c->ecdh_release_calls++;
+    c->last_released_key_id = key_id;
 }
 
 static int fake_random(void *dev, uint8_t *out, uint32_t len)
@@ -210,6 +225,7 @@ static int chip_setup(int register_ecdhe)
     g_backend.sign_digest = fake_sign;
     g_backend.ecdh_keygen = fake_keygen;
     g_backend.ecdh = fake_ecdh;
+    g_backend.ecdh_release = fake_ecdh_release;
     g_backend.random = fake_random;
     LB_CHECK_OK(noxtls_atecc608_provider_init(&g_prov, &g_backend, ids, 2U));
     noxtls_atecc608_key_init(&g_server_handle, &g_backend, 0U);
@@ -851,6 +867,81 @@ static int t_e2e_tls13_chip_keygen_failure(void) { return chip_failure_case(LB_P
 static int t_e2e_tls12_chip_sign_failure(void) { return chip_failure_case(LB_PROTO_TLS12, 1, 0); }
 static int t_e2e_tls12_chip_keygen_failure(void) { return chip_failure_case(LB_PROTO_TLS12, 0, 1); }
 
+static int t_round2_ecdh_zero_secret_and_slot_release(void)
+{
+    const noxtls_crypto_provider_t *prov;
+    noxtls_crypto_key_handle_t h1 = NULL;
+    noxtls_crypto_key_handle_t h2 = NULL;
+    uint8_t pub[64];
+    uint8_t secret[32];
+    uint8_t zero[32];
+    uint32_t pub_len = sizeof(pub);
+    uint32_t secret_len = sizeof(secret);
+    ecc_key_t peer;
+    uint8_t peer_xy[64];
+
+    LB_RUN(chip_setup_unit(0));
+    memset(zero, 0, sizeof(zero));
+    memset(&peer, 0, sizeof(peer));
+    LB_CHECK_OK(noxtls_ecc_key_generate(&peer, NOXTLS_ECC_SECP256R1));
+    memcpy(peer_xy, peer.Q.x, 32U);
+    memcpy(&peer_xy[32], peer.Q.y, 32U);
+    prov = noxtls_atecc608_provider_get(&g_prov);
+
+    /* NX-B54: failed ecdh_keygen must release its claimed slot so slots are never leaked. */
+    g_chip.fail_keygen = 1;
+    LB_CHECK_EQ(prov->ops->ecdh_keygen(prov->ctx, 23U, &h1, pub, &pub_len), NOXTLS_RETURN_FAILED);
+    g_chip.fail_keygen = 0;
+    pub_len = sizeof(pub);
+    LB_CHECK_OK(prov->ops->ecdh_keygen(prov->ctx, 23U, &h1, pub, &pub_len));
+    pub_len = sizeof(pub);
+    LB_CHECK_OK(prov->ops->ecdh_keygen(prov->ctx, 23U, &h2, pub, &pub_len));
+
+    /* NX-B54: all-zero ECDH output from chip must be rejected and wiped. */
+    memset(secret, 0xA5, sizeof(secret));
+    g_chip.force_zero_ecdh = 1;
+    secret_len = sizeof(secret);
+    LB_CHECK_EQ(prov->ops->ecdh_shared(prov->ctx, h1, peer_xy, 64U, secret, &secret_len), NOXTLS_RETURN_FAILED);
+    LB_CHECK(memcmp(secret, zero, sizeof(secret)) == 0);
+    g_chip.force_zero_ecdh = 0;
+
+    /* NX-B54: backend ECDH failure must wipe caller secret buffer. */
+    memset(secret, 0x5A, sizeof(secret));
+    g_chip.fail_ecdh = 1;
+    secret_len = sizeof(secret);
+    LB_CHECK_EQ(prov->ops->ecdh_shared(prov->ctx, h1, peer_xy, 64U, secret, &secret_len), NOXTLS_RETURN_FAILED);
+    LB_CHECK(memcmp(secret, zero, sizeof(secret)) == 0);
+    g_chip.fail_ecdh = 0;
+
+    /* NX-B54: ecdh_release invokes backend ecdh_release hook once per active slot (TempKey wake cleanup). */
+    g_chip.ecdh_release_calls = 0U;
+    prov->ops->ecdh_release(prov->ctx, h1);
+    LB_CHECK_EQ(g_chip.ecdh_release_calls, 1U);
+    /* Second release of an already-released handle must NOT double-invoke backend ecdh_release. */
+    prov->ops->ecdh_release(prov->ctx, h1);
+    LB_CHECK_EQ(g_chip.ecdh_release_calls, 1U);
+    prov->ops->ecdh_release(prov->ctx, h2);
+    LB_CHECK_EQ(g_chip.ecdh_release_calls, 2U);
+
+#if NOXTLS_FEATURE_ATECC608_ENTROPY
+    /* NX-B54: failed chip RNG wipes caller entropy buffer. */
+    {
+        uint8_t ent[32];
+
+        noxtls_atecc608_set_entropy_backend(&g_backend);
+        memset(ent, 0xCC, sizeof(ent));
+        g_chip.fail_random = 1;
+        LB_CHECK_EQ(noxtls_drbg_entropy_accel_port(ent, sizeof(ent)), NOXTLS_RETURN_FAILED);
+        LB_CHECK(memcmp(ent, zero, sizeof(ent)) == 0);
+        g_chip.fail_random = 0;
+    }
+#endif
+
+    (void)noxtls_ecc_key_free(&peer);
+    chip_teardown();
+    return 0;
+}
+
 static const lb_test_case_t k_cases[] = {
     { "atecc608_provider_init_args", t_provider_init_args },
     { "atecc608_provider_sign_hashes", t_provider_sign_hashes },
@@ -860,6 +951,7 @@ static const lb_test_case_t k_cases[] = {
     { "atecc608_opaque_table_limits", t_opaque_table_limits },
     { "atecc608_bound_key_ecdh_in_chip", t_bound_key_does_ecdh_in_the_chip },
     { "atecc608_ecdhe_generation_p256_only", t_tls_ecdhe_generation_uses_the_chip_for_p256_only },
+    { "atecc608_r2_zero_ecdh_and_slot_release", t_round2_ecdh_zero_secret_and_slot_release },
 #if NOXTLS_FEATURE_ATECC608_ENTROPY
     { "atecc608_entropy_port", t_entropy_port },
 #endif

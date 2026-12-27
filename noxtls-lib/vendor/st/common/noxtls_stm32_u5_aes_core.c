@@ -143,6 +143,42 @@ noxtls_return_t noxtls_stm32_u5_gcm_decrypt(const uint8_t *key,
 static uintptr_t g_aes_base;
 static uintptr_t g_rcc_base;
 static uint8_t g_aes_ready;
+static volatile uint32_t s_u5_aes_busy;
+
+/* Select Secure vs Non-Secure peripheral aliases strictly by execution state.
+ * Never access 0x5xxxxxxx Secure aliases when executing in Non-Secure state,
+ * as ARMv8-M TrustZone raises an immediate SecureFault / HardFault. */
+#if defined(NOXTLS_STM32_U5_NONSECURE) && (NOXTLS_STM32_U5_NONSECURE != 0)
+#define NOXTLS_U5_ALLOW_SECURE_ALIAS 0
+#elif defined(NOXTLS_STM32_U5_SECURE) && (NOXTLS_STM32_U5_SECURE != 0)
+#define NOXTLS_U5_ALLOW_SECURE_ALIAS 1
+#elif defined(__ARM_FEATURE_CMSE) && (__ARM_FEATURE_CMSE == 3)
+#define NOXTLS_U5_ALLOW_SECURE_ALIAS 1
+#else
+#define NOXTLS_U5_ALLOW_SECURE_ALIAS 0
+#endif
+
+static int noxtls_u5_aes_try_lock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (__atomic_exchange_n(&s_u5_aes_busy, 1u, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+#else
+    if(s_u5_aes_busy != 0u) {
+        return 0;
+    }
+    s_u5_aes_busy = 1u;
+    return 1;
+#endif
+}
+
+static void noxtls_u5_aes_unlock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&s_u5_aes_busy, 0u, __ATOMIC_RELEASE);
+#else
+    s_u5_aes_busy = 0u;
+#endif
+}
 
 static uint32_t noxtls_u5_load_be32(const uint8_t *src)
 {
@@ -168,6 +204,7 @@ static void noxtls_u5_store_le32(uint8_t *dst, uint32_t val)
     dst[3] = (uint8_t)(val >> 24);
 }
 
+#if NOXTLS_U5_ALLOW_SECURE_ALIAS
 static int noxtls_u5_tzen_enabled(void)
 {
     uint32_t optr = NOXTLS_U5_REG32(NOXTLS_U5_FLASH_OPTR_NS);
@@ -177,6 +214,7 @@ static int noxtls_u5_tzen_enabled(void)
     optr = NOXTLS_U5_REG32(NOXTLS_U5_FLASH_OPTR_S);
     return ((optr & NOXTLS_U5_FLASH_OPTR_TZEN) != 0u) ? 1 : 0;
 }
+#endif
 
 static void noxtls_u5_rcc_enable_aes(uintptr_t rcc_base)
 {
@@ -213,7 +251,8 @@ static void noxtls_u5_aes_enable_clock(void)
         return;
     }
 
-    /* Always poke NS RCC; also poke S RCC when TZEN may be set. */
+#if NOXTLS_U5_ALLOW_SECURE_ALIAS
+    /* Executing in Secure state: probe S alias when TZEN=1, else NS alias. */
     noxtls_u5_rcc_enable_aes(NOXTLS_U5_RCC_BASE_NS);
     if(noxtls_u5_tzen_enabled() != 0) {
         noxtls_u5_rcc_enable_aes(NOXTLS_U5_RCC_BASE_S);
@@ -227,7 +266,6 @@ static void noxtls_u5_aes_enable_clock(void)
         g_aes_base = (uintptr_t)NOXTLS_U5_AES_BASE_NS;
         g_rcc_base = (uintptr_t)NOXTLS_U5_RCC_BASE_NS;
     } else {
-        /* Last resort: prefer S alias under TZEN, else NS. */
         if(noxtls_u5_tzen_enabled() != 0) {
             g_aes_base = (uintptr_t)NOXTLS_U5_AES_BASE_S;
             g_rcc_base = (uintptr_t)NOXTLS_U5_RCC_BASE_S;
@@ -236,6 +274,13 @@ static void noxtls_u5_aes_enable_clock(void)
             g_rcc_base = (uintptr_t)NOXTLS_U5_RCC_BASE_NS;
         }
     }
+#else
+    /* Non-Secure / default execution state: strictly use Non-Secure aliases only. */
+    noxtls_u5_rcc_enable_aes(NOXTLS_U5_RCC_BASE_NS);
+    (void)noxtls_u5_aes_probe_base(NOXTLS_U5_AES_BASE_NS);
+    g_aes_base = (uintptr_t)NOXTLS_U5_AES_BASE_NS;
+    g_rcc_base = (uintptr_t)NOXTLS_U5_RCC_BASE_NS;
+#endif
 
     (void)g_rcc_base;
     g_aes_ready = 1u;
@@ -377,6 +422,10 @@ static noxtls_return_t noxtls_u5_aes_process_block(const uint8_t *key,
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
+    if(noxtls_u5_aes_try_lock() == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
     noxtls_u5_aes_enable_clock();
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) = 0u;
     noxtls_u5_clear_ccf();
@@ -384,6 +433,7 @@ static noxtls_return_t noxtls_u5_aes_process_block(const uint8_t *key,
     rc = noxtls_u5_load_key(key, key_bytes);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_u5_clear_key_regs();
+        noxtls_u5_aes_unlock();
         return rc;
     }
 
@@ -394,6 +444,7 @@ static noxtls_return_t noxtls_u5_aes_process_block(const uint8_t *key,
         NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) = cr | NOXTLS_U5_AES_CR_EN;
         if(noxtls_u5_wait_ccf() == 0) {
             noxtls_u5_clear_key_regs();
+            noxtls_u5_aes_unlock();
             return NOXTLS_RETURN_TIMEOUT;
         }
         noxtls_u5_clear_ccf();
@@ -411,8 +462,9 @@ static noxtls_return_t noxtls_u5_aes_process_block(const uint8_t *key,
     noxtls_u5_write_block_le(data);
     rc = noxtls_u5_read_block_le(output);
     noxtls_u5_clear_key_regs();
+    noxtls_u5_aes_unlock();
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        memset(output, 0, 16u);
+        noxtls_secure_zero(output, 16u);
     }
     return rc;
 }
@@ -454,6 +506,10 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
+    if(noxtls_u5_aes_try_lock() == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
     noxtls_u5_aes_enable_clock();
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) = 0u;
     noxtls_u5_clear_ccf();
@@ -467,8 +523,7 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
 
     rc = noxtls_u5_load_key(key, key_bytes);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        noxtls_u5_clear_key_regs();
-        return rc;
+        goto fail_hw;
     }
 
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_IVR0_OFF + 12u) = noxtls_u5_load_be32(nonce);
@@ -478,8 +533,8 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
 
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) |= NOXTLS_U5_AES_CR_EN;
     if(noxtls_u5_wait_ccf() == 0) {
-        noxtls_u5_clear_key_regs();
-        return NOXTLS_RETURN_TIMEOUT;
+        rc = NOXTLS_RETURN_TIMEOUT;
+        goto fail_hw;
     }
     noxtls_u5_clear_ccf();
 
@@ -494,8 +549,8 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
     for(i = 0u; i < aad_len; i += 16u) {
         noxtls_u5_write_block_le(aad + i);
         if(noxtls_u5_wait_ccf() == 0) {
-            noxtls_u5_clear_key_regs();
-            return NOXTLS_RETURN_TIMEOUT;
+            rc = NOXTLS_RETURN_TIMEOUT;
+            goto fail_hw;
         }
         noxtls_u5_clear_ccf();
     }
@@ -505,8 +560,7 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
         noxtls_u5_write_block_le(input + i);
         rc = noxtls_u5_read_block_le(output + i);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_u5_clear_key_regs();
-            return rc;
+            goto fail_hw;
         }
     }
 
@@ -516,15 +570,27 @@ static noxtls_return_t noxtls_u5_gcm_process(const uint8_t *key,
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) = cr;
 
     /* With DATATYPE_8B, length words are little-endian bit counts. */
-    bits = (uint64_t)aad_len * 8u;
+    bits = (uint64_t)aad_len * 8ULL;
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_DINR_OFF) = (uint32_t)(bits >> 32);
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_DINR_OFF) = (uint32_t)bits;
-    bits = (uint64_t)input_len * 8u;
+    bits = (uint64_t)input_len * 8ULL;
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_DINR_OFF) = (uint32_t)(bits >> 32);
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_DINR_OFF) = (uint32_t)bits;
 
     rc = noxtls_u5_read_block_le(out_tag);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        goto fail_hw;
+    }
     noxtls_u5_clear_key_regs();
+    noxtls_u5_aes_unlock();
+    return NOXTLS_RETURN_SUCCESS;
+
+fail_hw:
+    noxtls_u5_clear_key_regs();
+    noxtls_u5_aes_unlock();
+    if((output != NULL) && (input_len != 0u)) {
+        noxtls_secure_zero(output, (size_t)input_len);
+    }
     return rc;
 }
 
@@ -584,6 +650,8 @@ noxtls_return_t noxtls_stm32_u5_gcm_decrypt(const uint8_t *key,
             }
             rc = NOXTLS_RETURN_BAD_DATA;
         }
+    } else if((rc != NOXTLS_RETURN_NOT_SUPPORTED) && (plaintext != NULL) && (ciphertext_len != 0U)) {
+        noxtls_secure_zero(plaintext, (size_t)ciphertext_len);
     }
     noxtls_secure_zero(computed_tag, sizeof(computed_tag));
     return rc;

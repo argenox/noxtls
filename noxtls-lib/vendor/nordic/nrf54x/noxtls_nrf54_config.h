@@ -51,7 +51,7 @@
  *        then call noxtls_nrf54_cracen_irq_handler(). Host builds use 0.
  */
 #ifndef NOXTLS_NRF54_CONFIG_DEFINE_VECTOR
-#if defined(__ARM_ARCH)
+#if defined(__ARM_ARCH) && !defined(__aarch64__)
 #define NOXTLS_NRF54_CONFIG_DEFINE_VECTOR   1
 #else
 #define NOXTLS_NRF54_CONFIG_DEFINE_VECTOR   0

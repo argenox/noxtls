@@ -249,6 +249,9 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
     if(block_count == 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
+    if(block_count > (UINT32_MAX / NOXTLS_AES_BLOCK_LENGTH)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
     return noxtls_aes_accel_esp_ecb(key, input, output, block_count, type, ESP_AES_ENCRYPT);
 #else
     (void)key;

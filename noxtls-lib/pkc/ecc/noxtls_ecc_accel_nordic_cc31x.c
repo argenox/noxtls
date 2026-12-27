@@ -510,8 +510,17 @@ static int cc312_validate_point(uint32_t x, uint32_t y)
 
 static int cc312_is_p256(const ecc_curve_params_t *curve)
 {
-    return curve != NULL && curve->size == CC312_P256_BYTES && curve->p != NULL &&
-           memcmp(curve->p, s_p256_prime, sizeof(s_p256_prime)) == 0;
+    const ecc_curve_params_t *ref = noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1);
+    return curve != NULL && ref != NULL && curve->size == CC312_P256_BYTES &&
+           (curve->n_size == 0u || curve->n_size == CC312_P256_BYTES) &&
+           curve->p != NULL && curve->a != NULL && curve->b != NULL && curve->n != NULL &&
+           curve->G.size == CC312_P256_BYTES &&
+           memcmp(curve->p, ref->p, CC312_P256_BYTES) == 0 &&
+           memcmp(curve->a, ref->a, CC312_P256_BYTES) == 0 &&
+           memcmp(curve->b, ref->b, CC312_P256_BYTES) == 0 &&
+           memcmp(curve->n, ref->n, CC312_P256_BYTES) == 0 &&
+           memcmp(curve->G.x, ref->G.x, CC312_P256_BYTES) == 0 &&
+           memcmp(curve->G.y, ref->G.y, CC312_P256_BYTES) == 0;
 }
 
 int noxtls_ecc_accel_is_ready(void) { return s_cc312_ready != 0u; }
@@ -538,10 +547,6 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
 
     if(result == NULL || scalar == NULL || point == NULL || !cc312_is_p256(curve) ||
        point->size != CC312_P256_BYTES) return NOXTLS_RETURN_NOT_SUPPORTED;
-    s_cc312_last_stage = 1u;
-    s_cc312_last_status = 0u;
-    s_cc312_input_echo_ok = 0u;
-    s_cc312_fault = 0u;
     memset(blinded, 0, sizeof(blinded));
     memset(entropy, 0, sizeof(entropy));
 
@@ -553,6 +558,11 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
     noxtls_secure_zero(entropy, sizeof(entropy));
 
     if(!noxtls_nordic_crypto_try_acquire()) goto cleanup_stack;
+    /* All s_cc312_* globals are mutated strictly while holding the crypto lock. */
+    s_cc312_last_stage = 1u;
+    s_cc312_last_status = 0u;
+    s_cc312_input_echo_ok = 0u;
+    s_cc312_fault = 0u;
     s_cc312_last_stage = 2u;
     if(!cc312_init()) goto cleanup_hw;
     s_cc312_last_stage = 3u;
@@ -629,12 +639,12 @@ cleanup_hw:
     cc312_clear_sram();
     *cc312_reg(CC312_PKA_CLOCK_OFF) = 0u;
     if(rc != NOXTLS_RETURN_SUCCESS) s_cc312_ready = 0u;
+    s_cc312_last_rc = rc;
     noxtls_nordic_crypto_release();
 cleanup_stack:
     noxtls_secure_zero(blinded, sizeof(blinded));
     noxtls_secure_zero(entropy, sizeof(entropy));
     noxtls_secure_zero(echo_x, sizeof(echo_x));
     noxtls_secure_zero(echo_y, sizeof(echo_y));
-    s_cc312_last_rc = rc;
     return rc;
 }

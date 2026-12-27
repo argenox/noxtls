@@ -31,6 +31,14 @@ function(noxtls_lb_add_suite exe source)
     endforeach()
 endfunction()
 
+if(NOXTLS_CFG_FEATURE_TLS13 AND NOXTLS_CFG_FEATURE_HQC)
+    set(_hqc_cases tls13_hqc_key_exchange)
+    if(NOXTLS_CFG_FEATURE_DTLS)
+        list(APPEND _hqc_cases dtls13_hqc_key_exchange)
+    endif()
+    noxtls_lb_add_suite(hqc_loopback_test hqc_loopback_test.c ${_hqc_cases})
+endif()
+
 if(NOXTLS_CFG_FEATURE_TLS13)
     noxtls_lb_add_suite(tls13_loopback_test tls13_loopback_test.c
         tls13_x25519_aes128gcm
@@ -155,6 +163,7 @@ if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13 AND NOT NOXTLS_CONFIG_S
         unified_allow_bad_suite
         unified_allow_bad_sig
         unified_handshake_reentry_after_want_write
+        unified_r2_policy_and_version_floor
     )
 endif()
 
@@ -162,6 +171,7 @@ endif()
 if(NOXTLS_CFG_FEATURE_DTLS AND NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13)
     noxtls_lb_add_suite(tls13_hardening_test tls13_hardening_test.c
         tls13_mtls_empty_trust_store
+        tls13_mtls_client_auth_eku
         tls12_mtls_empty_trust_store
         tls12_session_stores_clear
         tls13_record_size_limit_minimum
@@ -171,6 +181,14 @@ if(NOXTLS_CFG_FEATURE_DTLS AND NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_T
         tls13_provider_certificate_verify
         tls13_short_client_hello
         dtls13_unauthenticated_datagrams
+        tls13_r2_early_data_optin_and_replay
+        tls13_r2_plaintext_alert_and_empty_records
+        tls13_r2_nst_role_and_validation
+        tls13_r2_mtls_resumption_binding
+        tls13_r2_server_hello_validation
+        tls13_r2_record_seq_and_aead_limits
+        tls13_r2_alpn_and_extensions_strict
+        dtls13_r2_cid_epoch_and_stateless
     )
 endif()
 
@@ -261,6 +279,14 @@ if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS13)
         unified_no_tls12_retry_after_tls13_failure
         dtls12_accept_idle_returns
         tls12_downgrade_canary_rejected
+        tls12_ccs_rejects_pre_ccs_appdata_and_handles_alert
+        tls12_abbreviated_resume_param_mismatch_fatal
+        tls12_server_resume_sni_suite_ems_policy
+        tls12_ocsp_verification_policy
+        tls12_reneg_cipher_switch_and_encrypted_alerts
+        tls12_mtls_custom_policy_enforces_client_auth_eku
+        tls12_ch_ext_budget_sh_strict_and_no_unsigned_ske
+        tls12_unknown_suite_and_post_hs_handshake_rejected
     )
 endif()
 

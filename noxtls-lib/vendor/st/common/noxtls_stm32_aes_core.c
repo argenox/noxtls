@@ -7,7 +7,7 @@
 * Summary: In-house STM32 AES register-level backend helpers.
 *****************************************************************************/
 
-#include "vendor/st/common/noxtls_stm32_aes_core.h"
+#include "noxtls_stm32_aes_core.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -19,6 +19,30 @@ typedef struct
 {
     uintptr_t aes_base;
 } noxtls_stm32_aes_family_cfg_t;
+
+static volatile uint32_t s_stm32_cryp_busy;
+
+int noxtls_stm32_cryp_try_lock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (__atomic_exchange_n(&s_stm32_cryp_busy, 1u, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+#else
+    if(s_stm32_cryp_busy != 0u) {
+        return 0;
+    }
+    s_stm32_cryp_busy = 1u;
+    return 1;
+#endif
+}
+
+void noxtls_stm32_cryp_unlock(void)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&s_stm32_cryp_busy, 0u, __ATOMIC_RELEASE);
+#else
+    s_stm32_cryp_busy = 0u;
+#endif
+}
 
 #define NOXTLS_STM32_H7_RCC_AHB2ENR       0x580244DCu
 #define NOXTLS_STM32_H7_RCC_AHB2RSTR      0x5802447Cu
@@ -82,7 +106,7 @@ static void noxtls_stm32_aes_enable_clock(noxtls_stm32_accel_family_t family)
     h7_cryp_ready = 1u;
 }
 
-int noxtls_stm32_cryp_ip_present(noxtls_stm32_accel_family_t family)
+static int noxtls_stm32_cryp_ip_present_locked(noxtls_stm32_accel_family_t family)
 {
     /* 0=unknown, 1=present, -1=absent. F2/F4/F7 share the classic map. */
     static int8_t classic_state;
@@ -115,6 +139,18 @@ int noxtls_stm32_cryp_ip_present(noxtls_stm32_accel_family_t family)
     NOXTLS_STM32_REG32(base + NOXTLS_STM32_AES_K0LR_OFF) = 0u;
     *state = (readback == marker) ? (int8_t)1 : (int8_t)-1;
     return (*state > 0) ? 1 : 0;
+}
+
+int noxtls_stm32_cryp_ip_present(noxtls_stm32_accel_family_t family)
+{
+    int present;
+
+    if(noxtls_stm32_cryp_try_lock() == 0) {
+        return 0;
+    }
+    present = noxtls_stm32_cryp_ip_present_locked(family);
+    noxtls_stm32_cryp_unlock();
+    return present;
 }
 
 static int noxtls_stm32_aes_wait_flag(uintptr_t aes_base, uint32_t mask, uint32_t value)
@@ -263,11 +299,16 @@ static noxtls_return_t noxtls_stm32_aes_process_block(noxtls_stm32_accel_family_
         return rc;
     }
 
+    if(noxtls_stm32_cryp_try_lock() == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
     if((family == NOXTLS_STM32_ACCEL_F2) ||
        (family == NOXTLS_STM32_ACCEL_F4) ||
        (family == NOXTLS_STM32_ACCEL_F7) ||
        (family == NOXTLS_STM32_ACCEL_H7)) {
-        if(noxtls_stm32_cryp_ip_present(family) == 0) {
+        if(noxtls_stm32_cryp_ip_present_locked(family) == 0) {
+            noxtls_stm32_cryp_unlock();
             return NOXTLS_RETURN_NOT_SUPPORTED;
         }
     }
@@ -324,6 +365,7 @@ static noxtls_return_t noxtls_stm32_aes_process_block(noxtls_stm32_accel_family_
     for(i = 0u; i < NOXTLS_STM32_WORDS_PER_BLOCK; i += 1U) {
         if(noxtls_stm32_aes_wait_flag(cfg.aes_base, NOXTLS_STM32_AES_SR_IFNF, NOXTLS_STM32_AES_SR_IFNF) == 0) {
             noxtls_stm32_aes_clear_key_regs(cfg.aes_base);
+            noxtls_stm32_cryp_unlock();
             return NOXTLS_RETURN_TIMEOUT;
         }
         NOXTLS_STM32_REG32(cfg.aes_base + NOXTLS_STM32_AES_DIN_OFF) = noxtls_load_be32(&data[(i * 4u)]);
@@ -334,7 +376,8 @@ static noxtls_return_t noxtls_stm32_aes_process_block(noxtls_stm32_accel_family_
             noxtls_stm32_aes_clear_key_regs(cfg.aes_base);
             /* SECURITY (NX-17): never leave a partially written block in the caller's
              * buffer on timeout; a half-transformed block must not be used or leaked. */
-            (void)memset(output, 0, NOXTLS_STM32_WORDS_PER_BLOCK * 4u);
+            noxtls_secure_zero(output, NOXTLS_STM32_WORDS_PER_BLOCK * 4u);
+            noxtls_stm32_cryp_unlock();
             return NOXTLS_RETURN_TIMEOUT;
         }
         noxtls_store_be32(&output[(i * 4u)], NOXTLS_STM32_REG32(cfg.aes_base + NOXTLS_STM32_AES_DOUT_OFF));
@@ -344,10 +387,12 @@ static noxtls_return_t noxtls_stm32_aes_process_block(noxtls_stm32_accel_family_
      * exhausted wait as a hard error instead of returning SUCCESS with suspect data. */
     if(noxtls_stm32_aes_wait_flag(cfg.aes_base, NOXTLS_STM32_AES_SR_BUSY, 0u) == 0) {
         noxtls_stm32_aes_clear_key_regs(cfg.aes_base);
-        (void)memset(output, 0, NOXTLS_STM32_WORDS_PER_BLOCK * 4u);
+        noxtls_secure_zero(output, NOXTLS_STM32_WORDS_PER_BLOCK * 4u);
+        noxtls_stm32_cryp_unlock();
         return NOXTLS_RETURN_TIMEOUT;
     }
     noxtls_stm32_aes_clear_key_regs(cfg.aes_base);
+    noxtls_stm32_cryp_unlock();
 
     return NOXTLS_RETURN_SUCCESS;
 }

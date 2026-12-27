@@ -219,18 +219,57 @@ noxtls_return_t dtls13_parse_client_hello_datagram(const uint8_t *dgram, uint32_
     }
     view->exts = &body[off];
     view->exts_len = exts_len;
-    p = 0U;
-    while(p < (uint32_t)exts_len) {
-        uint32_t ext_len;
-        if((p + 4U) > (uint32_t)exts_len) {
+    {
+        uint16_t seen_types[64];
+        uint32_t seen_count = 0U;
+        uint8_t has_dtls13_version = 0U;
+        p = 0U;
+        while(p < (uint32_t)exts_len) {
+            uint16_t ext_type;
+            uint32_t ext_len;
+            uint32_t j;
+            if((p + 4U) > (uint32_t)exts_len) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            ext_type = st_u16(&view->exts[p]);
+            ext_len = (uint32_t)st_u16(&view->exts[p + 2U]);
+            p += 4U;
+            if((p + ext_len) > (uint32_t)exts_len) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            /* RFC 8446 Section 4.2: duplicate extensions in a ClientHello are forbidden. */
+            if(seen_count >= 64U) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            for(j = 0U; j < seen_count; j += 1U) {
+                if(seen_types[j] == ext_type) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+            }
+            seen_types[seen_count] = ext_type;
+            seen_count += 1U;
+            /* RFC 9147 Section 5.1: DTLS 1.3 ClientHello MUST offer 0xFEFC in supported_versions. */
+            if(ext_type == TLS_EXTENSION_SUPPORTED_VERSIONS) {
+                uint32_t vlen;
+                uint32_t vi;
+                if(ext_len < 3U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                vlen = (uint32_t)view->exts[p];
+                if((vlen < 2U) || ((vlen & 1U) != 0U) || ((1U + vlen) != ext_len)) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                for(vi = 1U; (vi + 2U) <= ext_len; vi += 2U) {
+                    if(st_u16(&view->exts[p + vi]) == DTLS_VERSION_1_3) {
+                        has_dtls13_version = 1U;
+                    }
+                }
+            }
+            p += ext_len;
+        }
+        if(has_dtls13_version == 0U) {
             return NOXTLS_RETURN_BAD_DATA;
         }
-        ext_len = (uint32_t)st_u16(&view->exts[p + 2U]);
-        p += 4U;
-        if((p + ext_len) > (uint32_t)exts_len) {
-            return NOXTLS_RETURN_BAD_DATA;
-        }
-        p += ext_len;
     }
     view->record_seq = st_u48(&dgram[DTLS_RECORD_SEQUENCE_OFFSET]);
     view->message_seq = st_u16(&dgram[DTLS_RECORD_HEADER_SIZE + DTLS_HANDSHAKE_MESSAGE_SEQ_OFFSET]);
@@ -537,34 +576,130 @@ noxtls_return_t noxtls_dtls13_client_hello_hash(const uint8_t *ch, uint32_t ch_l
 }
 
 /**
- * Find the binder of @p identity in a ClientHello handshake message with the TLS 1.3 header.
- * @param[in,out] id_copy Scratch of @p identity_len bytes.
+ * Find the binder of @p identity in a ClientHello handshake message in a single O(N) pass.
  * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_AUTH_FAILED when not offered;
  *         NOXTLS_RETURN_BAD_DATA for a malformed pre_shared_key extension.
  */
 static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_len,
+                                               const dtls13_ch_view_t *view,
                                                const uint8_t *identity, uint16_t identity_len,
-                                               uint8_t *id_copy, uint32_t *binder_offset, uint16_t *binder_len)
+                                               uint32_t *binder_offset, uint16_t *binder_len)
 {
-    uint16_t index;
+    uint32_t exts_base;
+    uint32_t exts_end;
+    uint32_t p;
+    uint32_t psk_data_off = 0U;
+    uint32_t psk_data_end = 0U;
+    uint8_t found_psk = 0U;
+    uint16_t identities_len;
+    uint32_t identities_end;
+    uint16_t binders_len;
+    uint32_t binders_end;
+    uint16_t idx = 0U;
+    uint16_t matched_idx = 0U;
+    uint8_t matched = 0U;
+    uint16_t bidx = 0U;
 
-    for(index = 0U; index < 0xFFFFU; index += 1U) {
-        uint16_t selected = 0U;
-        uint16_t id_len = identity_len;
-        noxtls_return_t rc = tls13_psk_find_clienthello_binder(ch, ch_len, index, binder_offset, binder_len,
-                                                               &selected, id_copy, &id_len);
-        if(rc == NOXTLS_RETURN_FAILED) {
-            return NOXTLS_RETURN_AUTH_FAILED;  /* no pre_shared_key extension */
+    if((view == NULL) || (view->exts == NULL) || (view->body == NULL) ||
+       (view->exts < view->body) || (view->exts > (view->body + view->body_len))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    exts_base = 4U + (uint32_t)(view->exts - view->body);
+    exts_end = exts_base + (uint32_t)view->exts_len;
+    if(exts_end > ch_len) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+
+    p = exts_base;
+    while(p < exts_end) {
+        uint16_t ext_type;
+        uint32_t ext_len;
+        if((p + 4U) > exts_end) {
+            return NOXTLS_RETURN_BAD_DATA;
         }
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            /* BAD_DATA also ends the identities list: an index past the last one. */
-            return (index == 0U) ? NOXTLS_RETURN_BAD_DATA : NOXTLS_RETURN_AUTH_FAILED;
+        ext_type = st_u16(&ch[p]);
+        ext_len = (uint32_t)st_u16(&ch[p + 2U]);
+        p += 4U;
+        if((p + ext_len) > exts_end) {
+            return NOXTLS_RETURN_BAD_DATA;
         }
-        if((id_len == identity_len) && (noxtls_ct_equal(id_copy, identity, (size_t)identity_len) != 0)) {
-            return NOXTLS_RETURN_SUCCESS;
+        if(ext_type == TLS_EXTENSION_PRE_SHARED_KEY) {
+            /* RFC 8446 Section 4.2.11: pre_shared_key MUST be the last extension. */
+            if((p + ext_len) != exts_end) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+            psk_data_off = p;
+            psk_data_end = p + ext_len;
+            found_psk = 1U;
+            break;
+        }
+        p += ext_len;
+    }
+    if(found_psk == 0U) {
+        return NOXTLS_RETURN_AUTH_FAILED;
+    }
+
+    p = psk_data_off;
+    if((p + 2U) > psk_data_end) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    identities_len = st_u16(&ch[p]);
+    p += 2U;
+    if((identities_len < (2U + 4U)) || ((uint32_t)identities_len > (psk_data_end - p))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    identities_end = p + (uint32_t)identities_len;
+    while(p < identities_end) {
+        uint16_t id_len;
+        if((p + 2U) > identities_end) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        id_len = st_u16(&ch[p]);
+        p += 2U;
+        if((id_len == 0U) || (((uint32_t)id_len + 4U) > (identities_end - p))) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        if((matched == 0U) && (id_len == identity_len) &&
+           (noxtls_ct_equal(&ch[p], identity, (size_t)identity_len) != 0)) {
+            matched = 1U;
+            matched_idx = idx;
+        }
+        p += (uint32_t)id_len + 4U;
+        if(idx == 0xFFFFU) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        idx += 1U;
+    }
+
+    if((p + 2U) > psk_data_end) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    binders_len = st_u16(&ch[p]);
+    p += 2U;
+    if((binders_len < (1U + 32U)) || ((p + (uint32_t)binders_len) != psk_data_end)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    binders_end = p + (uint32_t)binders_len;
+    while(p < binders_end) {
+        uint16_t bl = (uint16_t)ch[p];
+        p += 1U;
+        if((bl < 32U) || ((uint32_t)bl > (binders_end - p))) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        if((matched != 0U) && (bidx == matched_idx)) {
+            *binder_offset = p;
+            *binder_len = bl;
+        }
+        p += (uint32_t)bl;
+        bidx += 1U;
+        if(bidx > idx) {
+            return NOXTLS_RETURN_BAD_DATA;
         }
     }
-    return NOXTLS_RETURN_AUTH_FAILED;
+    if(bidx != idx) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return (matched != 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_AUTH_FAILED;
 }
 
 noxtls_return_t noxtls_dtls13_ch2_binder_check(const uint8_t *ch2, uint32_t len,
@@ -618,7 +753,7 @@ noxtls_return_t noxtls_dtls13_ch2_binder_check(const uint8_t *ch2, uint32_t len,
         ch[0] = TLS_HANDSHAKE_CLIENT_HELLO;
         st_put_u24(&ch[1], view.body_len);
         noxtls_copy_u8(&ch[4], (size_t)view.body_len, view.body, (size_t)view.body_len);
-        rc = st_find_identity_binder(ch, ch_len, identity, identity_len, &ch[ch_len], &binder_offset, &binder_len);
+        rc = st_find_identity_binder(ch, ch_len, &view, identity, identity_len, &binder_offset, &binder_len);
     }
     if((rc == NOXTLS_RETURN_SUCCESS) && (binder_len != 32U)) {
         rc = NOXTLS_RETURN_BAD_DATA;  /* a SHA-256 PSK has 32-byte binders */

@@ -34,7 +34,12 @@ static uint8_t g_pk[NOXTLS_MLDSA_MAX_PUBLIC_KEY_LEN];
 static uint8_t g_sk[NOXTLS_MLDSA_MAX_SECRET_KEY_LEN];
 static uint8_t g_sig[NOXTLS_MLDSA_MAX_SIGNATURE_LEN];
 static uint8_t g_sig2[NOXTLS_MLDSA_MAX_SIGNATURE_LEN];
-static uint8_t g_msg[8192];
+#if defined(NOXTLS_PQ_STRICT_OFFICIAL_VECTORS)
+#define MLDSA_TEST_MAX_MESSAGE_LEN 65536U
+#else
+#define MLDSA_TEST_MAX_MESSAGE_LEN 8192U
+#endif
+static uint8_t g_msg[MLDSA_TEST_MAX_MESSAGE_LEN];
 static uint8_t g_ctx[256];
 static uint8_t g_rnd[32];
 static uint32_t g_ws_words[(NOXTLS_MLDSA_MAX_WORKSPACE_LEN / 4U) + 1U];

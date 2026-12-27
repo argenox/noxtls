@@ -96,6 +96,24 @@ static uint32_t mlkem_k(noxtls_mlkem_param_t p)
     return (p == NOXTLS_MLKEM_512) ? 2U : ((p == NOXTLS_MLKEM_768) ? 3U : 4U);
 }
 
+/* The API takes fixed-size key pointers, so callers must reject wrong lengths first. */
+static noxtls_return_t mlkem_check_public_key_input(noxtls_mlkem_param_t p, const uint8_t *key, uint32_t key_len)
+{
+    if(key_len != noxtls_mlkem_public_key_len(p)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return noxtls_mlkem_check_public_key(p, key);
+}
+
+static noxtls_return_t mlkem_encaps_input(noxtls_mlkem_param_t p, const uint8_t *key, uint32_t key_len,
+                                           const uint8_t m[32], uint8_t *ct, uint8_t ss[32])
+{
+    if(key_len != noxtls_mlkem_public_key_len(p)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return noxtls_mlkem_encaps_derand(p, key, m, ct, ss);
+}
+
 static void test_sizes(void)
 {
     PQ_CHECK(noxtls_mlkem_public_key_len(NOXTLS_MLKEM_512) == 800U, "ML-KEM-512 ek len");
@@ -135,16 +153,23 @@ static void test_keygen_kat(void)
         PQ_CHECK_RC(noxtls_mlkem_check_public_key(v->param, g_pk), NOXTLS_RETURN_SUCCESS, "generated ek passes check");
         PQ_CHECK_RC(noxtls_mlkem_check_secret_key(v->param, g_sk), NOXTLS_RETURN_SUCCESS, "generated dk passes check");
 
-        /* The legacy test hook must reproduce the same key pair through the randomized API. */
+        /* The legacy test hook is gated off in production builds (NX-B44). */
         if(i == 0U) {
             static uint8_t seq[64];
             (void)memcpy(seq, d, 32U);
             (void)memcpy(&seq[32], z, 32U);
+            pq_test_rng_seed_label("mlkem-keygen-hook", 0U);
             noxtls_mlkem_set_test_random_sequence(seq, sizeof(seq));
-            PQ_CHECK_RC(noxtls_mlkem_keygen(v->param, g_pk2, g_sk2), NOXTLS_RETURN_SUCCESS, "keygen via test sequence");
+            PQ_CHECK_RC(noxtls_mlkem_keygen(v->param, g_pk2, g_sk2), NOXTLS_RETURN_SUCCESS, "keygen after test hook");
             noxtls_mlkem_set_test_random_sequence(NULL, 0U);
+            pq_test_rng_restore();
+#if defined(NOXTLS_ENABLE_TEST_HOOKS) && (NOXTLS_ENABLE_TEST_HOOKS != 0)
             PQ_CHECK_MEM(g_pk2, g_pk, noxtls_mlkem_public_key_len(v->param), "test-sequence keygen ek");
             PQ_CHECK_MEM(g_sk2, g_sk, noxtls_mlkem_secret_key_len(v->param), "test-sequence keygen dk");
+#else
+            PQ_CHECK(memcmp(g_pk2, g_pk, noxtls_mlkem_public_key_len(v->param)) != 0,
+                     "production build must ignore test-sequence keygen hook");
+#endif
         }
     }
 }
@@ -171,11 +196,18 @@ static void test_encaps_kat(void)
         PQ_CHECK_MEM(ss, k, 32U, "encaps KAT K");
 
         if(i == 0U) {
+            pq_test_rng_seed_label("mlkem-encaps-hook", 0U);
             noxtls_mlkem_set_test_random_sequence(m, 32U);
-            PQ_CHECK_RC(noxtls_mlkem_encaps(v->param, g_pk, g_ct2, got), NOXTLS_RETURN_SUCCESS, "encaps via test sequence");
+            PQ_CHECK_RC(noxtls_mlkem_encaps(v->param, g_pk, g_ct2, got), NOXTLS_RETURN_SUCCESS, "encaps after test hook");
             noxtls_mlkem_set_test_random_sequence(NULL, 0U);
+            pq_test_rng_restore();
+#if defined(NOXTLS_ENABLE_TEST_HOOKS) && (NOXTLS_ENABLE_TEST_HOOKS != 0)
             PQ_CHECK_MEM(g_ct2, g_ct, noxtls_mlkem_ciphertext_len(v->param), "test-sequence encaps c");
             PQ_CHECK_MEM(got, k, 32U, "test-sequence encaps K");
+#else
+            PQ_CHECK(memcmp(got, k, 32U) != 0,
+                     "production build must ignore test-sequence encaps hook");
+#endif
         }
     }
 }
@@ -223,9 +255,19 @@ static void test_key_checks(void)
     for(i = 0U; i < KAT_COUNT(g_mlkem_kat_ek_check); i += 1U) {
         const mlkem_kat_keycheck_t *v = &g_mlkem_kat_ek_check[i];
         noxtls_return_t expected = (v->valid != 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_BAD_DATA;
-        PQ_CHECK(unhex(v->key, g_in_key, sizeof(g_in_key)) == noxtls_mlkem_public_key_len(v->param), "ek check key");
-        PQ_CHECK_RC(noxtls_mlkem_check_public_key(v->param, g_in_key), expected, "encapsulationKeyCheck KAT");
-        PQ_CHECK_RC(noxtls_mlkem_encaps_derand(v->param, g_in_key, m, g_ct, ss), expected, "encaps applies modulus check");
+        uint32_t key_len = unhex(v->key, g_in_key, sizeof(g_in_key));
+        PQ_CHECK(key_len != 0xFFFFFFFFU, "ek check key fits test buffer");
+        if(key_len == 0xFFFFFFFFU) {
+            continue;
+        }
+        PQ_CHECK_RC(mlkem_check_public_key_input(v->param, g_in_key, key_len), expected,
+                    "encapsulationKeyCheck KAT (including caller length check)");
+        if(key_len == noxtls_mlkem_public_key_len(v->param)) {
+            PQ_CHECK_RC(mlkem_encaps_input(v->param, g_in_key, key_len, m, g_ct, ss), expected,
+                        "encaps applies modulus check");
+        } else {
+            PQ_CHECK(v->valid == 0U, "ACVP key with wrong public-key length is invalid");
+        }
     }
     for(i = 0U; i < KAT_COUNT(g_mlkem_kat_dk_check); i += 1U) {
         const mlkem_kat_keycheck_t *v = &g_mlkem_kat_dk_check[i];

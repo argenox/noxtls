@@ -96,13 +96,26 @@ noxtls_return_t noxtls_efr32_se_run(const noxtls_efr32_se_cmd_t *cmd, uint32_t t
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     noxtls_efr32_stats_rw()->se_commands++;
-    if (cmd->nparams > NOXTLS_EFR32_SEM_PARAMS_MAX) {
+    if (noxtls_efr32_se_is_hung() != 0U) {
+        noxtls_efr32_stats_rw()->se_errors++;
+        rc = NOXTLS_RETURN_FAILED;
+    } else if (cmd->nparams > NOXTLS_EFR32_SEM_PARAMS_MAX) {
         rc = NOXTLS_RETURN_INVALID_PARAM;
+    } else if ((noxtls_efr32_sem_rd(NOXTLS_EFR32_SEM_RX_STATUS) & NOXTLS_EFR32_SEM_RXINT) != 0U) {
+        /* A stale unread response is present: fail closed and mark hung to prevent desync. */
+        noxtls_efr32_se_set_hung(1U);
+        noxtls_efr32_stats_rw()->se_errors++;
+        rc = NOXTLS_RETURN_FAILED;
     } else if (noxtls_efr32_se_wait(NOXTLS_EFR32_SEM_TX_STATUS, NOXTLS_EFR32_SEM_TXINT,
                                     (uint32_t)NOXTLS_EFR32_CONFIG_SE_TX_TIMEOUT_US) == 0U) {
         /* The mailbox never offered room: nothing was sent. */
         noxtls_efr32_stats_rw()->se_timeouts++;
         rc = NOXTLS_RETURN_TIMEOUT;
+    } else if ((noxtls_efr32_sem_rd(NOXTLS_EFR32_SEM_RX_STATUS) & NOXTLS_EFR32_SEM_RXINT) != 0U) {
+        /* A late response arrived before TX_HEADER was written: fail closed and mark hung. */
+        noxtls_efr32_se_set_hung(1U);
+        noxtls_efr32_stats_rw()->se_errors++;
+        rc = NOXTLS_RETURN_FAILED;
     } else {
         uint32_t i;
 

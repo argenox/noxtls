@@ -1033,17 +1033,22 @@ static noxtls_return_t slhdsa_wots_sign(const slhdsa_params_t *p,
         slhdsa_adrs_set_chain(chain_adrs, i);
         rc = slhdsa_shake_prf(p, pk_seed, sk_seed, chain_adrs, sk);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
+            goto cleanup;
         }
         slhdsa_adrs_set_type(chain_adrs, SLHDSA_ADRS_TYPE_WOTS_HASH);
         slhdsa_adrs_set_keypair(chain_adrs, slhdsa_adrs_get_keypair(adrs));
         slhdsa_adrs_set_chain(chain_adrs, i);
         rc = slhdsa_chain(p, sk, sk, 0U, lengths[i], pk_seed, chain_adrs);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
+            goto cleanup;
         }
     }
-    return NOXTLS_RETURN_SUCCESS;
+    rc = NOXTLS_RETURN_SUCCESS;
+
+cleanup:
+    noxtls_secure_zero(lengths, sizeof(lengths));
+    noxtls_secure_zero(chain_adrs, sizeof(chain_adrs));
+    return rc;
 }
 
 /**
@@ -1323,13 +1328,13 @@ static noxtls_return_t slhdsa_fors_treehash(const slhdsa_params_t *p,
 
         rc = slhdsa_fors_skgen(p, &pair[p->n], sk_seed, pk_seed, adrs, node_index);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
+            goto cleanup;
         }
         slhdsa_adrs_set_tree_height(node_adrs, 0U);
         slhdsa_adrs_set_tree_index(node_adrs, node_index);
         rc = slhdsa_shake_thash(p, pk_seed, node_adrs, &pair[p->n], p->n, &pair[p->n]);
         if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
+            goto cleanup;
         }
         while((stack_len > 0U) && ((uint32_t)stack_heights[stack_len - 1U] == node_height)) {
             stack_len -= 1U;
@@ -1338,7 +1343,7 @@ static noxtls_return_t slhdsa_fors_treehash(const slhdsa_params_t *p,
             slhdsa_adrs_set_tree_index(node_adrs, node_index >> 1U);
             rc = slhdsa_shake_thash(p, pk_seed, node_adrs, pair, 2U * p->n, &pair[p->n]);
             if(rc != NOXTLS_RETURN_SUCCESS) {
-                return rc;
+                goto cleanup;
             }
             node_height += 1U;
             node_index >>= 1U;
@@ -1348,10 +1353,18 @@ static noxtls_return_t slhdsa_fors_treehash(const slhdsa_params_t *p,
         stack_len += 1U;
     }
     if(stack_len != 1U) {
-        return NOXTLS_RETURN_FAILED;
+        rc = NOXTLS_RETURN_FAILED;
+        goto cleanup;
     }
     noxtls_copy_u8(root, (size_t)SLHDSA_MAX_N, stack, (size_t)p->n);
-    return NOXTLS_RETURN_SUCCESS;
+    rc = NOXTLS_RETURN_SUCCESS;
+
+cleanup:
+    noxtls_secure_zero(stack, sizeof(stack));
+    noxtls_secure_zero(stack_heights, sizeof(stack_heights));
+    noxtls_secure_zero(pair, sizeof(pair));
+    noxtls_secure_zero(node_adrs, sizeof(node_adrs));
+    return rc;
 }
 
 /**
@@ -2033,11 +2046,11 @@ static noxtls_return_t slhdsa_sign_core(const slhdsa_params_t *p,
     /* R = PRF_msg(SK.prf, opt_rand, M) is written straight into the signature. */
     rc = slhdsa_prf_msg(p, sk_prf, opt_rand, m, signature);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
+        goto cleanup;
     }
     rc = slhdsa_h_msg(p, signature, pk_seed, pk_root, m, digest);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
+        goto cleanup;
     }
     (void)slhdsa_digest_indices(p, digest, &idx_tree, &idx_leaf);
 
@@ -2047,9 +2060,18 @@ static noxtls_return_t slhdsa_sign_core(const slhdsa_params_t *p,
     slhdsa_adrs_set_keypair(adrs, idx_leaf);
     rc = slhdsa_fors_sign(p, sig_fors, fors_pk, digest, sk_seed, pk_seed, adrs);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
+        goto cleanup;
     }
-    return slhdsa_ht_sign(p, sig_ht, fors_pk, sk_seed, pk_seed, idx_tree, idx_leaf);
+    rc = slhdsa_ht_sign(p, sig_ht, fors_pk, sk_seed, pk_seed, idx_tree, idx_leaf);
+
+cleanup:
+    noxtls_secure_zero(digest, sizeof(digest));
+    noxtls_secure_zero(fors_pk, sizeof(fors_pk));
+    noxtls_secure_zero(adrs, sizeof(adrs));
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(signature, (size_t)p->sizes.signature_len);
+    }
+    return rc;
 }
 
 /**
@@ -2260,9 +2282,11 @@ noxtls_return_t noxtls_slhdsa_sign_ctx(noxtls_slhdsa_param_t param,
     }
     rc = slhdsa_random(addrnd, p.n);
     if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(addrnd, sizeof(addrnd));
         return rc;
     }
     rc = slhdsa_sign_core(&p, secret_key, &m, addrnd, signature);
+    noxtls_secure_zero(addrnd, sizeof(addrnd));
     if(rc == NOXTLS_RETURN_SUCCESS) {
         *signature_len = p.sizes.signature_len;
     }

@@ -7,6 +7,9 @@
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *,
     const uint8_t *, const ecc_point_t *, const ecc_curve_params_t *);
 
+static int block_available = 1;
+int noxtls_noxv_ecc_p256_available(void) { return block_available; }
+
 static uint32_t regs[0x130 / 4];
 static uint32_t status_value;
 static uint32_t status_reads;
@@ -94,16 +97,51 @@ int main(void)
     status_value = 0u;
     status_reads = 0u;
     rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
-    ok &= check(rc == NOXTLS_RETURN_TIMEOUT && status_reads == 32u &&
+    /* 1 pre-start STATUS_BUSY read + 32 timeout polls. */
+    ok &= check(rc == NOXTLS_RETURN_TIMEOUT && status_reads == 33u &&
                 zeroizes == 4u, "bounded timeout zeroizes");
     ok &= check(noxtls_ecc_accel_last_rc() == NOXTLS_RETURN_TIMEOUT &&
                 noxtls_ecc_accel_last_status() == 0u, "timeout telemetry");
+    /* NX-B54: STATUS_BUSY declines cleanly without writing operands or zeroizing. */
+    before = writes;
+    status_value = 1u;
+    rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
+    ok &= check(rc == NOXTLS_RETURN_NOT_SUPPORTED && writes == before && zeroizes == 4u,
+                "busy hardware returns NOT_SUPPORTED without MMIO writes");
+    /* NX-B54: all-zero (infinity) / off-curve hardware output fails and wipes result. */
+    status_value = 6u;
+    for(i = 0; i < 8u; ++i) {
+        regs[(0xf0 / 4) + i] = 0u;
+        regs[(0x110 / 4) + i] = 0u;
+    }
+    memset(&result, 0xA5, sizeof(result));
+    rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
+    ok &= check(rc == NOXTLS_RETURN_FAILED && result.size == 0u && result.x[0] == 0u && result.y[0] == 0u,
+                "infinity output rejected and wiped");
+    /* Restore 2G for remaining checks. */
+    for(i = 0; i < 8u; ++i) {
+        regs[(0xf0 / 4) + i] = be_word(two_g_x + 4u * i);
+        regs[(0x110 / 4) + i] = be_word(two_g_y + 4u * i);
+    }
+    status_value = 0u;
     before = writes;
     curve.size = 31u;
     rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
     ok &= check(rc == NOXTLS_RETURN_NOT_SUPPORTED && writes == before,
                 "unsupported curve makes no hardware writes");
     curve.size = 32u;
+    /* NX-B54: full P-256 curve match rejects tampered b parameter without MMIO writes. */
+    {
+        uint8_t bad_b[32];
+        const uint8_t *orig_b = curve.b;
+        memcpy(bad_b, curve.b, 32u);
+        bad_b[31] ^= 1u;
+        curve.b = bad_b;
+        rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
+        ok &= check(rc == NOXTLS_RETURN_NOT_SUPPORTED && writes == before,
+                    "tampered curve b rejected without hardware writes");
+        curve.b = orig_b;
+    }
     rc = noxtls_ecc_point_multiply_accel_port(NULL, scalar, &curve.G, &curve);
     ok &= check(rc == NOXTLS_RETURN_NULL && writes == before,
                 "null output makes no hardware writes");
@@ -116,11 +154,30 @@ int main(void)
     ok &= check(rc == NOXTLS_RETURN_TIMEOUT && result.size == 0u &&
                 memcmp(result.x, two_g_x, 32) != 0,
                 "hardware timeout propagates and wipes the result");
-    ok &= check(status_reads == 32u &&
+    ok &= check(status_reads == 33u &&
                 noxtls_ecc_accel_fallback_count() == before,
                 "actual wrapper does not count a fallback after hardware failure");
     ok &= check(noxtls_ecc_accel_operation_count() == 1u,
                 "failed hardware never increments successful operations");
+    /* Platform hook: a block that was never proven is not used, and NoxTLS computes the point in software (the only answer that permits it is NOT_SUPPORTED). */
+    block_available = 0;
+    before = writes;
+    status_reads = 0u;
+    memset(&result, 0, sizeof(result));
+    rc = noxtls_ecc_point_multiply_accel_port(&result, scalar, &curve.G, &curve);
+    ok &= check(rc == NOXTLS_RETURN_NOT_SUPPORTED && writes == before && status_reads == 0u,
+                "unavailable block: not supported, no MMIO read or write");
+    {
+        uint32_t fallbacks = noxtls_ecc_accel_fallback_count();
+        uint32_t operations = noxtls_ecc_accel_operation_count();
+
+        rc = noxtls_ecc_point_multiply(&result, scalar, &curve.G, &curve);
+        ok &= check(rc == NOXTLS_RETURN_SUCCESS && memcmp(result.x, two_g_x, 32) == 0 && memcmp(result.y, two_g_y, 32) == 0,
+                    "unavailable block: the software result is 2G");
+        ok &= check(noxtls_ecc_accel_fallback_count() == fallbacks + 1u && noxtls_ecc_accel_operation_count() == operations && writes == before,
+                    "unavailable block: one fallback counted, no hardware operation, no MMIO");
+    }
+    block_available = 1;
     (void)noxtls_ecc_curve_free(&curve);
     puts(ok ? "noxv_ecc_adapter_test: PASS" : "noxv_ecc_adapter_test: FAIL");
     return ok ? 0 : 1;

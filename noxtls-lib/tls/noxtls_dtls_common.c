@@ -347,9 +347,9 @@ static dtls_reassembly_slot_t *dtls_reassembly_slot_find(dtls_context_t *ctx, ui
  * @param[in] ctx The context value.
  * @return The reassembly slot value.
  */
-static dtls_reassembly_slot_t *dtls_reassembly_slot_alloc(dtls_context_t *ctx)
+static dtls_reassembly_slot_t *dtls_reassembly_slot_alloc(dtls_context_t *ctx, uint16_t incoming_seq)
 {
-    dtls_reassembly_slot_t *oldest = NULL;
+    dtls_reassembly_slot_t *farthest = NULL;
     if(ctx == NULL) {
         return NULL;
     }
@@ -357,14 +357,16 @@ static dtls_reassembly_slot_t *dtls_reassembly_slot_alloc(dtls_context_t *ctx)
         if(ctx->reassembly_queue[i].active == 0U) {
             return &ctx->reassembly_queue[i];
         }
-        if((oldest == NULL) || (ctx->reassembly_queue[i].message_seq < oldest->message_seq)) {
-            oldest = &ctx->reassembly_queue[i];
+        if((farthest == NULL) || (ctx->reassembly_queue[i].message_seq > farthest->message_seq)) {
+            farthest = &ctx->reassembly_queue[i];
         }
     }
-    if(oldest != NULL) {
-        dtls_reassembly_slot_clear(oldest);
+    /* Do not evict a closer future message in favor of a farther-out one. */
+    if((farthest != NULL) && (incoming_seq < farthest->message_seq)) {
+        dtls_reassembly_slot_clear(farthest);
+        return farthest;
     }
-    return oldest;
+    return NULL;
 }
 
 /**
@@ -427,13 +429,14 @@ static noxtls_return_t dtls_reassembly_slot_store(const dtls_context_t *cap_ctx,
         return NOXTLS_RETURN_NULL;
     }
     if((fragment->length > DTLS_MAX_HANDSHAKE_SIZE) ||
-       ((fragment->fragment_offset + fragment->fragment_length) > fragment->length)) {
+       (fragment->fragment_offset > fragment->length) ||
+       (fragment->fragment_length > (fragment->length - fragment->fragment_offset))) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if((fragment->fragment_length > 0U) && (fragment->data == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    if((slot->active == 0U) || (slot->message_seq != fragment->message_seq) || (slot->length != fragment->length)) {
+    if((slot->active == 0U) || (slot->message_seq != fragment->message_seq)) {
         if(cap_ctx != NULL) {
             uint32_t held = dtls_reassembly_bytes_held(cap_ctx, slot);
             uint32_t want = fragment->length + DTLS_RX_MAP_BYTES(fragment->length);
@@ -653,8 +656,11 @@ static int dtls_parse_record_epoch_seq(const uint8_t *record, uint16_t record_le
  * @param[in] len Bytes about to be sent.
  * @return 1 when the bytes may be sent, 0 otherwise.
  */
-static int dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len)
+int noxtls_dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len)
 {
+    if(ctx == NULL) {
+        return 0;
+    }
     if((ctx->base.role != TLS_ROLE_SERVER) || (ctx->validated != 0U) || (ctx->anti_amp_factor == 0U)) {
         return 1;
     }
@@ -662,6 +668,11 @@ static int dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len)
         return 0;
     }
     return ((ctx->bytes_sent + (uint64_t)len) <= (ctx->bytes_received * (uint64_t)ctx->anti_amp_factor)) ? 1 : 0;
+}
+
+static int dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len)
+{
+    return noxtls_dtls_anti_amp_allows(ctx, len);
 }
 
 /**
@@ -858,14 +869,45 @@ static noxtls_return_t dtls12_flight_resend_record(dtls_context_t *ctx, uint8_t 
  *
  * @return 1U when a DTLS 1.3 ACK acknowledged every record of the flight, 0U otherwise.
  */
+uint8_t noxtls_dtls_flight_acked(const dtls_context_t *ctx)
+{
+    uint32_t offset = 0U;
+    uint32_t record_count = 0U;
+
+    if((ctx == NULL) ||
+       (dtls_is_v12_record_layer(ctx->base.version) != 0) ||
+       (ctx->last_ack_valid == 0U) ||
+       (ctx->flight_buffer == NULL) ||
+       (ctx->flight_buffer_len == 0U)) {
+        return 0U;
+    }
+
+    while((offset + DTLS_FLIGHT_ENTRY_HEADER_SIZE) <= ctx->flight_buffer_len) {
+        uint16_t rec_word = (uint16_t)(((uint16_t)ctx->flight_buffer[offset] << 8U) |
+                                       (uint16_t)ctx->flight_buffer[offset + 1U]);
+        uint16_t rec_len = (uint16_t)(rec_word & DTLS_FLIGHT_ENTRY_LEN_MASK);
+        uint32_t rec_offset = offset + DTLS_FLIGHT_ENTRY_HEADER_SIZE;
+        uint16_t rec_epoch = 0U;
+        uint64_t rec_seq = 0U;
+        if((rec_offset + rec_len) > ctx->flight_buffer_len) {
+            return 0U;
+        }
+        if(dtls_parse_record_epoch_seq(&ctx->flight_buffer[rec_offset], rec_len, &rec_epoch, &rec_seq) == 0) {
+            return 0U;
+        }
+        if(dtls_record_acked_by_last_ack(ctx, rec_epoch, rec_seq) == 0) {
+            return 0U;
+        }
+        record_count += 1U;
+        offset = rec_offset + rec_len;
+    }
+
+    return (record_count > 0U) ? 1U : 0U;
+}
+
 static uint8_t dtls_flight_acked(const dtls_context_t *ctx)
 {
-    return ((dtls_is_v12_record_layer(ctx->base.version) == 0) &&
-            (ctx->flight_has_range != 0U) &&
-            (ctx->last_ack_valid != 0U) &&
-            (ctx->last_ack_epoch == ctx->flight_epoch) &&
-            (ctx->last_ack_range_min <= ctx->flight_min_seq) &&
-            (ctx->last_ack_range_max >= ctx->flight_max_seq)) ? 1U : 0U;
+    return noxtls_dtls_flight_acked(ctx);
 }
 
 /**
@@ -920,31 +962,36 @@ static noxtls_return_t dtls_flight_retransmit(dtls_context_t *ctx)
             /* Unvalidated peer: retransmissions are bounded by the anti-amplification limit. */
             return NOXTLS_RETURN_TIMEOUT;
         } else if((rec_flags & DTLS_FLIGHT_ENTRY_PROTECT) != 0U) {
-            if((rec_len < DTLS_RECORD_HEADER_SIZE) || ctx->retransmit_handshake == NULL) {
+            if((rec_len < DTLS_RECORD_HEADER_SIZE) || (ctx->retransmit_handshake == NULL)) {
                 return NOXTLS_RETURN_FAILED;
             }
 
-            rec_epoch = dtls_read_uint16(&ctx->flight_buffer[rec_offset + DTLS_RECORD_EPOCH_OFFSET]);
-            noxtls_return_t rc = ctx->retransmit_handshake(ctx, rec_epoch,
-                &ctx->flight_buffer[rec_offset + DTLS_RECORD_HEADER_SIZE],
-                rec_len - DTLS_RECORD_HEADER_SIZE, &rec_seq);
-            if(rc != NOXTLS_RETURN_SUCCESS) {
-                return rc;
-            }
-
-            dtls_write_uint48(&ctx->flight_buffer[rec_offset + DTLS_RECORD_SEQUENCE_OFFSET], rec_seq);
-            if(ctx->flight_epoch != rec_epoch || protected_range_started == 0U) {
-                ctx->flight_epoch = rec_epoch;
-                ctx->flight_min_seq = rec_seq;
-                ctx->flight_max_seq = rec_seq;
+            if((dtls_parse_record_epoch_seq(&ctx->flight_buffer[rec_offset], rec_len, &rec_epoch, &rec_seq) != 0) &&
+               (dtls_record_acked_by_last_ack(ctx, rec_epoch, rec_seq) != 0)) {
+                /* Already acknowledged by peer: skip retransmitting this record. */
             } else {
-                if(rec_seq < ctx->flight_min_seq) { ctx->flight_min_seq = rec_seq; }
-                if(rec_seq > ctx->flight_max_seq) { ctx->flight_max_seq = rec_seq; }
-            }
+                rec_epoch = dtls_read_uint16(&ctx->flight_buffer[rec_offset + DTLS_RECORD_EPOCH_OFFSET]);
+                noxtls_return_t rc = ctx->retransmit_handshake(ctx, rec_epoch,
+                    &ctx->flight_buffer[rec_offset + DTLS_RECORD_HEADER_SIZE],
+                    rec_len - DTLS_RECORD_HEADER_SIZE, &rec_seq);
+                if(rc != NOXTLS_RETURN_SUCCESS) {
+                    return rc;
+                }
 
-            ctx->flight_has_range = 1U;
-            protected_range_started = 1U;
-            sent_records += 1U;
+                dtls_write_uint48(&ctx->flight_buffer[rec_offset + DTLS_RECORD_SEQUENCE_OFFSET], rec_seq);
+                if((ctx->flight_epoch != rec_epoch) || (protected_range_started == 0U)) {
+                    ctx->flight_epoch = rec_epoch;
+                    ctx->flight_min_seq = rec_seq;
+                    ctx->flight_max_seq = rec_seq;
+                } else {
+                    if(rec_seq < ctx->flight_min_seq) { ctx->flight_min_seq = rec_seq; }
+                    if(rec_seq > ctx->flight_max_seq) { ctx->flight_max_seq = rec_seq; }
+                }
+
+                ctx->flight_has_range = 1U;
+                protected_range_started = 1U;
+                sent_records += 1U;
+            }
         } else if((dtls_parse_record_epoch_seq(&ctx->flight_buffer[rec_offset], rec_len, &rec_epoch, &rec_seq) == 0) ||
                   (dtls_record_acked_by_last_ack(ctx, rec_epoch, rec_seq) == 0)) {
             if(ctx->base.send_callback(ctx->base.user_data,
@@ -1830,6 +1877,17 @@ static noxtls_return_t dtls_answer_repeated_flight_body(dtls_context_t *ctx)
            ((now - ctx->peer_retransmit_ms) < (uint64_t)dtls_retransmit_base_ms(ctx))) {
             return NOXTLS_RETURN_SUCCESS;
         }
+        if(ctx->peer_retransmits >= DTLS_MAX_PEER_RETRANSMITS) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    } else {
+        uint32_t unclocked_cap = (ctx->retransmit_max_attempts > 0U) ? ctx->retransmit_max_attempts : DTLS_MAX_PEER_RETRANSMITS_UNCLOCKED;
+        if(unclocked_cap > DTLS_MAX_PEER_RETRANSMITS_UNCLOCKED) {
+            unclocked_cap = DTLS_MAX_PEER_RETRANSMITS_UNCLOCKED;
+        }
+        if(ctx->peer_retransmits >= unclocked_cap) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
     }
 
     rc = dtls_flight_retransmit(ctx);
@@ -2186,9 +2244,8 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
              * ACK, replay or flight updates; retransmission recovers it.
              * Preserve any following record in this datagram. The existing
              * per-read limit bounds work on an untrusted datagram stream. */
-            const tls13_context_t *tls13 = (const tls13_context_t *)(const void *)ctx;
             uint32_t consumed = noxtls_tls13_dtls13_record_size(packet,
-                (uint32_t)received, tls13->own_connection_id_len);
+                (uint32_t)received, ctx->own_connection_id_len);
             if((consumed != 0U) && ((uint32_t)received > consumed)) {
                 dtls_rx_stash_remainder(ctx, &packet[consumed], (uint32_t)received - consumed);
             }
@@ -2208,9 +2265,8 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
         {
             /* Return one record and preserve any following ciphertext for the
              * next receive. A discarded replay must not consume fresh data. */
-            const tls13_context_t *tls13 = (const tls13_context_t *)(const void *)ctx;
             uint32_t consumed = noxtls_tls13_dtls13_record_size(packet,
-                (uint32_t)received, tls13->own_connection_id_len);
+                (uint32_t)received, ctx->own_connection_id_len);
             if((consumed != 0U) && (consumed < (uint32_t)received)) {
                 dtls_rx_stash_remainder(ctx, &packet[consumed], (uint32_t)received - consumed);
                 received = (int32_t)consumed;
@@ -2270,9 +2326,9 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
             /* Duplicate (network duplicate or replay): silently discarded (RFC 6347 4.1.2.6). */
             continue;
         }
-        if(length > TLS_MAX_RECORD_SIZE) {
-            (void)noxtls_free(packet);
-            return NOXTLS_RETURN_INVALID_PARAM;
+        if((record->epoch == (uint16_t)DTLS_EPOCH_UNENCRYPTED) && (length > TLS_MAX_RECORD_SIZE)) {
+            /* RFC 6347 4.1.2.7: oversized plaintext record is discarded, never fatal. */
+            continue;
         }
         ctx->read_seq_num = record->sequence_number;
         record->length = length;
@@ -2286,13 +2342,29 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
         }
         /*
          * RFC 6347 4.1.2.6: the window is updated only once the record is authenticated.
-         * Epoch 0 records carry no protection, so they are recorded here; records of a
-         * protected epoch are recorded by noxtls_tls12_open_record() after the MAC / AEAD
-         * check (read_seq_num above names the record), so a forged sequence number cannot
-         * move the window.
+         * Epoch 0 records carry no protection; validate basic framing and bound sequence
+         * jumps so a single forged packet with seq=2^48-1 cannot poison the epoch-0 window.
          */
         if(record->epoch == (uint16_t)DTLS_EPOCH_UNENCRYPTED) {
-            (void)noxtls_dtls_update_replay_window(ctx, record->sequence_number);
+            uint8_t epoch0_ok = 0U;
+            if((record->type == TLS_RECORD_HANDSHAKE) && (record->length >= DTLS_HANDSHAKE_HEADER_SIZE) && (record->data != NULL)) {
+                uint32_t mlen = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_LENGTH_OFFSET]);
+                uint32_t foff = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_FRAGMENT_OFFSET]);
+                uint32_t flen = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_FRAGMENT_LEN_OFFSET]);
+                if((mlen <= DTLS_MAX_HANDSHAKE_SIZE) && (foff <= mlen) && (flen <= (mlen - foff)) &&
+                   ((DTLS_HANDSHAKE_HEADER_SIZE + flen) == (uint32_t)record->length)) {
+                    epoch0_ok = 1U;
+                }
+            } else if((record->type == TLS_RECORD_CHANGE_CIPHER_SPEC) && (record->length == 1U) && (record->data != NULL) && (record->data[0] == 1U)) {
+                epoch0_ok = 1U;
+            } else if((record->type == TLS_RECORD_ALERT) && (record->length == 2U)) {
+                epoch0_ok = 1U;
+            }
+            if((epoch0_ok != 0U) &&
+               ((record->sequence_number <= ctx->replay_window.last_seq) ||
+                ((record->sequence_number - ctx->replay_window.last_seq) <= DTLS_REPLAY_WINDOW_SIZE))) {
+                (void)noxtls_dtls_update_replay_window(ctx, record->sequence_number);
+            }
         }
         (void)noxtls_free(packet);
         return NOXTLS_RETURN_SUCCESS;
@@ -2342,10 +2414,13 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
            (record->epoch == DTLS_EPOCH_UNENCRYPTED)) {
             (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: allowing DTLS1.3 compat CCS at epoch 0 while ctx epoch=%u\n",
                                 ctx->epoch);
-        } else if((ctx->base.version == DTLS_VERSION_1_3) && (record->type == TLS_RECORD_ACK)) {
-            /* ACKs carry the peer's write epoch, which differs from ours after a KeyUpdate. */
-            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: accepting DTLS1.3 ACK at epoch %u\n",
-                                (uint32_t)record->epoch);
+        } else if((ctx->base.version == DTLS_VERSION_1_3) &&
+                  (record->type == TLS_RECORD_ACK) &&
+                  (record->epoch == (uint16_t)DTLS_EPOCH_UNENCRYPTED) &&
+                  (ctx->read_connection_epoch == DTLS_EPOCH_UNENCRYPTED) &&
+                  (ctx->epoch == (uint16_t)DTLS_EPOCH_UNENCRYPTED)) {
+            /* RFC 9147 Section 7.1: plaintext ACKs are only valid for epoch 0 before encryption. */
+            (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: accepting DTLS1.3 plaintext ACK at epoch 0\n");
         } else {
             /*
              * RFC 9147 4.5.2: a DTLSPlaintext record of an unexpected epoch is an invalid
@@ -2353,6 +2428,9 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
              */
             (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] dtls_recv_record: discard epoch mismatch record=%u ctx=%u type=0x%02X version=0x%04X\n",
                                 record->epoch, ctx->epoch, record->type, record->version);
+            if((uint32_t)received > need) {
+                dtls_rx_stash_remainder(ctx, &packet[need], (uint32_t)received - need);
+            }
             continue;
         }
     }
@@ -2368,6 +2446,19 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
              * next datagram as its body. */
             continue;
         }
+        /* RFC 9147 Section 4: preserve any coalesced records following this DTLSPlaintext
+         * (e.g., encrypted handshake flight coalesced behind ServerHello). */
+        if((uint32_t)received > need) {
+            dtls_rx_stash_remainder(ctx, &packet[need], (uint32_t)received - need);
+        }
+    }
+
+    /* Reject plaintext ACKs once encryption keys exist or for protected epochs. */
+    if((ctx->base.version == DTLS_VERSION_1_3) && (record->type == TLS_RECORD_ACK) &&
+       ((record->epoch != (uint16_t)DTLS_EPOCH_UNENCRYPTED) ||
+        (ctx->read_connection_epoch != DTLS_EPOCH_UNENCRYPTED) ||
+        (ctx->epoch != (uint16_t)DTLS_EPOCH_UNENCRYPTED))) {
+        continue;
     }
 
     /* Only a record that passed the epoch and length checks updates the read state. */
@@ -2409,19 +2500,53 @@ noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *reco
         noxtls_copy_u8(record->data, (size_t)length, &packet[payload_offset], (size_t)length);
     }
 
-    if((ctx->base.version != DTLS_VERSION_1_3) || (record->type != TLS_RECORD_ACK)) {
-        (void)noxtls_dtls_update_replay_window(ctx, record->sequence_number);
-    }
-    if(record->type == TLS_RECORD_HANDSHAKE) {
-        dtls_flight_clear(ctx);
-        ctx->flight_has_range = 0U;
-        if((record->length > 0U) && (record->data[DTLS_HANDSHAKE_TYPE_OFFSET] == TLS_HANDSHAKE_ACK)) {
-            ctx->ack_pending = 0U;
-            ctx->ack_range_valid = 0U;
-            ctx->ack_range_count = 0U;
-        } else {
-            dtls_ack_range_add(ctx, record->epoch, record->sequence_number);
-            ctx->ack_pending = 1U;
+    {
+        uint8_t hs_framed = 0U;
+        uint16_t hs_msg_seq = 0U;
+        if((record->type == TLS_RECORD_HANDSHAKE) && (record->length >= DTLS_HANDSHAKE_HEADER_SIZE) && (record->data != NULL)) {
+            uint32_t mlen = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_LENGTH_OFFSET]);
+            uint32_t foff = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_FRAGMENT_OFFSET]);
+            uint32_t flen = dtls_read_uint24(&record->data[DTLS_HANDSHAKE_FRAGMENT_LEN_OFFSET]);
+            hs_msg_seq = dtls_read_uint16(&record->data[DTLS_HANDSHAKE_MESSAGE_SEQ_OFFSET]);
+            if((mlen <= DTLS_MAX_HANDSHAKE_SIZE) && (foff <= mlen) && (flen <= (mlen - foff)) &&
+               ((DTLS_HANDSHAKE_HEADER_SIZE + flen) == (uint32_t)record->length)) {
+                hs_framed = 1U;
+            }
+        }
+        if((ctx->base.version != DTLS_VERSION_1_3) || (record->type != TLS_RECORD_ACK)) {
+            uint8_t allow_replay_upd = 0U;
+            if(hs_framed != 0U) {
+                allow_replay_upd = 1U;
+            } else if((record->type == TLS_RECORD_CHANGE_CIPHER_SPEC) && (record->length == 1U) &&
+                      (record->data != NULL) && (record->data[0] == 1U)) {
+                allow_replay_upd = 1U;
+            } else if((record->type == TLS_RECORD_ALERT) && (record->length == 2U)) {
+                allow_replay_upd = 1U;
+            }
+            /* Prevent unauthenticated seq=2^48-1 packets from poisoning epoch-0 replay window. */
+            if((allow_replay_upd != 0U) &&
+               ((record->sequence_number <= ctx->replay_window.last_seq) ||
+                ((record->sequence_number - ctx->replay_window.last_seq) <= DTLS_REPLAY_WINDOW_SIZE))) {
+                (void)noxtls_dtls_update_replay_window(ctx, record->sequence_number);
+            }
+        }
+        if((record->type == TLS_RECORD_HANDSHAKE) && (hs_framed != 0U)) {
+            /* Do not wipe our flight buffer on unvalidated server packets or old message_seq. */
+            if(((ctx->base.role != TLS_ROLE_SERVER) || (ctx->validated != 0U)) &&
+               (hs_msg_seq >= ctx->expected_message_seq)) {
+                dtls_flight_clear(ctx);
+                ctx->flight_has_range = 0U;
+            }
+            if(record->data[DTLS_HANDSHAKE_TYPE_OFFSET] == TLS_HANDSHAKE_ACK) {
+                if((ctx->base.role != TLS_ROLE_SERVER) || (ctx->validated != 0U)) {
+                    ctx->ack_pending = 0U;
+                    ctx->ack_range_valid = 0U;
+                    ctx->ack_range_count = 0U;
+                }
+            } else {
+                dtls_ack_range_add(ctx, record->epoch, record->sequence_number);
+                ctx->ack_pending = 1U;
+            }
         }
     }
 
@@ -2697,7 +2822,8 @@ noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx,
     if(total_len > DTLS_MAX_HANDSHAKE_SIZE) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    if((fragment->fragment_offset + fragment->fragment_length) > total_len) {
+    if((fragment->fragment_offset > total_len) ||
+       (fragment->fragment_length > (total_len - fragment->fragment_offset))) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if((fragment->fragment_length > 0U) && (fragment->data == NULL)) {
@@ -2715,7 +2841,11 @@ noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx,
     if(fragment->message_seq > ctx->expected_message_seq) {
         dtls_reassembly_slot_t *slot = dtls_reassembly_slot_find(ctx, fragment->message_seq);
         if(slot == NULL) {
-            slot = dtls_reassembly_slot_alloc(ctx);
+            slot = dtls_reassembly_slot_alloc(ctx, fragment->message_seq);
+            if(slot == NULL) {
+                /* All slots hold closer future messages; drop far-future fragment cleanly. */
+                return NOXTLS_RETURN_SUCCESS;
+            }
         }
         return dtls_reassembly_slot_store(ctx, slot, fragment);
     }
@@ -2734,6 +2864,14 @@ noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx,
         ctx->handshake_buffer_len = 0U;
         ctx->expected_message_seq += 1U;
         return NOXTLS_RETURN_SUCCESS;
+    }
+
+    if((ctx->handshake_buffer != NULL) && (ctx->handshake_received != NULL) &&
+       (ctx->handshake_buffer_len != 0U)) {
+        if((ctx->handshake_buffer_len != total_len) ||
+           (ctx->handshake_msg_type != fragment->msg_type)) {
+            return NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER;
+        }
     }
 
     if((ctx->handshake_buffer == NULL) || (ctx->handshake_received == NULL) ||
@@ -2772,6 +2910,7 @@ noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx,
         noxtls_secure_zero((ctx->handshake_buffer), (size_t)(alloc_len));
         noxtls_secure_zero((ctx->handshake_received), (size_t)(map_len));
         ctx->handshake_buffer_len = total_len;
+        ctx->handshake_msg_type = fragment->msg_type;
     }
 
     if(fragment->fragment_length > 0U) {
@@ -2912,6 +3051,15 @@ noxtls_return_t noxtls_dtls_generate_cookie(dtls_context_t *ctx,
     if(ctx->cookie_secret_valid == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
+    /* Rotate cookie secret if a previously issued cookie has expired. */
+    if((ctx->cookie_has_time != 0U) && (ctx->base.time_callback != NULL)) {
+        uint32_t now32 = (uint32_t)ctx->base.time_callback(ctx->base.user_data);
+        if((uint32_t)(now32 - ctx->cookie_issued_ms) > DTLS_COOKIE_LIFETIME_MS) {
+            if(noxtls_drbg_get_entropy(ctx->cookie_secret, (uint32_t)sizeof(ctx->cookie_secret)) != NOXTLS_RETURN_SUCCESS) {
+                return NOXTLS_RETURN_FAILED;
+            }
+        }
+    }
 
     /* cookie = HMAC(secret, identity_len || peer identity || ClientHello) (RFC 6347 4.2.1). */
     rc = noxtls_hmac_init(&hmac, NOXTLS_HASH_SHA_256, ctx->cookie_secret, (uint32_t)sizeof(ctx->cookie_secret));
@@ -2943,6 +3091,12 @@ noxtls_return_t noxtls_dtls_generate_cookie(dtls_context_t *ctx,
                        ctx->peer_identity, (size_t)ctx->peer_identity_len);
     }
     ctx->cookie_identity_len = ctx->peer_identity_len;
+    if(ctx->base.time_callback != NULL) {
+        ctx->cookie_issued_ms = (uint32_t)ctx->base.time_callback(ctx->base.user_data);
+        ctx->cookie_has_time = 1U;
+    } else {
+        ctx->cookie_has_time = 0U;
+    }
     *cookie_len = HASH_SHA256_OUT_LEN;
 
     return NOXTLS_RETURN_SUCCESS;
@@ -2984,6 +3138,13 @@ noxtls_return_t noxtls_dtls_verify_cookie(const dtls_context_t *ctx,
 
     if((cookie_len != ctx->cookie_len) || (ctx->cookie_len == 0U)) {
         return NOXTLS_RETURN_FAILED;
+    }
+
+    if((ctx->cookie_has_time != 0U) && (ctx->base.time_callback != NULL)) {
+        uint32_t now32 = (uint32_t)ctx->base.time_callback(ctx->base.user_data);
+        if((uint32_t)(now32 - ctx->cookie_issued_ms) > DTLS_COOKIE_LIFETIME_MS) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
 
     /* The cookie proves reachability only of the peer identity it was issued to. */

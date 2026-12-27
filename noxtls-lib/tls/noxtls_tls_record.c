@@ -623,9 +623,6 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
     }
 
     /* Determine hash algorithm, MAC length, and cipher type from cipher suite */
-    hash_algo = NOXTLS_HASH_SHA_256;
-    mac_key_len = 32U;
-    enc_key_len = 32U;
     aes_type = NOXTLS_AES_256_BIT;
     uint8_t is_aria = 0U;
     uint8_t is_gcm = 0U;
@@ -791,8 +788,8 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
             enc_key_len = 32U;
             break;
         default:
-            /* Defaults already set (AES-256/SHA-256) */
-            break;
+            /* Fail closed on unrecognized TLS 1.2 cipher suites (NX-B48). */
+            return NOXTLS_RETURN_NOT_SUPPORTED;
     }
     
     /* Check if keys are initialized (not all zeros) */
@@ -825,10 +822,22 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         const uint32_t tag_len = ((is_gcm != 0U) || (is_tls12_chacha != 0U)) ? 16U : tls12_ccm_tag_len;
         const uint32_t nonce_len = (is_tls12_chacha != 0U) ? 0U : 8U;
 
-        /* SECURITY (NX-09): refuse to encrypt when the sequence number would wrap,
-         * which would reuse an AEAD nonce with the same key. */
-        if(seq_num == UINT64_MAX) {
-            return NOXTLS_RETURN_FAILED;
+        /* SECURITY (NX-09 / NX-B04): refuse to encrypt when the sequence number would wrap
+         * or exceed AEAD confidentiality limits (RFC 5246 / RFC 9147 / NIST SP 800-38D). */
+        {
+            uint64_t seq_check = (tls12_is_dtls_context(ctx) != 0) ? (seq_num & DTLS_SEQ_NUM_MASK) : seq_num;
+            uint64_t seq_max = (tls12_is_dtls_context(ctx) != 0) ? DTLS_SEQ_NUM_MASK : UINT64_MAX;
+            if(is_gcm != 0U) {
+                if((1ULL << 23U) < seq_max) { seq_max = (1ULL << 23U); }
+            } else if(is_tls12_ccm != 0U) {
+                uint64_t ccm_lim = (tls12_ccm_tag_len == 8U) ? 46340ULL : 11863283ULL;
+                if(ccm_lim < seq_max) { seq_max = ccm_lim; }
+            } else {
+                /* ChaCha20-Poly1305: bounded by seq_max (48-bit DTLS / 64-bit TLS). */
+            }
+            if(seq_check >= seq_max) {
+                return NOXTLS_RETURN_FAILED;
+            }
         }
         /* Output: [explicit nonce (GCM/CCM)] || ciphertext || tag, written directly (the
          * plaintext may already sit at the ciphertext position: in-place sealing). */
@@ -910,6 +919,17 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
             }
         }
         return NOXTLS_RETURN_SUCCESS;
+    }
+
+    /* SECURITY (NX-B04): refuse CBC encryption once the sequence number would wrap. */
+    if(tls12_is_dtls_context(ctx) != 0) {
+        if((seq_num & DTLS_SEQ_NUM_MASK) >= DTLS_SEQ_NUM_MASK) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    } else if(seq_num == UINT64_MAX) {
+        return NOXTLS_RETURN_FAILED;
+    } else {
+        /* Sequence number valid. */
     }
 
     mac_len = tls12_mac_len_from_hash(hash_algo);
@@ -1138,9 +1158,6 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
     }
 
     /* Determine hash algorithm, MAC length, and cipher type from cipher suite */
-    hash_algo = NOXTLS_HASH_SHA_256;
-    mac_key_len = 32U;
-    enc_key_len = 32U;
     aes_type = NOXTLS_AES_256_BIT;
     uint8_t is_aria = 0U;
     noxtls_aria_type_t aria_type = NOXTLS_ARIA_256_BIT;
@@ -1303,8 +1320,8 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
             enc_key_len = 32U;
             break;
         default:
-            /* Defaults already set (AES-256/SHA-256) */
-            break;
+            /* Fail closed on unrecognized TLS 1.2 cipher suites (NX-B48). */
+            return NOXTLS_RETURN_NOT_SUPPORTED;
     }
     
     /* Check if keys are initialized (not all zeros) */
@@ -1388,7 +1405,8 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         aad[12] = (uint8_t)ciphertext_len;
 
         noxtls_copy_u8(tag, sizeof(tag), tag_in, (size_t)(tag_len));
-        if(type == TLS_RECORD_APPLICATION_DATA) {
+        /* Enforce negotiated/RFC record payload limit on all record types (NX-B48). */
+        {
             uint32_t max_pl = (uint32_t)((ctx->max_record_payload > 0U) ? (uint32_t)ctx->max_record_payload : (uint32_t)TLS_MAX_RECORD_SIZE);
             if(ciphertext_len > max_pl) {
                 return NOXTLS_RETURN_RECORD_OVERFLOW;
@@ -1437,6 +1455,11 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
 
     
     block_size = (uint32_t)((is_3des != 0U) ? NOXTLS_DES_BLOCK_LENGTH : NOXTLS_AES_BLOCK_LENGTH);
+    /* SECURITY (NX-B04): refuse non-DTLS CBC decryption once the read sequence number would wrap. */
+    if((tls12_is_dtls_context(ctx) == 0) && (seq_num == UINT64_MAX)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+
     mac_len = tls12_mac_len_from_hash(hash_algo);
     int32_t use_encrypt_then_mac = tls12_should_use_encrypt_then_mac(ctx, is_gcm, is_tls12_ccm, is_tls12_chacha);
     /* For MAC-then-encrypt, the full record is encrypted.  Encrypt-then-MAC
@@ -1621,7 +1644,8 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         noxtls_secure_zero(decrypted_data, (size_t)decrypted_data_len);
         return NOXTLS_RETURN_BAD_DATA;
     }
-    if(type == TLS_RECORD_APPLICATION_DATA) {
+    /* Enforce negotiated/RFC record payload limit on all record types (NX-B48). */
+    {
         uint32_t max_pl = (uint32_t)((ctx->max_record_payload > 0U)
             ? (uint32_t)ctx->max_record_payload
             : (uint32_t)TLS_MAX_RECORD_SIZE);
@@ -1772,11 +1796,19 @@ static int32_t tls13_is_dtls_context(const tls13_context_t *ctx) { return (((ctx
  * @param[in] cid_len The length of the connection ID
  * @return 1 if the connection ID matches or promotes the context, 0 otherwise
  */
-static int tls13_dtls_cid_matches_or_promotes(tls13_context_t *ctx, const uint8_t *cid, uint32_t cid_len)
+/**
+ * @brief Read-only CID check before AEAD authentication (NX-B02).
+ *
+ * Returns 1 if @p cid matches the active CID (*out_spare_idx = -1) or a spare CID
+ * (*out_spare_idx = spare slot index). Does NOT mutate context state.
+ */
+static int tls13_dtls_cid_match_readonly(const tls13_context_t *ctx, const uint8_t *cid,
+                                         uint32_t cid_len, int32_t *out_spare_idx)
 {
-    if((ctx == NULL) || (cid == NULL) || (cid_len == 0U) || (cid_len > 32U)) {
+    if((ctx == NULL) || (cid == NULL) || (out_spare_idx == NULL) || (cid_len == 0U) || (cid_len > 32U)) {
         return 0;
     }
+    *out_spare_idx = -1;
     if(ctx->own_connection_id_len == cid_len) {
         if(noxtls_ct_equal(cid, ctx->own_connection_id, (size_t)cid_len) != 0) {
             return 1;
@@ -1785,20 +1817,39 @@ static int tls13_dtls_cid_matches_or_promotes(tls13_context_t *ctx, const uint8_
     for(uint8_t i = 0U; i < ctx->own_spare_connection_id_count; i += 1U) {
         if(ctx->own_spare_connection_id_lens[i] == cid_len) {
             if(noxtls_ct_equal(cid, ctx->own_spare_connection_ids[i], (size_t)cid_len) != 0) {
-                noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id), ctx->own_spare_connection_ids[i], (size_t)cid_len);
-                ctx->own_connection_id_len = (uint8_t)cid_len;
-                for(uint8_t j = (uint8_t)(i + 1U); j < ctx->own_spare_connection_id_count; j += 1U) {
-                    noxtls_copy_u8(ctx->own_spare_connection_ids[j - 1U], sizeof(ctx->own_spare_connection_ids[j - 1U]), ctx->own_spare_connection_ids[j], 32U);
-                    ctx->own_spare_connection_id_lens[j - 1U] = ctx->own_spare_connection_id_lens[j];
-                }
-                ctx->own_spare_connection_id_count--;
-                noxtls_secure_zero((ctx->own_spare_connection_ids[ctx->own_spare_connection_id_count]), (size_t)(32U));
-                ctx->own_spare_connection_id_lens[ctx->own_spare_connection_id_count] = 0U;
+                *out_spare_idx = (int32_t)i;
                 return 1;
             }
         }
     }
     return 0;
+}
+
+/**
+ * @brief Commit a spare CID promotion AFTER AEAD authentication and anti-replay pass (NX-B02).
+ */
+static void tls13_dtls_cid_promote_spare(tls13_context_t *ctx, uint8_t spare_idx)
+{
+    uint8_t cid_len;
+    if((ctx == NULL) || (spare_idx >= ctx->own_spare_connection_id_count)) {
+        return;
+    }
+    cid_len = ctx->own_spare_connection_id_lens[spare_idx];
+    if((cid_len == 0U) || (cid_len > 32U)) {
+        return;
+    }
+    noxtls_copy_u8(ctx->own_connection_id, sizeof(ctx->own_connection_id),
+                   ctx->own_spare_connection_ids[spare_idx], (size_t)cid_len);
+    ctx->own_connection_id_len = cid_len;
+    ctx->base.own_connection_id_len = cid_len;
+    for(uint8_t j = (uint8_t)(spare_idx + 1U); j < ctx->own_spare_connection_id_count; j += 1U) {
+        noxtls_copy_u8(ctx->own_spare_connection_ids[j - 1U], sizeof(ctx->own_spare_connection_ids[j - 1U]),
+                       ctx->own_spare_connection_ids[j], 32U);
+        ctx->own_spare_connection_id_lens[j - 1U] = ctx->own_spare_connection_id_lens[j];
+    }
+    ctx->own_spare_connection_id_count--;
+    noxtls_secure_zero(ctx->own_spare_connection_ids[ctx->own_spare_connection_id_count], 32U);
+    ctx->own_spare_connection_id_lens[ctx->own_spare_connection_id_count] = 0U;
 }
 
 /**
@@ -1900,6 +1951,13 @@ static uint64_t dtls13_reconstruct_record_number(const dtls_context_t *ctx, uint
      else {
          /* MISRA 15.7: no remaining alternative */
      }
+    /* RFC 9147 Section 4.2.2: record sequence numbers are 48-bit unsigned integers (NX-B04). */
+    if(candidate > DTLS_SEQ_NUM_MASK) {
+        if(candidate >= window) {
+            candidate -= window;
+        }
+        candidate &= DTLS_SEQ_NUM_MASK;
+    }
     return candidate;
 }
 #endif /* NOXTLS_FEATURE_DTLS */
@@ -1967,6 +2025,35 @@ static noxtls_return_t tls13_get_record_cipher_params(uint16_t cipher_suite,
         default:
             return NOXTLS_RETURN_INVALID_PARAM;
     }
+}
+
+/**
+ * @brief RFC 8446 Section 5.5 / RFC 9147 Section 4.5.3 AEAD confidentiality record limit (NX-B04).
+ */
+static uint64_t tls13_aead_record_limit(uint16_t cipher_suite, int32_t is_dtls)
+{
+    uint8_t use_aes_gcm = 0U;
+    uint8_t use_aes_ccm = 0U;
+    uint8_t use_chacha = 0U;
+    noxtls_aes_type_t aes_type = NOXTLS_AES_128_BIT;
+    uint32_t tag_len = 0U;
+    uint64_t seq_cap = (is_dtls != 0) ? DTLS_SEQ_NUM_MASK : UINT64_MAX;
+    uint64_t limit = seq_cap;
+
+    if(tls13_get_record_cipher_params(cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha,
+                                      &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
+        return 0U;
+    }
+    if(use_aes_gcm != 0U) {
+        /* Conservative 2^23 records per key (RFC 8446 Section 5.5). */
+        limit = (1ULL << 23U);
+    } else if(use_aes_ccm != 0U) {
+        /* RFC 9147 Appendix B.2 / B.3: 2^23.5 (CCM) / 2^15.5 (CCM_8). */
+        limit = (tag_len == 8U) ? 46340ULL : 11863283ULL;
+    } else {
+        /* ChaCha20-Poly1305: limit already initialized to seq_cap. */
+    }
+    return (limit < seq_cap) ? limit : seq_cap;
 }
 
 #if NOXTLS_FEATURE_DTLS
@@ -2100,11 +2187,13 @@ noxtls_return_t noxtls_tls13_encrypt_record(tls13_context_t *ctx,
 #endif
     }
 
-    /* SECURITY (NX-09): refuse to encrypt once the record sequence number is
-     * exhausted. Incrementing past UINT64_MAX would wrap and reuse an AEAD nonce
-     * with the same key. RFC 8446 requires a key update / termination here. */
-    if(seq_num == UINT64_MAX) {
-        return NOXTLS_RETURN_FAILED;
+    /* SECURITY (NX-09 / NX-B04): refuse to encrypt once the record sequence number
+     * reaches the per-cipher AEAD confidentiality limit or would wrap. */
+    {
+        uint64_t limit = tls13_aead_record_limit(ctx->cipher_suite, tls13_is_dtls_context(ctx));
+        if((limit == 0U) || (seq_num >= limit) || (seq_num == UINT64_MAX)) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
 
     /* Generate nonce */
@@ -2278,6 +2367,18 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
     epoch = ctx->base.epoch;
     seq_num = ctx->base.write_seq_num;
 
+    /* SECURITY (NX-B04): enforce 48-bit DTLS sequence ceiling and AEAD confidentiality limits. */
+    {
+        uint64_t limit = tls13_aead_record_limit(ctx->cipher_suite, 1);
+        if((limit == 0U) || (seq_num >= DTLS_SEQ_NUM_MASK) || (seq_num >= limit)) {
+            if(padded_inner != NULL) {
+                noxtls_secure_zero(padded_inner, (size_t)padded_inner_len);
+                (void)noxtls_free(padded_inner);
+            }
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] send_dtls13_record: hs=%d epoch=%u seq=%llu inner_len=%u content_type=0x%02X omit_length=%d\n",
                         use_handshake_keys,
                         (uint32_t)epoch,
@@ -2339,6 +2440,16 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
     if(ctx->peer_connection_id_len > 0U) {
         header[0] |= DTLS13_UNIFIED_CID_BIT;
         noxtls_copy_u8(&header[cid_offset], sizeof(header) - (size_t)(cid_offset), ctx->peer_connection_id, (size_t)(ctx->peer_connection_id_len));
+    }
+
+    /* SECURITY (NX-B03): enforce DTLS anti-amplification budget before encrypting/sending
+     * protected records to an unvalidated peer (RFC 9147 Section 5.1). */
+    if(noxtls_dtls_anti_amp_allows(&ctx->base, header_len + record_len) == 0) {
+        if(padded_inner != NULL) {
+            noxtls_secure_zero(padded_inner, (size_t)padded_inner_len);
+            (void)noxtls_free(padded_inner);
+        }
+        return NOXTLS_RETURN_TIMEOUT;
     }
 
     ciphertext = (uint8_t*)NOXTLS_MALLOC(record_len);
@@ -2587,6 +2698,7 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     uint8_t mask[DTLS13_RECORD_NUMBER_ENC_LEN];
     uint8_t tag[16];
     uint8_t use_handshake = 0U;
+    int32_t matched_spare_cid = -1;
     const uint8_t *epoch2_secret = NULL;
     const uint8_t *epoch2_sn_key = NULL;
     uint8_t use_aes_gcm = 0U;
@@ -2613,15 +2725,28 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     if (((raw[0] & DTLS13_UNIFIED_CID_BIT) != 0U) && (ctx->own_connection_id_len == 0U)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
+    /* SECURITY (NX-B02): when a local CID is active, reject protected records with C==0. */
+    if (((raw[0] & DTLS13_UNIFIED_CID_BIT) == 0U) && (ctx->own_connection_id_len != 0U)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
 
     epoch = raw[0] & DTLS13_UNIFIED_EPOCH_MASK;
-    /*
-     * RFC 9147 4.2.3: unmask with the sn_key of the record's epoch. The header carries only the
-     * low two epoch bits, and records never arrive from an epoch above the current read epoch,
-     * so low bits 2 denote the handshake epoch until the read epoch reaches 6 (then 6, 10, ...).
-     */
+    /* SECURITY (NX-B05): silently drop ciphertext before keys exist, with mismatched/epoch-0
+     * epoch bits, or late epoch-2 records once past epoch 3 (without running AEAD or
+     * incrementing integrity_failures). */
+    if(ctx->base.read_connection_epoch == DTLS13_EPOCH_INITIAL) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
     use_handshake = ((epoch == DTLS13_EPOCH_HANDSHAKE) &&
-                     (ctx->base.read_connection_epoch < (uint64_t)(DTLS13_EPOCH_HANDSHAKE + 4U))) ? 1U : 0U;
+                     ((ctx->base.read_connection_epoch == DTLS13_EPOCH_HANDSHAKE) ||
+                      ((ctx->base.read_connection_epoch == DTLS13_EPOCH_APPLICATION) &&
+                       ((ctx->base.base.state != TLS_STATE_CONNECTED) ||
+                        (ctx->base.final_ack_active != 0U) ||
+                        (ctx->base.flight_buffer_len != 0U))))) ? 1U : 0U;
+    if((use_handshake == 0U) &&
+       (epoch != (uint8_t)(ctx->base.read_connection_epoch & DTLS13_UNIFIED_EPOCH_MASK))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
     if((use_handshake != 0U) && (ctx->hs == NULL)) {
         /*
          * Static memory released the handshake state. A DTLS 1.3 server keeps the client
@@ -2685,10 +2810,10 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
             uint8_t cid_ok = 1U;
             if(cid_len > (raw_len - cid_offset)) {
                 cid_ok = 0U;
-            } else if(tls13_dtls_cid_matches_or_promotes(ctx, &raw[cid_offset], cid_len) == 0) {
+            } else if(tls13_dtls_cid_match_readonly(ctx, &raw[cid_offset], cid_len, &matched_spare_cid) == 0) {
                 cid_ok = 0U;
             } else {
-                /* CID accepted or promoted. */
+                /* CID matched read-only; spare promotion deferred until after AEAD + anti-replay. */
             }
             if(cid_ok == 0U) {
                 return NOXTLS_RETURN_BAD_DATA;
@@ -2837,8 +2962,11 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
         (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: AEAD decrypt failed rc=%d epoch=%u seq=%llu\n",
                             rc_aead, epoch, (unsigned long long)full_seq);
         noxtls_secure_zero(out_plaintext, (size_t)inner_len);
-        if(dtls13_count_integrity_failure(ctx) != 0) {
-            return NOXTLS_RETURN_TLS_RECORD_AUTH_FAILED;
+        /* Count integrity failures only against the active read epoch key (NX-B05). */
+        if((use_handshake == 0U) || (ctx->base.read_connection_epoch == DTLS13_EPOCH_HANDSHAKE)) {
+            if(dtls13_count_integrity_failure(ctx) != 0) {
+                return NOXTLS_RETURN_TLS_RECORD_AUTH_FAILED;
+            }
         }
 
         return NOXTLS_RETURN_BAD_DATA;
@@ -2865,6 +2993,10 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     *out_plaintext_len = i;
     (void)noxtls_debug_printf((const uint8_t *)"[TLS13_DEBUG] decrypt_dtls13_record: success inner_type=0x%02X inner_len=%u\n",
                         *out_content_type, *out_plaintext_len);
+    /* SECURITY (NX-B02): commit spare CID promotion only after AEAD auth + anti-replay pass. */
+    if(matched_spare_cid >= 0) {
+        tls13_dtls_cid_promote_spare(ctx, (uint8_t)matched_spare_cid);
+    }
     dtls13_replay_update_window(&ctx->base.replay_windows[epoch & DTLS13_UNIFIED_EPOCH_MASK], full_seq);
     if((ctx->base.highest_recv_seq_valid[(epoch & DTLS13_UNIFIED_EPOCH_MASK)] == 0U) ||
        (full_seq > ctx->base.highest_recv_seq[(epoch & DTLS13_UNIFIED_EPOCH_MASK)])) {
@@ -2933,6 +3065,12 @@ noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
     write_key = ctx->hs->early_write_key;
     write_iv = ctx->hs->early_write_iv;
     seq_num = ctx->hs->early_seq_num;
+    {
+        uint64_t limit = tls13_aead_record_limit(cipher_suite, tls13_is_dtls_context(ctx));
+        if((limit == 0U) || (seq_num >= limit) || (seq_num == UINT64_MAX)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
     tls13_generate_nonce(nonce, write_iv, 12U, seq_num);
 
     if(tls13_get_record_cipher_params(cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha, &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
@@ -3033,6 +3171,12 @@ noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
     write_key = ctx->hs->early_write_key;
     write_iv = ctx->hs->early_write_iv;
     seq_num = ctx->hs->early_seq_num;
+    {
+        uint64_t limit = tls13_aead_record_limit(cipher_suite, tls13_is_dtls_context(ctx));
+        if((limit == 0U) || (seq_num >= limit) || (seq_num == UINT64_MAX)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
     tls13_generate_nonce(nonce, write_iv, 12U, seq_num);
     aad[0] = TLS_RECORD_APPLICATION_DATA;
     aad[1] = (uint8_t)(((uint32_t)ctx->base.base.version >> 8U) & 0xFFU);
@@ -3164,6 +3308,13 @@ noxtls_return_t noxtls_tls13_decrypt_record(tls13_context_t *ctx,
     
     if(tls13_get_record_cipher_params(ctx->cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha, &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    /* SECURITY (NX-B04): enforce sequence overflow & AEAD confidentiality limits on TLS 1.3 decrypt. */
+    {
+        uint64_t limit = tls13_aead_record_limit(ctx->cipher_suite, tls13_is_dtls_context(ctx));
+        if((limit == 0U) || (seq_num >= limit) || (seq_num == UINT64_MAX)) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
     if(encrypted_record_len <= tag_len) {
         return NOXTLS_RETURN_BAD_DATA;

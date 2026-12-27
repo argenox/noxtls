@@ -398,11 +398,14 @@ static void test_xts(void)
     uint32_t i;
 
 #if NOXTLS_FEATURE_AES_128
-    /* IEEE 1619-2007 vector 1: K1 = K2 = 0, tweak 0, 32 zero bytes. */
+    /* FIPS 140-3 IG C.I (NX-B50): two-key API rejects identical Key1 == Key2. */
     (void)memset(k1, 0, sizeof(k1));
     (void)memset(tweak, 0, sizeof(tweak));
     (void)memset(pt, 0, 32U);
-    xts_case("IEEE 1619 vector 1", k1, k1, tweak, NOXTLS_AES_128_BIT, pt, 32U, k_xts_v1_ct);
+    cs_section("XTS identical Key1 == Key2 rejected");
+    CHECK_RC(noxtls_aes_xts_encrypt(k1, k1, pt, 32U, tweak, g_out, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_PARAM);
+    CHECK_RC(noxtls_aes_xts_decrypt(k1, k1, pt, 32U, tweak, g_out, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_PARAM);
+    /* IEEE 1619-2007 vector 1 (K1 = K2 = 0) still tested through legacy single-key API. */
     cs_section("IEEE 1619 vector 1 single-key API");
     CHECK_RC(noxtls_aes_encrypt_xts(k1, pt, 32U, tweak, g_out, NOXTLS_AES_128_BIT), NOXTLS_RETURN_SUCCESS);
     (void)EXPECT_HEX("noxtls_aes_encrypt_xts", g_out, 32U, k_xts_v1_ct);

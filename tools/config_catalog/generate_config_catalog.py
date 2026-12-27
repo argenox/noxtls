@@ -161,6 +161,7 @@ def infer_category(macro_id: str) -> str:
         "NOXTLS_FEATURE_ED448",
         "NOXTLS_FEATURE_DSA",
         "NOXTLS_FEATURE_ML_KEM",
+        "NOXTLS_FEATURE_HQC",
         "NOXTLS_FEATURE_ML_DSA",
         "NOXTLS_FEATURE_SLH_DSA",
     ):
@@ -372,6 +373,7 @@ def parse_config_header(path: Path) -> tuple[dict[str, Setting], list[str]]:
         "NOXTLS_PROFILE_TLS_SERVER_PKI",
         "NOXTLS_PROFILE_CRYPTO_ONLY",
         "NOXTLS_PROFILE_FIPS_LIKE",
+        "NOXTLS_PROFILE_CNSA2_TLS13",
         "NOXTLS_PROFILE_UT_ALL_FEATURES",
     ]
     for p in profile_names:

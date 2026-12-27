@@ -561,19 +561,25 @@ noxtls_return_t xmss_bds_init(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_
     return rc;
 }
 
-/* Check that buf holds a valid state for this key and index. */
-static noxtls_return_t xmss_bds_check(const xmss_params_t *p, const uint8_t *buf, uint64_t idx, uint32_t *k)
+/* Check that buf holds a valid state for this key, expected_k, buffer size, and index (NX-B25). */
+static noxtls_return_t xmss_bds_check(const xmss_params_t *p, const uint8_t *buf, uint32_t buf_len,
+                                      uint32_t expected_k, uint64_t idx, uint32_t *k)
 {
     uint32_t i = 0U;
     uint32_t d = (uint32_t)p->d;
+    uint32_t need = 0U;
 
+    if((buf == NULL) || (buf_len < (XMSS_BDS_HDR_FIXED + (2U * d)))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
     if((buf[0] != XMSS_BDS_MAGIC_0) || (buf[1] != XMSS_BDS_MAGIC_1) || (buf[2] != XMSS_BDS_MAGIC_2) ||
        (buf[3] != XMSS_BDS_MAGIC_3) || (buf[9] != 1U) || ((uint32_t)xmss_load_be(&buf[4], 4U) != p->id) ||
        (xmss_load_be(&buf[12], 8U) != idx)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
     *k = (uint32_t)buf[8];
-    if(xmss_bds_state_len(p, *k) == 0U) {
+    need = xmss_bds_state_len(p, *k);
+    if((*k != expected_k) || (need == 0U) || (need > buf_len)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
     for(i = 0U; i < (2U * d); i += 1U) {
@@ -613,13 +619,13 @@ static noxtls_return_t xmss_bds_check_trees(const xmss_params_t *p, uint8_t *buf
     return NOXTLS_RETURN_SUCCESS;
 }
 
-noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t layer, uint64_t idx,
-                             uint8_t *auth, uint8_t *root)
+noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
+                             uint32_t layer, uint64_t idx, uint8_t *auth, uint8_t *root)
 {
     const xmss_params_t *p = hc->p;
     uint32_t k = 0U;
     xmss_bds_tree_t v;
-    noxtls_return_t rc = xmss_bds_check(p, buf, idx, &k);
+    noxtls_return_t rc = xmss_bds_check(p, buf, buf_len, expected_k, idx, &k);
 
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_bds_check_trees(p, buf, k);
@@ -648,7 +654,8 @@ static noxtls_return_t xmss_bds_finish_next(const xmss_hctx_t *hc, uint32_t laye
     return rc;
 }
 
-noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint64_t idx)
+noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
+                                 uint64_t idx)
 {
     const xmss_params_t *p = hc->p;
     uint32_t th = (uint32_t)p->th;
@@ -662,7 +669,7 @@ noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint64_t i
     uint32_t done = 0U;
     int32_t swapped_upto = -1;
     xmss_bds_tree_t v;
-    noxtls_return_t rc = xmss_bds_check(p, buf, idx, &k);
+    noxtls_return_t rc = xmss_bds_check(p, buf, buf_len, expected_k, idx, &k);
 
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_bds_check_trees(p, buf, k);

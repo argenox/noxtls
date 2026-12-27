@@ -199,11 +199,13 @@ static noxtls_return_t atecc_ecdsa_sign(noxtls_crypto_provider_ctx_t prov_ctx, n
 
     if (key->backend->sign_digest(key->backend->device, (uint8_t)key->key_id, digest, rs) != 0) {
         noxtls_secure_zero(digest, sizeof(digest));
+        noxtls_secure_zero(rs, sizeof(rs));
         return NOXTLS_RETURN_FAILED;
     }
 
     rc = atecc_der_encode(rs, signature_der, signature_der_len);
     noxtls_secure_zero(digest, sizeof(digest));
+    noxtls_secure_zero(rs, sizeof(rs));
     return rc;
 }
 
@@ -228,13 +230,21 @@ static noxtls_return_t atecc_ecdh_keygen(noxtls_crypto_provider_ctx_t prov_ctx, 
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
-    /* Security (NX-A10): never overwrite an active in-use ephemeral slot. */
+    /* Security (NX-A10 / NX-B54): atomically claim an ephemeral slot BEFORE calling ecdh_keygen. */
     for (k = 0U; k < p->ephemeral_count; k++) {
         uint8_t idx = (uint8_t)((p->ephemeral_next + k) % p->ephemeral_count);
-        if (p->ephemeral_in_use[idx] == 0U) {
+#if defined(__GNUC__) || defined(__clang__)
+        if (__atomic_exchange_n(&p->ephemeral_in_use[idx], 1U, __ATOMIC_ACQUIRE) == 0U) {
             chosen = idx;
             break;
         }
+#else
+        if (p->ephemeral_in_use[idx] == 0U) {
+            p->ephemeral_in_use[idx] = 1U;
+            chosen = idx;
+            break;
+        }
+#endif
     }
     if (chosen >= p->ephemeral_count) {
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
@@ -244,10 +254,14 @@ static noxtls_return_t atecc_ecdh_keygen(noxtls_crypto_provider_ctx_t prov_ctx, 
     key->backend = p->backend;
     key->key_id = p->ephemeral_ids[chosen];
     if (p->backend->ecdh_keygen(p->backend->device, key->key_id, public_xy) != 0) {
+#if defined(__GNUC__) || defined(__clang__)
+        __atomic_store_n(&p->ephemeral_in_use[chosen], 0U, __ATOMIC_RELEASE);
+#else
+        p->ephemeral_in_use[chosen] = 0U;
+#endif
         return NOXTLS_RETURN_FAILED;
     }
 
-    p->ephemeral_in_use[chosen] = 1U;
     p->ephemeral_next = (uint8_t)((chosen + 1U) % p->ephemeral_count);
     *public_len = ATECC_POINT;
     *key_handle = key;
@@ -266,7 +280,20 @@ static void atecc_ecdh_release(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_cry
 
     for (i = 0U; i < p->ephemeral_count; i++) {
         if (key == &p->ephemeral_keys[i]) {
+            uint8_t was_in_use;
+#if defined(__GNUC__) || defined(__clang__)
+            was_in_use = __atomic_load_n(&p->ephemeral_in_use[i], __ATOMIC_ACQUIRE);
+#else
+            was_in_use = p->ephemeral_in_use[i];
+#endif
+            if ((was_in_use != 0U) && (key->backend != NULL) && (key->backend->ecdh_release != NULL)) {
+                key->backend->ecdh_release(key->backend->device, key->key_id);
+            }
+#if defined(__GNUC__) || defined(__clang__)
+            __atomic_store_n(&p->ephemeral_in_use[i], 0U, __ATOMIC_RELEASE);
+#else
             p->ephemeral_in_use[i] = 0U;
+#endif
             break;
         }
     }
@@ -275,6 +302,7 @@ static void atecc_ecdh_release(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_cry
 static noxtls_return_t atecc_ecdh_shared(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_crypto_key_handle_t key_handle, const uint8_t *peer_xy,
                                          uint32_t peer_len, uint8_t *secret, uint32_t *secret_len)
 {
+    static const uint8_t s_zero_secret[ATECC_DIGEST] = { 0U };
     noxtls_atecc608_provider_t *p = (noxtls_atecc608_provider_t *)prov_ctx;
     const noxtls_atecc608_key_t *key = (const noxtls_atecc608_key_t *)key_handle;
     uint8_t i;
@@ -290,7 +318,13 @@ static noxtls_return_t atecc_ecdh_shared(noxtls_crypto_provider_ctx_t prov_ctx, 
     if (p != NULL) {
         for (i = 0U; i < p->ephemeral_count; i++) {
             if (key == &p->ephemeral_keys[i]) {
-                if (p->ephemeral_in_use[i] == 0U) {
+                uint8_t in_use;
+#if defined(__GNUC__) || defined(__clang__)
+                in_use = __atomic_load_n(&p->ephemeral_in_use[i], __ATOMIC_ACQUIRE);
+#else
+                in_use = p->ephemeral_in_use[i];
+#endif
+                if (in_use == 0U) {
                     return NOXTLS_RETURN_INVALID_PARAM;
                 }
                 break;
@@ -299,6 +333,12 @@ static noxtls_return_t atecc_ecdh_shared(noxtls_crypto_provider_ctx_t prov_ctx, 
     }
 
     if (key->backend->ecdh(key->backend->device, key->key_id, peer_xy, secret) != 0) {
+        noxtls_secure_zero(secret, ATECC_DIGEST);
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    if (noxtls_ct_memcmp(secret, s_zero_secret, ATECC_DIGEST) == 0) {
+        noxtls_secure_zero(secret, ATECC_DIGEST);
         return NOXTLS_RETURN_FAILED;
     }
 

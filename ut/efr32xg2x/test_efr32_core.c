@@ -278,11 +278,14 @@ REGISTER_TEST(test_lock_bound_functions_are_used)
     UTNOX_EQUALS(noxtls_efr32_se_acquire(), NOXTLS_RETURN_NOT_SUPPORTED);
     UTNOX_EQUALS(g_ut_bound_calls[2], 4U);
     UTNOX_EQUALS(noxtls_efr32_stats()->se_busy, 1U);
-    /* The internal flags are unused while bound. */
-    UTNOX_EQUALS(noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 1U), 1U);
+    /* NX-B54: internal ownership flags remain tracked even while external locks are bound,
+     * preventing lock_bind/io_set/hw_set races with an in-flight operation. */
+    g_ut_bound_aes_busy = 0U;
+    UTNOX_EQUALS(noxtls_efr32_aes_acquire(), NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(noxtls_efr32_engine_lock_bind(NULL), NOXTLS_RETURN_FAILED);
+    UTNOX_EQUALS(noxtls_efr32_io_set(NULL), NOXTLS_RETURN_FAILED);
     noxtls_efr32_aes_release();
     UTNOX_EQUALS(g_ut_bound_calls[1], 2U);
-    (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
     UTNOX_EQUALS(noxtls_efr32_engine_lock_bind(NULL), NOXTLS_RETURN_SUCCESS);
     UTNOX_EQUALS(noxtls_efr32_aes_acquire(), NOXTLS_RETURN_SUCCESS);
     noxtls_efr32_aes_release();

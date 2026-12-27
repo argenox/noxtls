@@ -73,12 +73,28 @@ int32_t noxtls_mldsa_decompose(int32_t a, int32_t gamma2, int32_t *a0)
  * @param[in] gamma2 Rounding parameter.
  * @return Hint bit.
  */
+static uint32_t mldsa_hint_ct_barrier_u32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
 uint32_t noxtls_mldsa_make_hint(int32_t a0, int32_t a1, int32_t gamma2)
 {
-    if((a0 > gamma2) || (a0 < -gamma2) || ((a0 == -gamma2) && (a1 != 0))) {
-        return 1U;
-    }
-    return 0U;
+    /* Branchless equivalent of: (a0 > gamma2) || (a0 < -gamma2) || ((a0 == -gamma2) && (a1 != 0)) */
+    uint32_t gt = ((uint32_t)(gamma2 - a0) >> 31U) & 1U;
+    uint32_t sum = (uint32_t)(a0 + gamma2);
+    uint32_t lt = (sum >> 31U) & 1U;
+    uint32_t eq_neg = 1U ^ (((sum | (0U - sum)) >> 31U) & 1U);
+    uint32_t ua1 = (uint32_t)a1;
+    uint32_t a1_nz = ((ua1 | (0U - ua1)) >> 31U) & 1U;
+
+    return mldsa_hint_ct_barrier_u32(gt | lt | (eq_neg & a1_nz));
 }
 
 /**

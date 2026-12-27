@@ -66,6 +66,12 @@ void noxtls_noxv_aes_mmio_write(uint32_t off,uint32_t value)
     ++model_faults;
 }
 static int all_byte(const uint8_t *p,unsigned n,uint8_t v) {unsigned i;for(i=0;i<n;++i) if(p[i]!=v) return 0;return 1;}
+static int regs_cleared(void)
+{
+    unsigned i;
+    for(i=2u;i<10u;++i) if(regs[i]!=0u) return 0; /* KEY_OFF (2..5) and BLOCK_IN_OFF (6..9) */
+    return 1;
+}
 static void check_vectors(void)
 {
     unsigned v;
@@ -79,10 +85,11 @@ static void check_vectors(void)
         CHECK(out[0]==0xa5 && out[x->length+1u]==0xa5 && tag[0]==0xa5 && tag[5]==0xa5,"encrypt canaries");
         CHECK(model_faults==0u && irq_depth==0u,"balanced encrypted MMIO transaction");
 #if CCM_TEST_GATE_ON
-        if(x->length<=16u) CHECK(key_writes==4u && irq_entries==1u,"one loaded key and owner across CCM blocks");
-        else CHECK(key_writes>4u && irq_entries>1u,"17+-byte public fallback remains usable");
+        /* NX-B42: 4 key loads + 4 key zeroization writes on exit, and registers cleared. */
+        if(x->length<=16u) CHECK(key_writes==8u && irq_entries==1u && regs_cleared(),"one loaded key, wiped on exit, single owner across CCM blocks");
+        else CHECK(key_writes>8u && irq_entries>1u && regs_cleared(),"17+-byte public fallback remains usable and wipes key regs");
 #else
-        CHECK(key_writes>4u && irq_entries>1u,"default-off public CCM uses generic composition");
+        CHECK(key_writes>8u && irq_entries>1u && regs_cleared(),"default-off public CCM uses generic composition and wipes key regs");
 #endif
         if(x->length==16u) {
             memset(buf,0xa5,sizeof(buf));memcpy(buf+1u,x->nonce,13u);reset_model();
@@ -107,7 +114,7 @@ static void check_vectors(void)
 #endif
             rc=noxtls_aes_ccm_decrypt(x->key,NOXTLS_AES_128_BIT,x->nonce,13u,&x->aad,1u,x->cipher,x->length,bad,4u,out+1u);
             CHECK(rc==NOXTLS_RETURN_BAD_DATA && all_byte(out+1u,x->length,0u),"each wrong MIC byte denies and erases output");
-            CHECK(model_faults==0u && irq_depth==0u && out[0]==0xa5 && out[x->length+1u]==0xa5,"MIC denial preserves bounds and ownership");
+            CHECK(model_faults==0u && irq_depth==0u && regs_cleared() && out[0]==0xa5 && out[x->length+1u]==0xa5,"MIC denial preserves bounds, ownership, and zeroes key regs");
         }
     }
 }
@@ -130,27 +137,58 @@ static void check_admission(void)
     reset_model();reject_at=2u;memset(out,0xa5,sizeof(out));memset(tag,0xa5,sizeof(tag));
     rc=noxtls_aes_ccm_encrypt(x->key,NOXTLS_AES_128_BIT,x->nonce,13u,&x->aad,1u,x->plain,x->length,out+1u,tag+1u,4u);
     CHECK(rc==NOXTLS_RETURN_FAILED && all_byte(out+1u,x->length,0u) && all_byte(tag+1u,4u,0u),"rejected START never consumes stale DONE");
-    CHECK(model_faults==0u && irq_depth==0u && starts==2u,"AAR arbitration failure restores owner without fallback");
+    CHECK(model_faults==0u && irq_depth==0u && starts==2u && regs_cleared(),"AAR arbitration failure restores owner and wipes key regs");
     /* Longest admitted vector exercises every possible terminal block failure. */
     x=&ccm_vectors[4];
     for(n=1u;n<=5u;++n) {
         reset_model();timeout_at=n;memset(out,0xa5,sizeof(out));memset(tag,0xa5,sizeof(tag));
         rc=noxtls_aes_ccm_encrypt(x->key,NOXTLS_AES_128_BIT,x->nonce,13u,&x->aad,1u,x->plain,x->length,out+1u,tag+1u,4u);
         CHECK(rc==NOXTLS_RETURN_TIMEOUT && all_byte(out+1u,x->length,0u) && all_byte(tag+1u,4u,0u),"each encrypt block timeout propagates and erases partial results");
-        CHECK(model_faults==0u && irq_depth==0u && starts==n,"no fallback after hardware error");
+        CHECK(model_faults==0u && irq_depth==0u && starts==n && regs_cleared(),"no fallback after hardware error and key regs wiped");
         reset_model();timeout_at=n;memset(out,0xa5,sizeof(out));guard_output=out+1u;guard_length=x->length;memcpy(guard_bytes,out+1u,x->length);
         rc=noxtls_aes_ccm_decrypt(x->key,NOXTLS_AES_128_BIT,x->nonce,13u,&x->aad,1u,x->cipher,x->length,x->tag,4u,out+1u);
         CHECK(rc==NOXTLS_RETURN_TIMEOUT && all_byte(out+1u,x->length,0u),"each decrypt block timeout denies partial plaintext");
-        CHECK(model_faults==0u && irq_depth==0u && starts==n,"decrypt timeout restores exclusive owner");
+        CHECK(model_faults==0u && irq_depth==0u && starts==n && regs_cleared(),"decrypt timeout restores exclusive owner and wipes key regs");
     }
 #else
     reset_model();memset(out,0xa5,sizeof(out));rc=noxtls_aes_ccm_encrypt_accel_port(x->key,NOXTLS_AES_128_BIT,x->nonce,13u,&x->aad,1u,x->plain,x->length,out,tag,4u);
     CHECK(rc==NOXTLS_RETURN_NOT_SUPPORTED && mmio==0u && all_byte(out,sizeof(out),0xa5),"unselected port never touches hardware or output");
 #endif
 }
+static void check_single_block(void)
+{
+    const uint8_t *key=aes_vectors[0].key,*in=aes_vectors[0].input;
+    uint8_t out[18];noxtls_return_t rc;
+    /* (a) known vector through the public single-block hook. */
+    reset_model();memset(out,0xa5,sizeof(out));
+    rc=noxtls_aes_accel_port_encrypt_block(key,in,out+1u,NOXTLS_AES_128_BIT);
+    CHECK(rc==NOXTLS_RETURN_SUCCESS && memcmp(out+1u,aes_vectors[0].output,16u)==0,"single block known vector");
+    CHECK(out[0]==0xa5 && out[17]==0xa5 && model_faults==0u && irq_depth==0u && starts==1u && regs_cleared(),"single block bounds/ownership and key/input regs cleared");
+    /* (b) busy engine: bounded wait, no register written, no START. */
+    reset_model();force_busy=1u;memset(out,0xa5,sizeof(out));
+    rc=noxtls_aes_accel_port_encrypt_block(key,in,out+1u,NOXTLS_AES_128_BIT);
+    CHECK(rc==NOXTLS_RETURN_TIMEOUT,"single block busy engine times out");
+    CHECK(key_writes==0u && starts==0u && regs[0]==0u && regs[6]==0u && status_reads==8u,"busy engine: no key/block/CTRL write, no START");
+    CHECK(irq_depth==0u && irq_entries==1u && model_faults==0u && all_byte(out+1u,16u,0xa5),"busy engine: IRQ balanced, output untouched");
+    /* (c) denied START with stale DONE: prompt FAILED, stale registers unused, key/input wiped. */
+    reset_model();reject_at=1u;memset(out,0xa5,sizeof(out));regs[10]=0x11223344u;
+    rc=noxtls_aes_accel_port_encrypt_block(key,in,out+1u,NOXTLS_AES_128_BIT);
+    CHECK(rc==NOXTLS_RETURN_FAILED,"single block denied START fails");
+    CHECK(status_reads<4u,"denied START returns promptly, well below timeout spins");
+    CHECK(all_byte(out+1u,16u,0xa5) && starts==1u && irq_depth==0u && model_faults==0u && regs_cleared(),"denied START: stale DONE/output not consumed, IRQ balanced, key regs wiped");
+    /* (d) DONE never arrives. */
+    reset_model();timeout_at=1u;memset(out,0xa5,sizeof(out));
+    rc=noxtls_aes_accel_port_encrypt_block(key,in,out+1u,NOXTLS_AES_128_BIT);
+    CHECK(rc==NOXTLS_RETURN_TIMEOUT && all_byte(out+1u,16u,0xa5),"single block missing DONE times out");
+    CHECK(irq_depth==0u && model_faults==0u && starts==1u && regs_cleared(),"timeout: IRQ balanced and key regs wiped");
+    /* (e) NX-B60: block_count overflow guard on multi-block port. */
+    reset_model();
+    rc=noxtls_aes_accel_port_encrypt_blocks(key,in,out,0x10000000u,NOXTLS_AES_128_BIT);
+    CHECK(rc==NOXTLS_RETURN_NOT_SUPPORTED && mmio==0u,"multi-block overflow rejected before MMIO");
+}
 int main(void)
 {
-    check_vectors();check_admission();
+    check_vectors();check_admission();check_single_block();
     printf("NoxV CCM gate=%d checks=%u failed=%u\n",CCM_TEST_GATE_ON,checks,errors);
     return errors?1:0;
 }

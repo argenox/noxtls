@@ -853,8 +853,13 @@ static noxtls_return_t tls_nonblocking_recv_record(tls_context_t *ctx,
     payload = ctx->io_rx_payload;
     tls_nonblocking_reset_rx(ctx);
 
-    if ((type == TLS_RECORD_HEARTBEAT) && (length == 0U)) {
-        /* See noxtls_tls_recv_record(): an empty heartbeat record is never valid. */
+    if ((type == TLS_RECORD_HANDSHAKE) && (length == 0U)) {
+        /* RFC 8446 Section 5.1 / RFC 5246 Section 6.2.1: empty handshake records are invalid. */
+        return (ctx->version >= TLS_VERSION_1_3) ? NOXTLS_RETURN_BAD_DATA : NOXTLS_RETURN_FAILED;
+    }
+    if (((type == TLS_RECORD_HEARTBEAT) ||
+         (type == TLS_RECORD_ALERT)) && (length == 0U)) {
+        /* RFC 8446 Section 5.1 / RFC 6520 Section 4: empty alert/heartbeat records are invalid. */
         return NOXTLS_RETURN_BAD_DATA;
     }
 
@@ -1082,8 +1087,8 @@ noxtls_return_t noxtls_tls_recv_record(tls_context_t *ctx, tls_record_t *record)
             }
             /* Zero-length messages (e.g. ServerHelloDone) arrive as one fragment
              * with offset 0 and length 0 (RFC 6347 section 4.2.3). */
-            if ((fragment.fragment_length > fragment.length) ||
-               ((fragment.fragment_offset + fragment.fragment_length) > fragment.length)) {
+            if ((fragment.fragment_offset > fragment.length) ||
+               (fragment.fragment_length > (fragment.length - fragment.fragment_offset))) {
                 valid_fragment = 0;
             }
             if ((fragment_len > ((uint32_t)drec.length - DTLS_HANDSHAKE_HEADER_SIZE)) ||
@@ -1225,8 +1230,14 @@ noxtls_return_t noxtls_tls_recv_record(tls_context_t *ctx, tls_record_t *record)
      * authentication: an attacker replacing a protected record with these 5 bytes would
      * otherwise delete that record undetected. The next record then fails authentication.
      */
-    if ((record->type == TLS_RECORD_HEARTBEAT) && (length == 0U)) {
-        (void)noxtls_debug_printf((const uint8_t *)"[TLS_DEBUG] tls_recv_record: empty heartbeat record rejected\n");
+    if ((record->type == TLS_RECORD_HANDSHAKE) && (length == 0U)) {
+        (void)noxtls_debug_printf((const uint8_t *)"[TLS_DEBUG] tls_recv_record: empty handshake record rejected\n");
+        return (ctx->version >= TLS_VERSION_1_3) ? NOXTLS_RETURN_BAD_DATA : NOXTLS_RETURN_FAILED;
+    }
+    if (((record->type == TLS_RECORD_HEARTBEAT) ||
+         (record->type == TLS_RECORD_ALERT)) && (length == 0U)) {
+        (void)noxtls_debug_printf((const uint8_t *)"[TLS_DEBUG] tls_recv_record: empty record type=%u rejected\n",
+                                  (uint32_t)record->type);
         return NOXTLS_RETURN_BAD_DATA;
     }
 
@@ -1549,12 +1560,12 @@ noxtls_return_t noxtls_tls_detect_version(tls_context_t *base_ctx, uint16_t *det
             (void)noxtls_free(record.data);
             return NOXTLS_RETURN_TLS_ERROR;
         }
-        if (next_record.length > (UINT32_MAX - assembled_len)) {
+        if ((next_record.length == 0U) || (next_record.length > (UINT32_MAX - assembled_len))) {
             if (next_record.data != NULL) {
                 (void)noxtls_free(next_record.data);
             }
             (void)noxtls_free(record.data);
-            return NOXTLS_RETURN_FAILED;
+            return NOXTLS_RETURN_BAD_DATA;
         }
         new_buf = (uint8_t*)NOXTLS_REALLOC(record.data, assembled_len + next_record.length);
         if (new_buf == NULL) {
@@ -1609,6 +1620,11 @@ noxtls_return_t noxtls_tls_detect_version(tls_context_t *base_ctx, uint16_t *det
             if (next_record.data != NULL) { (void)noxtls_free(next_record.data); }
             (void)noxtls_free(record.data);
             return NOXTLS_RETURN_TLS_ERROR;
+        }
+        if ((next_record.length == 0U) || (next_record.length > (UINT32_MAX - assembled_len))) {
+            if (next_record.data != NULL) { (void)noxtls_free(next_record.data); }
+            (void)noxtls_free(record.data);
+            return NOXTLS_RETURN_BAD_DATA;
         }
         new_buf = (uint8_t*)NOXTLS_REALLOC(record.data, assembled_len + next_record.length);
         if (new_buf == NULL) {
@@ -2177,6 +2193,11 @@ int noxtls_tls_signature_scheme_is_available(uint16_t sig_scheme)
             break;
         case TLS_SIGSCHEME_ED448:
             available = ((NOXTLS_FEATURE_ED448 != 0) && (NOXTLS_FEATURE_SHA3 != 0)) ? 1 : 0;
+            break;
+        case TLS_SIGSCHEME_MLDSA44:
+        case TLS_SIGSCHEME_MLDSA65:
+        case TLS_SIGSCHEME_MLDSA87:
+            available = (NOXTLS_FEATURE_ML_DSA != 0) ? 1 : 0;
             break;
         case TLS_SIGSCHEME_ECDSA_BRAINPOOLP256R1_TLS13_SHA256:
             available = ((NOXTLS_FEATURE_ECDSA != 0) && (NOXTLS_FEATURE_SHA256 != 0)) ? 1 : 0;

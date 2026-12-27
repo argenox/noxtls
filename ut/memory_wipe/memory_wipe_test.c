@@ -96,6 +96,71 @@ static void test_realloc_move_clears(size_t from, size_t to)
     noxtls_free(q);
 }
 
+static void test_realloc_shrink_wipes_tail(size_t from, size_t to)
+{
+    uint8_t *p = (uint8_t *)noxtls_malloc(from);
+    uint8_t *q;
+    size_t i;
+    int intact = 1;
+
+    expect(p != NULL, "malloc before shrink realloc");
+    if(p == NULL) {
+        return;
+    }
+    memset(p, MARKER, from);
+    q = (uint8_t *)noxtls_realloc(p, to);
+    expect(q != NULL, "realloc shrink");
+    if(q == NULL) {
+        noxtls_free(p);
+        return;
+    }
+    for(i = 0U; i < to; i += 1U) {
+        if(q[i] != MARKER) {
+            intact = 0;
+        }
+    }
+    expect(intact, "realloc shrink keeps retained prefix");
+    memset(q, 0, to);
+    expect(marker_run() < 4U, "realloc shrink wipes discarded tail");
+    noxtls_free(q);
+}
+
+static void test_invalid_pointers_safe(void)
+{
+    uint8_t stack_buf[32];
+    uint8_t *live = (uint8_t *)noxtls_malloc(64U);
+    void *near_null = (void *)(uintptr_t)4U;
+
+    memset(stack_buf, 0x5AU, sizeof(stack_buf));
+    expect(live != NULL, "malloc before invalid-pointer checks");
+    if(live != NULL) {
+        memset(live, 0x3CU, 64U);
+    }
+
+    /* Near-NULL, stack, pool-base, and pool-tail pointers must be rejected safely. */
+    noxtls_free(near_null);
+    noxtls_free(stack_buf);
+    noxtls_free(pool);
+    noxtls_free(&pool[sizeof(pool) - 1U]);
+
+    expect(noxtls_realloc(near_null, 16U) == NULL, "realloc(near_null) rejected");
+    expect(noxtls_realloc(stack_buf, 16U) == NULL, "realloc(stack_buf) rejected");
+    expect(noxtls_realloc(pool, 16U) == NULL, "realloc(pool_base) rejected");
+    expect(noxtls_realloc(&pool[sizeof(pool) - 1U], 16U) == NULL, "realloc(pool_tail) rejected");
+
+    if(live != NULL) {
+        size_t i;
+        int intact = 1;
+        for(i = 0U; i < 64U; i += 1U) {
+            if(live[i] != 0x3CU) {
+                intact = 0;
+            }
+        }
+        expect(intact, "live allocation intact after invalid free/realloc attempts");
+        noxtls_free(live);
+    }
+}
+
 static void test_cleanup_clears(void)
 {
     uint8_t *a = (uint8_t *)noxtls_malloc(48U);
@@ -123,6 +188,9 @@ int main(void)
     test_free_clears(20000U);
     test_realloc_move_clears(40U, 900U);
     test_realloc_move_clears(3000U, 30000U);
+    test_realloc_shrink_wipes_tail(256U, 32U);
+    test_realloc_shrink_wipes_tail(4096U, 64U);
+    test_invalid_pointers_safe();
     test_cleanup_clears();
 #else
     uint8_t *p = (uint8_t *)noxtls_malloc(64U);
