@@ -4,7 +4,7 @@ title: HQC Key Encapsulation
 
 # HQC Key Encapsulation
 
-NoxTLS implements the HQC team's [v5.1.0 specification](https://pqc-hqc.org/resources.html) for all three parameter sets. HQC is experimental while NIST standardization and the [TLS draft](https://datatracker.ietf.org/doc/draft-preussmattsson-tls-hqckem/03/) are in progress. The CNSA 2.0 profile uses ML-KEM-1024 and cannot be combined with the private-use HQC settings.
+NoxTLS implements the HQC team's [v5.1.0 specification](https://pqc-hqc.org/resources.html) for all three parameter sets. NIST has selected HQC for standardization and the FIPS standard is pending. The [TLS draft](https://datatracker.ietf.org/doc/draft-preussmattsson-tls-hqckem/03/) leaves the group codepoints unassigned, so NoxTLS uses private-use IDs. The CNSA 2.0 profile uses ML-KEM-1024 and cannot be combined with the private-use HQC settings.
 
 ## Build and call the KEM
 
