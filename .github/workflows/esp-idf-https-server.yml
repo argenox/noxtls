@@ -43,6 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - target: esp32
+            label: ESP32
           - target: esp32s2
             label: ESP32-S2
           - target: esp32s3
@@ -57,16 +59,21 @@ jobs:
             label: ESP32-C5
           - target: esp32c61
             label: ESP32-C61
+          # ESP32-P4 has no Wi-Fi radio, so https_server (esp_wifi) cannot build there.
+          # Build the Wi-Fi-free benchmark example to compile the NoxTLS component for it.
+          - target: esp32p4
+            label: ESP32-P4, benchmark example
+            example_dir: ports/esp-idf/examples/benchmark
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build https_server (${{ matrix.target }})
+      - name: Build ${{ matrix.example_dir || env.ESP_IDF_EXAMPLE_DIR }} (${{ matrix.target }})
         run: |
           docker run --rm \
             -v "${{ github.workspace }}:/project" \
             "${IDF_DOCKER_IMAGE}" \
             bash "/project/.github/scripts/build_esp_idf_examples.sh" \
               "${{ matrix.target }}" \
-              "/project/${ESP_IDF_EXAMPLE_DIR}"
+              "/project/${{ matrix.example_dir || env.ESP_IDF_EXAMPLE_DIR }}"
