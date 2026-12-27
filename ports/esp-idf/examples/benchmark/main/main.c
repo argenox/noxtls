@@ -41,6 +41,7 @@
 #include "noxtls-lib/encryption/aes/noxtls_aes_gcm.h"
 #include "noxtls-lib/mdigest/noxtls_hash.h"
 #include "noxtls-lib/mdigest/sha256/noxtls_sha256.h"
+#include "noxtls-lib/mac/noxtls_hmac.h"
 #if defined(NOXTLS_FEATURE_CHACHA20_POLY1305) && NOXTLS_FEATURE_CHACHA20_POLY1305
 #include "noxtls-lib/encryption/chacha20/noxtls_chacha20_poly1305.h"
 #endif
@@ -258,7 +259,7 @@ static void bench_hmac_sha256(const uint8_t *buf, uint32_t buf_len, uint32_t ite
 	for(i = 0U; i < iterations; i++) {
 		bench_wdt_kick(i);
 		mac_len = sizeof(mac);
-		if(hmac_compute(NOXTLS_HASH_SHA_256, g_bench_hmac_key,
+		if(noxtls_hmac_compute(NOXTLS_HASH_SHA_256, g_bench_hmac_key,
 				NOXTLS_BENCH_HMAC_OUT, buf, buf_len, mac,
 				&mac_len) != NOXTLS_RETURN_SUCCESS) return;
 	}
