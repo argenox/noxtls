@@ -19,7 +19,7 @@ For this reason, modern TLS and PKI deployments are starting staged migration to
 `noxtls` currently includes:
 
 - **ML-KEM** (FIPS 203) for key encapsulation
-- **HQC** (team specification v5.1.0) for experimental code-based key encapsulation
+- **HQC** (team specification v5.1.0, pending NIST FIPS) for code-based key encapsulation, with TLS 1.3/DTLS 1.3 groups on private-use codepoints
 - **ML-DSA** (FIPS 204) for signatures
 - **SLH-DSA** (FIPS 205) for stateless hash-based signatures
 - **TLS 1.3 integration** for:
