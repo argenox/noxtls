@@ -11,8 +11,12 @@
 #include "mdigest/md5/noxtls_md5.h"
 #include "mdigest/sha1/noxtls_sha1.h"
 #include "mdigest/sha256/noxtls_sha256.h"
+#if defined(NOXTLS_FEATURE_HASH_ACCEL_STM32) && NOXTLS_FEATURE_HASH_ACCEL_STM32
+#include "mdigest/sha256/noxtls_sha256_accel_port.h"
+#endif
 #include "mdigest/sha512/noxtls_sha512.h"
 #include "noxtls_ct.h"
+#include "common/noxtls_accel_port.h"
 #include "mdigest/noxtls_sha.h"
 
 /*
@@ -29,68 +33,35 @@
 #define NOXTLS_HMAC_HAVE_SHA384  (NOXTLS_FEATURE_SHA384)
 #define NOXTLS_HMAC_HAVE_SHA512  (NOXTLS_FEATURE_SHA512)
 #define NOXTLS_HMAC_HAVE_SHA2_64 (NOXTLS_HMAC_HAVE_SHA384 || NOXTLS_HMAC_HAVE_SHA512)
+#define NOXTLS_HMAC_HAVE_SHA224  (NOXTLS_FEATURE_SHA224)
+#define NOXTLS_HMAC_HAVE_SHA3    (NOXTLS_FEATURE_HMAC_SHA3 && NOXTLS_FEATURE_SHA3)
 
 /* HMAC context life-cycle (noxtls_hmac_context_t.state). */
 #define NOXTLS_HMAC_STATE_UNKEYED  (0U)
 #define NOXTLS_HMAC_STATE_ACTIVE   (1U)
 #define NOXTLS_HMAC_STATE_FINISHED (2U)
 
-/* Largest digest block (SHA-384/512) and output handled here. */
-#if NOXTLS_HMAC_HAVE_SHA2_64
+/* Largest digest block (SHA3-224, else SHA-384/512) handled here. */
+#if NOXTLS_HMAC_HAVE_SHA3
+#define NOXTLS_HMAC_MAX_BLOCK (SHA3_MAX_RATE_BYTES)
+#elif NOXTLS_HMAC_HAVE_SHA2_64
 #define NOXTLS_HMAC_MAX_BLOCK (128U)
 #else
 #define NOXTLS_HMAC_MAX_BLOCK (64U)
 #endif
 
-/* Both size helpers return 0 for unknown digests and for digests compiled out of this build. */
-static uint32_t noxtls_hmac_hash_block_size(noxtls_hash_algos_t hash_algo)
+/* True for the digests stored in the 64-bit SHA-512 member of the hash context. */
+static int noxtls_hmac_is_sha2_64(noxtls_hash_algos_t hash_algo)
 {
-    switch (hash_algo) {
-#if NOXTLS_HMAC_HAVE_SHA256
-        case NOXTLS_HASH_SHA_256:
-            return 64U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA1
-        case NOXTLS_HASH_SHA1:
-            return 64U;
-#endif
-#if NOXTLS_HMAC_HAVE_MD5
-        case NOXTLS_HASH_MD5:
-            return 64U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA384
-        case NOXTLS_HASH_SHA_384:
-            return 128U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA512
-        case NOXTLS_HASH_SHA_512:
-            return 128U;
-#endif
-        default:
-            return 0U;
-    }
+    return ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512) ||
+            (hash_algo == NOXTLS_HASH_SHA_512_224) || (hash_algo == NOXTLS_HASH_SHA_512_256)) ? 1 : 0;
 }
 
-static uint32_t noxtls_hmac_hash_output_size(noxtls_hash_algos_t hash_algo)
+/* True for the SHA-3 digests. */
+static int noxtls_hmac_is_sha3(noxtls_hash_algos_t hash_algo)
 {
-    switch (hash_algo) {
-#if NOXTLS_HMAC_HAVE_MD5
-        case NOXTLS_HASH_MD5: return 16U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA1
-        case NOXTLS_HASH_SHA1: return 20U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA256
-        case NOXTLS_HASH_SHA_256: return 32U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA384
-        case NOXTLS_HASH_SHA_384: return 48U;
-#endif
-#if NOXTLS_HMAC_HAVE_SHA512
-        case NOXTLS_HASH_SHA_512: return 64U;
-#endif
-        default: return 0U;
-    }
+    return ((hash_algo == NOXTLS_HASH_SHA3_224) || (hash_algo == NOXTLS_HASH_SHA3_256) ||
+            (hash_algo == NOXTLS_HASH_SHA3_384) || (hash_algo == NOXTLS_HASH_SHA3_512)) ? 1 : 0;
 }
 
 /*
@@ -100,12 +71,76 @@ static uint32_t noxtls_hmac_hash_output_size(noxtls_hash_algos_t hash_algo)
 static noxtls_return_t noxtls_hmac_unusable_algorithm(noxtls_hash_algos_t hash_algo)
 {
     noxtls_return_t rc = NOXTLS_RETURN_INVALID_ALGORITHM;
-    if((hash_algo == NOXTLS_HASH_MD5) || (hash_algo == NOXTLS_HASH_SHA1) || (hash_algo == NOXTLS_HASH_SHA_256) ||
-       (hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if((hash_algo == NOXTLS_HASH_MD5) || (hash_algo == NOXTLS_HASH_SHA1) || (hash_algo == NOXTLS_HASH_SHA_224) ||
+       (hash_algo == NOXTLS_HASH_SHA_256) || (noxtls_hmac_is_sha2_64(hash_algo) != 0) ||
+       (noxtls_hmac_is_sha3(hash_algo) != 0)) {
         rc = NOXTLS_RETURN_NOT_SUPPORTED;
     }
     return rc;
 }
+
+noxtls_return_t noxtls_hmac_get_sizes(noxtls_hash_algos_t hash_algo, uint32_t *block_size, uint32_t *mac_size)
+{
+    uint32_t block = 0U;
+    uint32_t out = 0U;
+
+    switch (hash_algo) {
+#if NOXTLS_HMAC_HAVE_MD5
+        case NOXTLS_HASH_MD5: block = 64U; out = 16U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA1
+        case NOXTLS_HASH_SHA1: block = 64U; out = 20U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA224
+        case NOXTLS_HASH_SHA_224: block = 64U; out = 28U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA256
+        case NOXTLS_HASH_SHA_256: block = 64U; out = 32U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA384
+        case NOXTLS_HASH_SHA_384: block = 128U; out = 48U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA512
+        case NOXTLS_HASH_SHA_512: block = 128U; out = 64U; break;
+        case NOXTLS_HASH_SHA_512_224: block = 128U; out = 28U; break;
+        case NOXTLS_HASH_SHA_512_256: block = 128U; out = 32U; break;
+#endif
+#if NOXTLS_HMAC_HAVE_SHA3
+        case NOXTLS_HASH_SHA3_224: block = 144U; out = 28U; break;
+        case NOXTLS_HASH_SHA3_256: block = 136U; out = 32U; break;
+        case NOXTLS_HASH_SHA3_384: block = 104U; out = 48U; break;
+        case NOXTLS_HASH_SHA3_512: block = 72U; out = 64U; break;
+#endif
+        default:
+            /* Unknown or compiled out: both sizes stay 0. */
+            break;
+    }
+    if (block_size != NULL) {
+        *block_size = block;
+    }
+    if (mac_size != NULL) {
+        *mac_size = out;
+    }
+    return (block != 0U) ? NOXTLS_RETURN_SUCCESS : noxtls_hmac_unusable_algorithm(hash_algo);
+}
+
+#if NOXTLS_HMAC_HAVE_SHA3
+static noxtls_return_t noxtls_hmac_sha3_init(noxtls_sha3_ctx_t *h, noxtls_hash_algos_t hash_algo)
+{
+    noxtls_return_t rc;
+
+    if (hash_algo == NOXTLS_HASH_SHA3_224) {
+        rc = noxtls_sha3_224_init(h);
+    } else if (hash_algo == NOXTLS_HASH_SHA3_256) {
+        rc = noxtls_sha3_256_init(h);
+    } else if (hash_algo == NOXTLS_HASH_SHA3_384) {
+        rc = noxtls_sha3_384_init(h);
+    } else {
+        rc = noxtls_sha3_512_init(h);
+    }
+    return rc;
+}
+#endif
 
 /* Thin per-digest dispatch on the embedded hash context (only HMAC digests are linked). */
 static noxtls_return_t noxtls_hmac_h_init(noxtls_sha_ctx_t *h, noxtls_hash_algos_t hash_algo)
@@ -115,8 +150,19 @@ static noxtls_return_t noxtls_hmac_h_init(noxtls_sha_ctx_t *h, noxtls_hash_algos
         return noxtls_sha256_init(h, hash_algo);
     }
 #endif
+#if NOXTLS_HMAC_HAVE_SHA224
+    if (hash_algo == NOXTLS_HASH_SHA_224) {
+        return noxtls_sha256_init(h, hash_algo);
+    }
+#endif
+#if NOXTLS_HMAC_HAVE_SHA3
+    if (noxtls_hmac_is_sha3(hash_algo) != 0) {
+        h->algo = hash_algo;
+        return noxtls_hmac_sha3_init(&h->u.sha3_ctx, hash_algo);
+    }
+#endif
 #if NOXTLS_HMAC_HAVE_SHA2_64
-    if ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if (noxtls_hmac_is_sha2_64(hash_algo) != 0) {
         h->algo = hash_algo;
         return noxtls_sha512_init(&h->u.sha512_ctx, hash_algo);
     }
@@ -139,13 +185,18 @@ static noxtls_return_t noxtls_hmac_h_init(noxtls_sha_ctx_t *h, noxtls_hash_algos
 static noxtls_return_t noxtls_hmac_h_update(noxtls_sha_ctx_t *h, noxtls_hash_algos_t hash_algo,
                                             const uint8_t *data, uint32_t len)
 {
-#if NOXTLS_HMAC_HAVE_SHA256
-    if (hash_algo == NOXTLS_HASH_SHA_256) {
+#if (NOXTLS_HMAC_HAVE_SHA224 || NOXTLS_HMAC_HAVE_SHA256)
+    if ((hash_algo == NOXTLS_HASH_SHA_224) || (hash_algo == NOXTLS_HASH_SHA_256)) {
         return noxtls_sha256_update(h, data, len);
     }
 #endif
+#if NOXTLS_HMAC_HAVE_SHA3
+    if (noxtls_hmac_is_sha3(hash_algo) != 0) {
+        return noxtls_sha3_update(&h->u.sha3_ctx, data, len);
+    }
+#endif
 #if NOXTLS_HMAC_HAVE_SHA2_64
-    if ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if (noxtls_hmac_is_sha2_64(hash_algo) != 0) {
         return noxtls_sha512_update(&h->u.sha512_ctx, data, len);
     }
 #endif
@@ -167,13 +218,18 @@ static noxtls_return_t noxtls_hmac_h_update(noxtls_sha_ctx_t *h, noxtls_hash_alg
 
 static noxtls_return_t noxtls_hmac_h_finish(noxtls_sha_ctx_t *h, noxtls_hash_algos_t hash_algo, uint8_t *out)
 {
-#if NOXTLS_HMAC_HAVE_SHA256
-    if (hash_algo == NOXTLS_HASH_SHA_256) {
+#if (NOXTLS_HMAC_HAVE_SHA224 || NOXTLS_HMAC_HAVE_SHA256)
+    if ((hash_algo == NOXTLS_HASH_SHA_224) || (hash_algo == NOXTLS_HASH_SHA_256)) {
         return noxtls_sha256_finish(h, out);
     }
 #endif
+#if NOXTLS_HMAC_HAVE_SHA3
+    if (noxtls_hmac_is_sha3(hash_algo) != 0) {
+        return noxtls_sha3_finish(&h->u.sha3_ctx, out);
+    }
+#endif
 #if NOXTLS_HMAC_HAVE_SHA2_64
-    if ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if (noxtls_hmac_is_sha2_64(hash_algo) != 0) {
         return noxtls_sha512_finish(&h->u.sha512_ctx, out);
     }
 #endif
@@ -197,8 +253,17 @@ static void noxtls_hmac_save_mid(const noxtls_sha_ctx_t *h, noxtls_hash_algos_t 
                                  noxtls_hmac_midstate_t *mid)
 {
     uint32_t i;
+#if NOXTLS_HMAC_HAVE_SHA3
+    if (noxtls_hmac_is_sha3(hash_algo) != 0) {
+        /* Exactly one rate block absorbed: the permuted state is the whole midstate. */
+        for (i = 0U; i < NOXTLS_HMAC_SPONGE_WORDS; i += 1U) {
+            mid->sponge[i] = h->u.sha3_ctx.state[i];
+        }
+        return;
+    }
+#endif
 #if NOXTLS_HMAC_HAVE_SHA2_64
-    if ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if (noxtls_hmac_is_sha2_64(hash_algo) != 0) {
         for (i = 0U; i < NOXTLS_HMAC_MIDSTATE_WORDS; i += 1U) {
             mid->w64[i] = h->u.sha512_ctx.h[i];
         }
@@ -221,8 +286,16 @@ static noxtls_return_t noxtls_hmac_start_from_mid(noxtls_sha_ctx_t *h, noxtls_ha
     if (rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
     }
+#if NOXTLS_HMAC_HAVE_SHA3
+    if (noxtls_hmac_is_sha3(hash_algo) != 0) {
+        for (i = 0U; i < NOXTLS_HMAC_SPONGE_WORDS; i += 1U) {
+            h->u.sha3_ctx.state[i] = mid->sponge[i];
+        }
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
 #if NOXTLS_HMAC_HAVE_SHA2_64
-    if ((hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
+    if (noxtls_hmac_is_sha2_64(hash_algo) != 0) {
         for (i = 0U; i < NOXTLS_HMAC_MIDSTATE_WORDS; i += 1U) {
             h->u.sha512_ctx.h[i] = mid->w64[i];
         }
@@ -244,7 +317,15 @@ static noxtls_return_t noxtls_hmac_pad_mid(noxtls_hmac_context_t *ctx, const uin
     noxtls_return_t rc = noxtls_hmac_h_init(&ctx->hash, ctx->hash_algo);
 
     if (rc == NOXTLS_RETURN_SUCCESS) {
+#if defined(NOXTLS_FEATURE_HASH_ACCEL_STM32) && NOXTLS_FEATURE_HASH_ACCEL_STM32 && (NOXTLS_HMAC_HAVE_SHA256 || NOXTLS_HMAC_HAVE_SHA224)
+        if ((ctx->hash_algo == NOXTLS_HASH_SHA_256) || (ctx->hash_algo == NOXTLS_HASH_SHA_224)) {
+            rc = noxtls_sha256_compress_one_block_sw(&ctx->hash, blk);
+        } else {
+            rc = noxtls_hmac_h_update(&ctx->hash, ctx->hash_algo, blk, block_size);
+        }
+#else
         rc = noxtls_hmac_h_update(&ctx->hash, ctx->hash_algo, blk, block_size);
+#endif
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
         noxtls_hmac_save_mid(&ctx->hash, ctx->hash_algo, mid);
@@ -268,9 +349,8 @@ noxtls_return_t noxtls_hmac_init(noxtls_hmac_context_t *ctx, noxtls_hash_algos_t
     /* Clear first: a context whose init failed is still safe to pass to noxtls_hmac_free(). */
     noxtls_secure_zero((ctx), sizeof(*(ctx)));
 
-    block_size = noxtls_hmac_hash_block_size(hash_algo);
-    hash_size = noxtls_hmac_hash_output_size(hash_algo);
-    if ((block_size == 0U) || (hash_size == 0U) || (block_size > sizeof(blk))) {
+    if ((noxtls_hmac_get_sizes(hash_algo, &block_size, &hash_size) != NOXTLS_RETURN_SUCCESS) ||
+        (block_size > sizeof(blk))) {
         return noxtls_hmac_unusable_algorithm(hash_algo);
     }
 
@@ -318,6 +398,7 @@ noxtls_return_t noxtls_hmac_init(noxtls_hmac_context_t *ctx, noxtls_hash_algos_t
 
 noxtls_return_t noxtls_hmac_reset(noxtls_hmac_context_t *ctx)
 {
+    uint32_t block_size = 0U;
     noxtls_return_t rc;
 
     if (ctx == NULL) {
@@ -326,8 +407,10 @@ noxtls_return_t noxtls_hmac_reset(noxtls_hmac_context_t *ctx)
     if (ctx->state == (uint8_t)NOXTLS_HMAC_STATE_UNKEYED) {
         return NOXTLS_RETURN_FAILED;
     }
-    rc = noxtls_hmac_start_from_mid(&ctx->hash, ctx->hash_algo, &ctx->inner_mid,
-                                    noxtls_hmac_hash_block_size(ctx->hash_algo));
+    rc = noxtls_hmac_get_sizes(ctx->hash_algo, &block_size, NULL);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_start_from_mid(&ctx->hash, ctx->hash_algo, &ctx->inner_mid, block_size);
+    }
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(ctx, sizeof(*ctx));
         return rc;
@@ -360,9 +443,7 @@ noxtls_return_t noxtls_hmac_final(noxtls_hmac_context_t *ctx, uint8_t *mac, uint
         return NOXTLS_RETURN_FAILED;
     }
 
-    block_size = noxtls_hmac_hash_block_size(ctx->hash_algo);
-    hash_size = noxtls_hmac_hash_output_size(ctx->hash_algo);
-    if ((block_size == 0U) || (hash_size == 0U)) {
+    if (noxtls_hmac_get_sizes(ctx->hash_algo, &block_size, &hash_size) != NOXTLS_RETURN_SUCCESS) {
         return noxtls_hmac_unusable_algorithm(ctx->hash_algo);
     }
     if (*mac_len < hash_size) {
@@ -396,6 +477,19 @@ noxtls_return_t noxtls_hmac_final(noxtls_hmac_context_t *ctx, uint8_t *mac, uint
     return rc;
 }
 
+noxtls_return_t noxtls_hmac_clone(noxtls_hmac_context_t *dst, const noxtls_hmac_context_t *src)
+{
+    if ((dst == NULL) || (src == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if (src->state == (uint8_t)NOXTLS_HMAC_STATE_UNKEYED) {
+        return NOXTLS_RETURN_NOT_INITIALIZED;
+    }
+    /* The context is self-contained (no pointers), so a structure copy is a clone. */
+    *dst = *src;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
 noxtls_return_t noxtls_hmac_free(noxtls_hmac_context_t *ctx)
 {
     if (ctx == NULL) {
@@ -410,6 +504,31 @@ noxtls_return_t noxtls_hmac_compute(noxtls_hash_algos_t hash_algo, const uint8_t
 {
     noxtls_hmac_context_t ctx;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+#if NOXTLS_PORT_HMAC_ACCEL
+    if ((key != NULL) && (mac != NULL) && (mac_len != NULL) &&
+        ((data_len == 0U) || (data != NULL))) {
+        rc = noxtls_hmac_accel_port(hash_algo, key, key_len, data, data_len, mac, mac_len);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    }
+#endif
+
+#if defined(NOXTLS_FEATURE_HASH_ACCEL_STM32) && NOXTLS_FEATURE_HASH_ACCEL_STM32 && (NOXTLS_HMAC_HAVE_SHA256 || NOXTLS_HMAC_HAVE_SHA224)
+    if ((key != NULL) && (mac != NULL) && (mac_len != NULL) &&
+        ((data_len == 0U) || (data != NULL)) &&
+        ((hash_algo == NOXTLS_HASH_SHA_256) || (hash_algo == NOXTLS_HASH_SHA_224))) {
+        uint32_t need = (hash_algo == NOXTLS_HASH_SHA_224) ? 28U : 32U;
+        if (*mac_len >= need) {
+            rc = noxtls_hmac_sha256_stm32_accel_port(hash_algo, key, key_len, data, data_len, mac);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                *mac_len = need;
+                return NOXTLS_RETURN_SUCCESS;
+            }
+        }
+    }
+#endif
 
     rc = noxtls_hmac_init(&ctx, hash_algo, key, key_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {

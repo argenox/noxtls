@@ -44,6 +44,10 @@ static int32_t tls13_is_dtls_context(const tls13_context_t *ctx);
 #include "encryption/aes/noxtls_aes_gcm.h"
 #include "encryption/aes/noxtls_aes_ccm.h"
 #include "encryption/aria/noxtls_aria.h"
+#include "encryption/aead/noxtls_aead_common.h"
+#if NOXTLS_AEAD_HAVE_ARIA
+#include "encryption/aead/noxtls_gcm.h"
+#endif
 #include "encryption/des/noxtls_des.h"
 #include "encryption/chacha20/noxtls_chacha20.h"
 #include "encryption/chacha20/noxtls_chacha20_poly1305.h"
@@ -55,6 +59,9 @@ static int32_t tls13_is_dtls_context(const tls13_context_t *ctx);
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_ct.h"
 #include "noxtls_connection_memory.h"
+#if NOXTLS_FEATURE_TLS12_PSK
+#include "noxtls_tls12_psk_internal.h"
+#endif
 #if NOXTLS_FEATURE_DTLS_ECJPAKE
 #include "noxtls_tls12_ecjpake.h"
 #endif
@@ -132,14 +139,11 @@ static const uint64_t tls_record_s_u64_bit[64] = {
 #if NOXTLS_FEATURE_CHACHA20_POLY1305
 /**
  * @brief Generate TLS 1.2 ChaCha20-Poly1305 record nonce
+ * @internal
  *
  * @param[out] nonce The nonce to generate
  * @param[in] write_iv The write IV
  * @param[in] seq_num The sequence number
- * @return void
- *
- * RFC 7905 TLS 1.2 ChaCha20-Poly1305 record nonce: XOR the 12-byte write IV
- * with (four zero bytes || 64-bit record sequence number, big-endian).
  */
 static void tls12_chacha20_poly1305_record_nonce(uint8_t *nonce,
                                                  const uint8_t *write_iv,
@@ -162,8 +166,8 @@ static void tls12_chacha20_poly1305_record_nonce(uint8_t *nonce,
 #endif /* NOXTLS_FEATURE_CHACHA20_POLY1305 */
 
 /**
- * @brief Compute TLS 1.2 MAC
- * MAC = HMAC_hash(MAC_write_secret, seq_num || type || version || length || fragment)
+ * @brief Compute TLS 1.2 MAC MAC = HMAC_hash(MAC_write_secret, seq_num || type || version || length || fragment)
+ * @internal
  *
  * @param[in] mac_key The MAC key
  * @param[in] mac_key_len The length of the MAC key
@@ -267,6 +271,11 @@ static noxtls_return_t tls12_compute_mac(const uint8_t *mac_key, uint32_t mac_ke
 
 /**
  * @brief All-ones when a < b, else 0, without a data-dependent branch (a, b < 2^31).
+ * @internal
+ *
+ * @param[in] a A.
+ * @param[in] b B.
+ * @return Computed length or value, or 0 on error.
  */
 static uint32_t tls12_ct_lt_mask(uint32_t a, uint32_t b)
 {
@@ -275,6 +284,11 @@ static uint32_t tls12_ct_lt_mask(uint32_t a, uint32_t b)
 
 /**
  * @brief All-ones when a == b, else 0, without a data-dependent branch.
+ * @internal
+ *
+ * @param[in] a A.
+ * @param[in] b B.
+ * @return Computed length or value, or 0 on error.
  */
 static uint32_t tls12_ct_eq_mask(uint32_t a, uint32_t b)
 {
@@ -284,6 +298,7 @@ static uint32_t tls12_ct_eq_mask(uint32_t a, uint32_t b)
 
 /**
  * @brief MAC-then-encrypt CBC: check the record MAC in time independent of the padding.
+ * @internal
  *
  * The plaintext length @p data_len follows from the decrypted (secret) padding byte. Hashing
  * only data_len bytes makes the number of hash compressions, and copying the received MAC from
@@ -296,17 +311,17 @@ static uint32_t tls12_ct_eq_mask(uint32_t a, uint32_t b)
  * offsets. Work and memory accesses depend only on the public record length (the approach of
  * mbed TLS mbedtls_ct_hmac(); OpenSSL ssl3_cbc_digest_record() is equivalent).
  *
- * @param[in] mac_key     MAC key (at most one hash block).
+ * @param[in] mac_key MAC key (at most one hash block).
  * @param[in] mac_key_len MAC key length.
- * @param[in] hash_algo   HMAC hash.
- * @param[in] seq_num     64-bit MAC sequence number.
- * @param[in] type        Record content type.
- * @param[in] version     Record version.
- * @param[in] rec         Decrypted record: plaintext || MAC || padding.
- * @param[in] rec_len     Decrypted length (public).
- * @param[in] mac_len     MAC length.
- * @param[in] data_len    Plaintext length derived from the padding (secret).
- * @param[out] mac_ok     1 when the MAC matched for @p data_len, else 0.
+ * @param[in] hash_algo HMAC hash.
+ * @param[in] seq_num 64-bit MAC sequence number.
+ * @param[in] type Record content type.
+ * @param[in] version Record version.
+ * @param[in] rec Decrypted record: plaintext || MAC || padding.
+ * @param[in] rec_len Decrypted length (public).
+ * @param[in] mac_len MAC length.
+ * @param[in] data_len Plaintext length derived from the padding (secret).
+ * @param[out] mac_ok 1 when the MAC matched for @p data_len, else 0.
  * @return SUCCESS, or a hash error (the record is then rejected).
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
@@ -433,6 +448,7 @@ static noxtls_return_t tls12_cbc_mte_check_mac(const uint8_t *mac_key, uint32_t 
 
 /**
  * @brief Get the length of the MAC from the hash algorithm
+ * @internal
  *
  * @param[in] hash_algo The hash algorithm
  * @return The length of the MAC
@@ -452,6 +468,7 @@ static uint32_t tls12_mac_len_from_hash(noxtls_hash_algos_t hash_algo)
 
 /**
  * @brief Check if the context should use encrypt then MAC
+ * @internal
  *
  * @param[in] ctx The context
  * @param[in] is_gcm Whether the cipher is GCM
@@ -471,30 +488,31 @@ static int32_t tls12_should_use_encrypt_then_mac(const tls12_context_t *ctx,
            (is_tls12_chacha == 0U)) ? 1 : 0;
 }
 
-/* Bytes of ciphertext processed per call by tls12_cbc_crypt_in_place(). */
+/* Bytes of ciphertext processed per call by tls12_record_block_cipher_in_place(). */
 #define TLS12_CBC_CHUNK_LEN 64U
 
 /**
  * @brief CBC-encrypt or -decrypt @p buf in place.
+ * @internal
  *
  * The data is staged through a small stack chunk, so the result does not depend on whether
  * the block-cipher CBC helper supports aliased input/output: TLS 1.0-1.2 CBC records are
  * protected and opened inside the record buffer without a second record-sized allocation.
  *
- * @param[in] decrypt     0 = encrypt, 1 = decrypt.
- * @param[in] is_3des     3DES-EDE (8-byte blocks).
- * @param[in] is_aria     ARIA (else AES).
- * @param[in] aes_type    AES key size.
- * @param[in] aria_type   ARIA key size.
- * @param[in] key         Cipher key.
- * @param[in] iv          IV (block_size bytes).
- * @param[in] block_size  8 (3DES) or 16.
- * @param[in,out] buf     Data, a multiple of block_size bytes.
- * @param[in] len         Data length.
+ * @param[in] decrypt 0 = encrypt, 1 = decrypt.
+ * @param[in] is_3des 3DES-EDE (8-byte blocks).
+ * @param[in] is_aria ARIA (else AES).
+ * @param[in] aes_type AES key size.
+ * @param[in] aria_type ARIA key size.
+ * @param[in] key Cipher key.
+ * @param[in] iv IV (block_size bytes).
+ * @param[in] block_size 8 (3DES) or 16.
+ * @param[in,out] buf Data, a multiple of block_size bytes.
+ * @param[in] len Data length.
  * @return SUCCESS, NOT_SUPPORTED (cipher compiled out) or FAILED.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-static noxtls_return_t tls12_cbc_crypt_in_place(uint8_t decrypt, uint8_t is_3des, uint8_t is_aria,
+static noxtls_return_t tls12_record_block_cipher_in_place(uint8_t decrypt, uint8_t is_3des, uint8_t is_aria,
                                                 noxtls_aes_type_t aes_type, noxtls_aria_type_t aria_type,
                                                 const uint8_t *key, const uint8_t *iv,
                                                 uint32_t block_size, uint8_t *buf, uint32_t len)
@@ -560,6 +578,55 @@ static noxtls_return_t tls12_cbc_crypt_in_place(uint8_t decrypt, uint8_t is_3des
     return rc;
 }
 
+#if NOXTLS_FEATURE_DTLS12_CID
+/** RFC 9146 additional data: 23 fixed bytes and the Connection ID. */
+#define TLS12_AEAD_AAD_MAX  (23U + NOXTLS_DTLS12_CID_MAX_LEN)
+
+/**
+ * @brief RFC 9146 5.3 additional data of an AEAD tls12_cid record.
+ * @internal
+ *
+ * seq_num_placeholder(8 x 0xff) | tls12_cid | cid_length | tls12_cid | version |
+ * epoch || sequence_number | cid | length_of_DTLSInnerPlaintext
+ *
+ * @param[in] ctx TLS 1.2 connection context.
+ * @param[in] cid Connection ID.
+ * @param[in] cid_len Connection ID length.
+ * @param[in] seq_num Sequence number num.
+ * @param[in] inner_len Inner length.
+ * @param[in,out] aad Aad.
+ * @return Computed length or value, or 0 on error.
+ */
+static uint32_t tls12_cid_aad(const tls12_context_t *ctx, const uint8_t *cid, uint8_t cid_len,
+                              uint64_t seq_num, uint32_t inner_len, uint8_t *aad)
+{
+    uint32_t pos = 0U;
+    uint32_t i = 0U;
+
+    for(i = 0U; i < 8U; i += 1U) {
+        aad[pos] = 0xFFU;
+        pos += 1U;
+    }
+    aad[pos] = TLS_RECORD_TLS12_CID;
+    aad[pos + 1U] = cid_len;
+    aad[pos + 2U] = TLS_RECORD_TLS12_CID;
+    aad[pos + 3U] = (uint8_t)((uint32_t)ctx->base.base.version >> 8U);
+    aad[pos + 4U] = (uint8_t)(ctx->base.base.version & 0xFFU);
+    pos += 5U;
+    for(i = 0U; i < 8U; i += 1U) {
+        aad[pos] = (uint8_t)((seq_num >> (8U * (7U - i))) & 0xFFU);
+        pos += 1U;
+    }
+    noxtls_copy_u8(&aad[pos], (size_t)cid_len, cid, (size_t)cid_len);
+    pos += (uint32_t)cid_len;
+    aad[pos] = (uint8_t)((inner_len >> 8U) & 0xFFU);
+    aad[pos + 1U] = (uint8_t)(inner_len & 0xFFU);
+    return pos + 2U;
+}
+#else
+#define TLS12_AEAD_AAD_MAX  13U
+#endif
+
 /**
  * @brief Encrypt TLS 1.2 application data record (AES-CBC with HMAC)
  *
@@ -570,7 +637,7 @@ static noxtls_return_t tls12_cbc_crypt_in_place(uint8_t decrypt, uint8_t is_3des
  * @param[out] encrypted_record The encrypted record
  * @param[out] encrypted_record_len The length of the encrypted record
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED on failure
-*/
+ */
 noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx, 
                                        uint8_t type,
                                        const uint8_t *plaintext,
@@ -637,13 +704,14 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_3DES_EDE_CBC_SHA:
 #if !NOXTLS_FEATURE_DES || !NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES
             return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+#else
             hash_algo = NOXTLS_HASH_SHA1;
             mac_key_len = 20U;
             enc_key_len = 24U;
             iv_len = 8U;
             is_3des = 1U;
             break;
+#endif
         case TLS_CIPHER_SUITE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_128_CBC_SHA:
@@ -698,6 +766,7 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_RSA_WITH_AES_256_CBC_SHA256:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_256_CBC_SHA256:
             hash_algo = ((ctx->cipher_suite == TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_256_CBC_SHA384) ||
                           (ctx->cipher_suite == TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384)) ?
                         NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
@@ -772,6 +841,7 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_RSA_WITH_ARIA_128_CBC_SHA256:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_CBC_SHA256:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_CBC_SHA256:
             is_aria = 1U;
             aria_type = NOXTLS_ARIA_128_BIT;
             hash_algo = NOXTLS_HASH_SHA_256;
@@ -781,13 +851,59 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_RSA_WITH_ARIA_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_CBC_SHA384:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_CBC_SHA384:
             is_aria = 1U;
             aria_type = NOXTLS_ARIA_256_BIT;
             hash_algo = NOXTLS_HASH_SHA_384;
             mac_key_len = 48U;
             enc_key_len = 32U;
             break;
+#if NOXTLS_AEAD_HAVE_ARIA
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_GCM_SHA256:
+        case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256:
+        case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256:
+            hash_algo = NOXTLS_HASH_SHA_256;
+            mac_key_len = 0U;
+            enc_key_len = 16U;
+            iv_len = 4U;
+            is_aria = 1U;
+            is_gcm = 1U;
+            break;
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_GCM_SHA384:
+        case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384:
+        case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384:
+            hash_algo = NOXTLS_HASH_SHA_384;
+            mac_key_len = 0U;
+            enc_key_len = 32U;
+            iv_len = 4U;
+            is_aria = 1U;
+            is_gcm = 1U;
+            break;
+#endif
         default:
+#if NOXTLS_FEATURE_TLS12_PSK
+        {
+            const tls12_psk_suite_t *psk_suite = tls12_psk_suite_find(ctx->cipher_suite);
+            if(psk_suite != NULL) {
+                hash_algo = (psk_suite->sha384 != 0U) ? NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
+                enc_key_len = (uint32_t)psk_suite->key_len;
+                aes_type = (psk_suite->key_len == 16U) ? NOXTLS_AES_128_BIT : NOXTLS_AES_256_BIT;
+                is_aria = 0U;
+                if(psk_suite->bulk == TLS12_PSK_BULK_CBC) {
+                    mac_key_len = (psk_suite->sha384 != 0U) ? 48U : 32U;
+                } else {
+                    mac_key_len = 0U;
+                    iv_len = (psk_suite->bulk == TLS12_PSK_BULK_CHACHA) ? 12U : 4U;
+                    is_gcm = (psk_suite->bulk == TLS12_PSK_BULK_GCM) ? 1U : 0U;
+                    is_tls12_chacha = (psk_suite->bulk == TLS12_PSK_BULK_CHACHA) ? 1U : 0U;
+                    is_tls12_ccm = ((psk_suite->bulk == TLS12_PSK_BULK_CCM) ||
+                                    (psk_suite->bulk == TLS12_PSK_BULK_CCM8)) ? 1U : 0U;
+                    tls12_ccm_tag_len = (psk_suite->bulk == TLS12_PSK_BULK_CCM8) ? 8U : 16U;
+                }
+                break;
+            }
+        }
+#endif
             /* Fail closed on unrecognized TLS 1.2 cipher suites (NX-B48). */
             return NOXTLS_RETURN_NOT_SUPPORTED;
     }
@@ -817,7 +933,7 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
     if((is_gcm != 0U) || (is_tls12_ccm != 0U) || (is_tls12_chacha != 0U)) {
         uint8_t nonce[12];
         uint8_t tag[16];
-        uint8_t aad[13];
+        uint8_t aad[TLS12_AEAD_AAD_MAX];
         uint32_t aad_len = 13U;
         const uint32_t tag_len = ((is_gcm != 0U) || (is_tls12_chacha != 0U)) ? 16U : tls12_ccm_tag_len;
         const uint32_t nonce_len = (is_tls12_chacha != 0U) ? 0U : 8U;
@@ -828,10 +944,14 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
             uint64_t seq_check = (tls12_is_dtls_context(ctx) != 0) ? (seq_num & DTLS_SEQ_NUM_MASK) : seq_num;
             uint64_t seq_max = (tls12_is_dtls_context(ctx) != 0) ? DTLS_SEQ_NUM_MASK : UINT64_MAX;
             if(is_gcm != 0U) {
-                if((1ULL << 23U) < seq_max) { seq_max = (1ULL << 23U); }
+                if((1ULL << 23U) < seq_max) {
+                    seq_max = (1ULL << 23U);
+                }
             } else if(is_tls12_ccm != 0U) {
                 uint64_t ccm_lim = (tls12_ccm_tag_len == 8U) ? 46340ULL : 11863283ULL;
-                if(ccm_lim < seq_max) { seq_max = ccm_lim; }
+                if(ccm_lim < seq_max) {
+                    seq_max = ccm_lim;
+                }
             } else {
                 /* ChaCha20-Poly1305: bounded by seq_max (48-bit DTLS / 64-bit TLS). */
             }
@@ -860,6 +980,12 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
         aad[10] = (uint8_t)(ctx->base.base.version);
         aad[11] = (uint8_t)(((uint32_t)plaintext_len) >> 8U);
         aad[12] = (uint8_t)plaintext_len;
+#if NOXTLS_FEATURE_DTLS12_CID
+        if(ctx->base.cid12_record != 0U) {
+            aad_len = tls12_cid_aad(ctx, ctx->base.peer_connection_id, ctx->base.peer_connection_id_len,
+                                    seq_num, plaintext_len, aad);
+        }
+#endif
 
         if(is_tls12_chacha != 0U) {
 #if NOXTLS_FEATURE_CHACHA20_POLY1305
@@ -883,7 +1009,21 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
             explicit_nonce[7] = (uint8_t)(seq_num & 0xFFU);
             noxtls_copy_u8(nonce, sizeof(nonce), write_iv, (size_t)(4U));
             noxtls_copy_u8(&nonce[4], sizeof(nonce) - (size_t)(4), explicit_nonce, (size_t)(8U));
-            if(is_gcm != 0U) {
+            if((is_gcm != 0U) && (is_aria != 0U)) {
+#if NOXTLS_AEAD_HAVE_ARIA
+                /* RFC 6209: ARIA-GCM framed like AES-GCM (RFC 5288). Seal in place: the
+                 * plaintext may overlap the output. */
+                noxtls_move_u8(&encrypted_record[nonce_len], (size_t)plaintext_len, plaintext,
+                               (size_t)plaintext_len);
+                if(noxtls_gcm_encrypt(NOXTLS_CIPHER_ARIA, enc_key, enc_key_len, nonce, 12U, aad, aad_len,
+                                      &encrypted_record[nonce_len], plaintext_len,
+                                      &encrypted_record[nonce_len], tag, 16U) != NOXTLS_RETURN_SUCCESS) {
+                    return NOXTLS_RETURN_FAILED;
+                }
+#else
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+            } else if(is_gcm != 0U) {
 #if NOXTLS_FEATURE_AES_GCM
                 if(noxtls_aes_gcm_encrypt(enc_key, aes_type, nonce, aad, aad_len,
                                    plaintext, plaintext_len, &encrypted_record[nonce_len], tag) != NOXTLS_RETURN_SUCCESS) {
@@ -1004,7 +1144,7 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
     }
 
     /* Encrypt using 3DES-CBC, AES-CBC, or ARIA-CBC, in place */
-    rc = tls12_cbc_crypt_in_place(0U, is_3des, is_aria, aes_type, aria_type, enc_key, iv_enc,
+    rc = tls12_record_block_cipher_in_place(0U, is_3des, is_aria, aes_type, aria_type, enc_key, iv_enc,
                                   block_size, body, padded_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(body, (size_t)padded_len);
@@ -1060,6 +1200,7 @@ noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx,
 
 /**
  * @brief Commit the receive state after a TLS 1.0-1.2 / DTLS 1.2 record authenticated.
+ * @internal
  *
  * TLS: advance the implicit read sequence number. DTLS 1.2: record the record's explicit
  * sequence number (read_seq_num, set by noxtls_dtls_recv_record) in the replay window. RFC 6347
@@ -1090,7 +1231,8 @@ static void tls12_record_opened(tls12_context_t *ctx)
  * @param[in] type The type of the record
  * @param[in] encrypted_record The encrypted record
  * @param[in] encrypted_record_len The length of the encrypted record
- * @param[out] plaintext The plaintext of the record
+ * @param[in] plaintext_cap Plaintext capacity.
+ * @param[in,out] plaintext_off Plaintext off.
  * @param[out] plaintext_len The length of the plaintext
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED on failure
  */
@@ -1167,13 +1309,14 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_3DES_EDE_CBC_SHA:
 #if !NOXTLS_FEATURE_DES || !NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES
             return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
+#else
             hash_algo = NOXTLS_HASH_SHA1;
             mac_key_len = 20U;
             enc_key_len = 24U;
             iv_len = 8U;
             is_3des = 1U;
             break;
+#endif
         case TLS_CIPHER_SUITE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_128_CBC_SHA:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_128_CBC_SHA:
@@ -1230,6 +1373,7 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_RSA_WITH_AES_256_CBC_SHA256:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_AES_256_CBC_SHA256:
             hash_algo = ((ctx->cipher_suite == TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_256_CBC_SHA384) ||
                           (ctx->cipher_suite == TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384)) ?
                         NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
@@ -1304,6 +1448,7 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_RSA_WITH_ARIA_128_CBC_SHA256:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_CBC_SHA256:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_CBC_SHA256:
             is_aria = 1U;
             aria_type = NOXTLS_ARIA_128_BIT;
             hash_algo = NOXTLS_HASH_SHA_256;
@@ -1313,13 +1458,59 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         case TLS_CIPHER_SUITE_RSA_WITH_ARIA_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384:
         case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_CBC_SHA384:
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_CBC_SHA384:
             is_aria = 1U;
             aria_type = NOXTLS_ARIA_256_BIT;
             hash_algo = NOXTLS_HASH_SHA_384;
             mac_key_len = 48U;
             enc_key_len = 32U;
             break;
+#if NOXTLS_AEAD_HAVE_ARIA
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_GCM_SHA256:
+        case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256:
+        case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256:
+            hash_algo = NOXTLS_HASH_SHA_256;
+            mac_key_len = 0U;
+            enc_key_len = 16U;
+            iv_len = 4U;
+            is_aria = 1U;
+            is_gcm = 1U;
+            break;
+        case TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_GCM_SHA384:
+        case TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384:
+        case TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384:
+            hash_algo = NOXTLS_HASH_SHA_384;
+            mac_key_len = 0U;
+            enc_key_len = 32U;
+            iv_len = 4U;
+            is_aria = 1U;
+            is_gcm = 1U;
+            break;
+#endif
         default:
+#if NOXTLS_FEATURE_TLS12_PSK
+        {
+            const tls12_psk_suite_t *psk_suite = tls12_psk_suite_find(ctx->cipher_suite);
+            if(psk_suite != NULL) {
+                hash_algo = (psk_suite->sha384 != 0U) ? NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
+                enc_key_len = (uint32_t)psk_suite->key_len;
+                aes_type = (psk_suite->key_len == 16U) ? NOXTLS_AES_128_BIT : NOXTLS_AES_256_BIT;
+                is_aria = 0U;
+                if(psk_suite->bulk == TLS12_PSK_BULK_CBC) {
+                    mac_key_len = (psk_suite->sha384 != 0U) ? 48U : 32U;
+                } else {
+                    mac_key_len = 0U;
+                    iv_len = (psk_suite->bulk == TLS12_PSK_BULK_CHACHA) ? 12U : 4U;
+                    is_gcm = (psk_suite->bulk == TLS12_PSK_BULK_GCM) ? 1U : 0U;
+                    is_tls12_chacha = (psk_suite->bulk == TLS12_PSK_BULK_CHACHA) ? 1U : 0U;
+                    is_tls12_ccm = ((psk_suite->bulk == TLS12_PSK_BULK_CCM) ||
+                                    (psk_suite->bulk == TLS12_PSK_BULK_CCM8)) ? 1U : 0U;
+                    tls12_ccm_tag_len = (psk_suite->bulk == TLS12_PSK_BULK_CCM8) ? 8U : 16U;
+                }
+                break;
+            }
+        }
+#endif
             /* Fail closed on unrecognized TLS 1.2 cipher suites (NX-B48). */
             return NOXTLS_RETURN_NOT_SUPPORTED;
     }
@@ -1347,7 +1538,7 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
 
     if((is_gcm != 0U) || (is_tls12_ccm != 0U) || (is_tls12_chacha != 0U)) {
         uint8_t nonce[12];
-        uint8_t aad[13];
+        uint8_t aad[TLS12_AEAD_AAD_MAX];
         uint8_t tag[16];
         uint32_t aad_len = 13U;
         uint32_t ciphertext_len = 0U;
@@ -1403,11 +1594,30 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         aad[10] = (uint8_t)(ctx->base.base.version);
         aad[11] = (uint8_t)(((uint32_t)ciphertext_len) >> 8U);
         aad[12] = (uint8_t)ciphertext_len;
+#if NOXTLS_FEATURE_DTLS12_CID
+        if(ctx->base.cid12_record != 0U) {
+            aad_len = tls12_cid_aad(ctx, ctx->base.own_connection_id, ctx->base.own_connection_id_len,
+                                    seq_num, ciphertext_len, aad);
+        }
+#endif
 
         noxtls_copy_u8(tag, sizeof(tag), tag_in, (size_t)(tag_len));
         /* Enforce negotiated/RFC record payload limit on all record types (NX-B48). */
         {
             uint32_t max_pl = (uint32_t)((ctx->max_record_payload > 0U) ? (uint32_t)ctx->max_record_payload : (uint32_t)TLS_MAX_RECORD_SIZE);
+#if NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT
+            /* RFC 8449: the inbound limit is our own advertised value, not the peer's. */
+            if(ctx->record_size_limit_rx != 0U) {
+                max_pl = (uint32_t)ctx->record_size_limit_rx;
+            }
+#endif
+#if NOXTLS_FEATURE_DTLS12_CID
+            /* A tls12_cid record decrypts to DTLSInnerPlaintext: the fragment the limit
+             * applies to, followed by its content type octet (RFC 9146). */
+            if(ctx->base.cid12_record != 0U) {
+                max_pl += 1U;
+            }
+#endif
             if(ciphertext_len > max_pl) {
                 return NOXTLS_RETURN_RECORD_OVERFLOW;
             }
@@ -1421,6 +1631,15 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
 #if NOXTLS_FEATURE_CHACHA20_POLY1305
             if(noxtls_chacha20_poly1305_decrypt(enc_key, nonce, aad, aad_len,
                                                 ciphertext, ciphertext_len, tag, ciphertext) != NOXTLS_RETURN_SUCCESS) {
+                return NOXTLS_RETURN_BAD_DATA;
+            }
+#else
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+        } else if((is_gcm != 0U) && (is_aria != 0U)) {
+#if NOXTLS_AEAD_HAVE_ARIA
+            if(noxtls_gcm_decrypt(NOXTLS_CIPHER_ARIA, enc_key, enc_key_len, nonce, 12U, aad, aad_len,
+                                  ciphertext, ciphertext_len, tag, 16U, ciphertext) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_BAD_DATA;
             }
 #else
@@ -1523,7 +1742,7 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
 
     /* Decrypt using 3DES-CBC, AES-CBC or ARIA-CBC, in place */
     decrypted_data = &encrypted_record[offset];
-    rc = tls12_cbc_crypt_in_place(1U, is_3des, is_aria, aes_type, aria_type, enc_key, iv,
+    rc = tls12_record_block_cipher_in_place(1U, is_3des, is_aria, aes_type, aria_type, enc_key, iv,
                                   block_size, decrypted_data, encrypted_data_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(decrypted_data, (size_t)encrypted_data_len);
@@ -1649,6 +1868,11 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
         uint32_t max_pl = (uint32_t)((ctx->max_record_payload > 0U)
             ? (uint32_t)ctx->max_record_payload
             : (uint32_t)TLS_MAX_RECORD_SIZE);
+#if NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT
+        if(ctx->record_size_limit_rx != 0U) {
+            max_pl = (uint32_t)ctx->record_size_limit_rx;
+        }
+#endif
         if(plaintext_data_len > max_pl) {
             noxtls_secure_zero(decrypted_data, (size_t)decrypted_data_len);
             return NOXTLS_RETURN_RECORD_OVERFLOW;
@@ -1675,6 +1899,14 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
  *
  * The record is copied into @p plaintext when it is large enough (else into a temporary
  * buffer), opened there with noxtls_tls12_open_record() and the plaintext moved to the front.
+ *
+ * @param[in,out] ctx TLS 1.2 connection context.
+ * @param[in] type Type.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_tls12_decrypt_record(tls12_context_t *ctx,
                                       uint8_t type,
@@ -1715,14 +1947,13 @@ noxtls_return_t noxtls_tls12_decrypt_record(tls12_context_t *ctx,
 }
 
 /**
- * @brief Generate TLS 1.3 nonce from sequence number
- * nonce = client_write_iv XOR (0...0 || seq_num)
+ * @brief Generate TLS 1.3 nonce from sequence number nonce = client_write_iv XOR (0...0 || seq_num)
+ * @internal
  *
  * @param[out] nonce The nonce to generate
  * @param[in] write_iv The write IV
  * @param[in] iv_len The length of the IV
  * @param[in] seq_num The sequence number
- * @return void
  */
 static void tls13_generate_nonce(uint8_t *nonce, const uint8_t *write_iv, uint32_t iv_len, uint64_t seq_num)
 {
@@ -1744,15 +1975,20 @@ static void tls13_generate_nonce(uint8_t *nonce, const uint8_t *write_iv, uint32
 
 /**
  * @brief Check if the context is a DTLS 1.2 context
+ * @internal
  *
  * @param[in] ctx The context
  * @return 1 if the context is a DTLS 1.2 context, 0 otherwise
  */
-static int32_t tls12_is_dtls_context(const tls12_context_t *ctx) { return (((ctx != NULL) && (ctx->base.base.version == DTLS_VERSION_1_2)) ? 1 : 0); }
+static int32_t tls12_is_dtls_context(const tls12_context_t *ctx)
+{
+    return (((ctx != NULL) && (ctx->base.base.version == DTLS_VERSION_1_2)) ? 1 : 0);
+}
 
 #if NOXTLS_FEATURE_DTLS
 /**
  * @brief DTLS 1.2 write sequence number for the MAC / AEAD input.
+ * @internal
  *
  * RFC 6347 4.1.2.1: the 64-bit seq_num of the TLS MAC (and of the RFC 5246 AEAD additional
  * data / explicit nonce, RFC 7905 nonce) is epoch(16) || sequence_number(48) of the record.
@@ -1767,6 +2003,7 @@ static uint64_t tls12_dtls_write_seq64(const tls12_context_t *ctx)
 
 /**
  * @brief DTLS 1.2 read sequence number (current read epoch || sequence number of the record).
+ * @internal
  *
  * The record layer only delivers records of the current read epoch (noxtls_dtls_recv_record).
  *
@@ -1781,26 +2018,29 @@ static uint64_t tls12_dtls_read_seq64(const tls12_context_t *ctx)
 
 /**
  * @brief Check if the context is a DTLS 1.3 context
+ * @internal
  *
  * @param[in] ctx The context
  * @return 1 if the context is a DTLS 1.3 context, 0 otherwise
  */
-static int32_t tls13_is_dtls_context(const tls13_context_t *ctx) { return (((ctx != NULL) && (ctx->base.base.version == DTLS_VERSION_1_3)) ? 1 : 0); }
+static int32_t tls13_is_dtls_context(const tls13_context_t *ctx)
+{
+    return (((ctx != NULL) && (ctx->base.base.version == DTLS_VERSION_1_3)) ? 1 : 0);
+}
 
 #if NOXTLS_FEATURE_DTLS
 /**
- * @brief Check if the connection ID matches or promotes the context
- *
- * @param[in] ctx The context
- * @param[in] cid The connection ID
- * @param[in] cid_len The length of the connection ID
- * @return 1 if the connection ID matches or promotes the context, 0 otherwise
- */
-/**
  * @brief Read-only CID check before AEAD authentication (NX-B02).
+ * @internal
  *
  * Returns 1 if @p cid matches the active CID (*out_spare_idx = -1) or a spare CID
  * (*out_spare_idx = spare slot index). Does NOT mutate context state.
+ *
+ * @param[in] ctx TLS 1.3 connection context.
+ * @param[in] cid Connection ID.
+ * @param[in] cid_len Connection ID length.
+ * @param[out] out_spare_idx Out spare idx.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int tls13_dtls_cid_match_readonly(const tls13_context_t *ctx, const uint8_t *cid,
                                          uint32_t cid_len, int32_t *out_spare_idx)
@@ -1827,6 +2067,10 @@ static int tls13_dtls_cid_match_readonly(const tls13_context_t *ctx, const uint8
 
 /**
  * @brief Commit a spare CID promotion AFTER AEAD authentication and anti-replay pass (NX-B02).
+ * @internal
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] spare_idx Spare idx.
  */
 static void tls13_dtls_cid_promote_spare(tls13_context_t *ctx, uint8_t spare_idx)
 {
@@ -1854,11 +2098,11 @@ static void tls13_dtls_cid_promote_spare(tls13_context_t *ctx, uint8_t spare_idx
 
 /**
  * @brief Check if the sequence number is in the replay window
+ * @internal
  *
  * @param[in] window The replay window
  * @param[in] sequence_number The sequence number
- * @return SUCCESS for an admissible sequence, DTLS_RECORD_REPLAYED for a stale
- * or duplicate record, or NULL for an invalid window.
+ * @return SUCCESS for an admissible sequence, DTLS_RECORD_REPLAYED for a stale or duplicate record, or NULL for an invalid window.
  */
 static noxtls_return_t dtls13_replay_check_window(const dtls_replay_window_t *window, uint64_t sequence_number)
 {
@@ -1886,10 +2130,10 @@ static noxtls_return_t dtls13_replay_check_window(const dtls_replay_window_t *wi
 
 /**
  * @brief Update the replay window
+ * @internal
  *
  * @param[in] window The replay window
  * @param[in] sequence_number The sequence number
- * @return void
  */
 static void dtls13_replay_update_window(dtls_replay_window_t *window, uint64_t sequence_number)
 {
@@ -1921,6 +2165,7 @@ static void dtls13_replay_update_window(dtls_replay_window_t *window, uint64_t s
 
 /**
  * @brief Reconstruct the record number
+ * @internal
  *
  * @param[in] ctx The context
  * @param[in] epoch_low The epoch low
@@ -1947,8 +2192,7 @@ static uint64_t dtls13_reconstruct_record_number(const dtls_context_t *ctx, uint
         candidate += window;
     } else if((candidate > (expected + half_window)) && (candidate >= window)) {
         candidate -= window;
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
     /* RFC 9147 Section 4.2.2: record sequence numbers are 48-bit unsigned integers (NX-B04). */
@@ -1964,6 +2208,7 @@ static uint64_t dtls13_reconstruct_record_number(const dtls_context_t *ctx, uint
 
 /**
  * @brief Get the record cipher parameters
+ * @internal
  *
  * @param[in] cipher_suite The cipher suite
  * @param[out] use_aes_gcm Whether to use AES-GCM
@@ -1971,8 +2216,7 @@ static uint64_t dtls13_reconstruct_record_number(const dtls_context_t *ctx, uint
  * @param[out] use_chacha Whether to use ChaCha20
  * @param[out] aes_type The AES type
  * @param[out] tag_len The tag length
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the output parameters are NULL, or 
- *         NOXTLS_RETURN_INVALID_PARAM if the cipher suite is invalid
+ * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the output parameters are NULL, or NOXTLS_RETURN_INVALID_PARAM if the cipher suite is invalid
  */
 static noxtls_return_t tls13_get_record_cipher_params(uint16_t cipher_suite,
                                                 uint8_t *use_aes_gcm,
@@ -2029,6 +2273,11 @@ static noxtls_return_t tls13_get_record_cipher_params(uint16_t cipher_suite,
 
 /**
  * @brief RFC 8446 Section 5.5 / RFC 9147 Section 4.5.3 AEAD confidentiality record limit (NX-B04).
+ * @internal
+ *
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] is_dtls Is DTLS.
+ * @return Computed value.
  */
 static uint64_t tls13_aead_record_limit(uint16_t cipher_suite, int32_t is_dtls)
 {
@@ -2053,7 +2302,33 @@ static uint64_t tls13_aead_record_limit(uint16_t cipher_suite, int32_t is_dtls)
     } else {
         /* ChaCha20-Poly1305: limit already initialized to seq_cap. */
     }
+#if NOXTLS_TLS13_AEAD_RECORD_LIMIT > 0U
+    if(limit > (uint64_t)NOXTLS_TLS13_AEAD_RECORD_LIMIT) {
+        limit = (uint64_t)NOXTLS_TLS13_AEAD_RECORD_LIMIT;
+    }
+#endif
     return (limit < seq_cap) ? limit : seq_cap;
+}
+
+/**
+ * @brief Internal: first record sequence number at which a TLS 1.3 / DTLS 1.3 key is replaced. noxtls_tls13_send() sends a KeyUpdate by itself once the write sequence number reaches it, and noxtls_tls13_recv() asks the peer for one once the read sequence number does, so that the AEAD limit of RFC 8446 Section 5.5 is not reached (NOXTLS_TLS13_AEAD_RECORD_LIMIT).
+ *
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] is_dtls Is DTLS.
+ * @return Computed value.
+ */
+uint64_t noxtls_tls13_key_update_threshold(uint16_t cipher_suite, int32_t is_dtls)
+{
+    uint64_t limit = tls13_aead_record_limit(cipher_suite, is_dtls);
+    uint64_t margin = limit / 16U;
+
+    if(margin > (uint64_t)NOXTLS_TLS13_KEY_UPDATE_MARGIN_MAX) {
+        margin = (uint64_t)NOXTLS_TLS13_KEY_UPDATE_MARGIN_MAX;
+    }
+    if(margin < 2U) {
+        margin = 2U;
+    }
+    return (limit > margin) ? (limit - margin) : 0U;
 }
 
 #if NOXTLS_FEATURE_DTLS
@@ -2068,7 +2343,6 @@ static uint64_t tls13_aead_record_limit(uint16_t cipher_suite, int32_t is_dtls)
  * AEAD_AES_128_CCM_8 2^7 (Appendix B.3). The values come from noxtls_tls13_config.h.
  *
  * @param[in] cipher_suite TLS 1.3 cipher suite.
- *
  * @return The limit, or 0 when this build does not support @p cipher_suite.
  */
 uint64_t noxtls_dtls13_integrity_limit(uint16_t cipher_suite)
@@ -2106,7 +2380,6 @@ uint64_t noxtls_dtls13_integrity_limit(uint16_t cipher_suite)
  * key too, which can only close earlier than the RFC requires, never later.
  *
  * @param[in,out] ctx DTLS 1.3 context.
- *
  * @return 1 when the count now exceeds the limit (the connection must close), else 0.
  */
 static int32_t dtls13_count_integrity_failure(tls13_context_t *ctx)
@@ -2285,6 +2558,7 @@ noxtls_return_t noxtls_tls13_encrypt_record(tls13_context_t *ctx,
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 /**
  * @brief Send one DTLS 1.3 encrypted record (DTLSCiphertext with unified header + record number encryption).
+ * @internal
  *
  * @param[in] ctx The context
  * @param[in] use_handshake_keys Whether to use handshake keys
@@ -2445,6 +2719,20 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
     /* SECURITY (NX-B03): enforce DTLS anti-amplification budget before encrypting/sending
      * protected records to an unvalidated peer (RFC 9147 Section 5.1). */
     if(noxtls_dtls_anti_amp_allows(&ctx->base, header_len + record_len) == 0) {
+        /* A handshake record that does not fit the budget joins the flight and goes out by
+         * retransmission once the client has sent more (RFC 9147 5.1). */
+        if((content_type == TLS_RECORD_HANDSHAKE) && (ctx->base.base.state != TLS_STATE_CONNECTED) &&
+           (ctx->base.retransmit_handshake != NULL)) {
+            noxtls_return_t held_rc = noxtls_dtls_buffer_handshake(&ctx->base, inner_plaintext, inner_len);
+            if(held_rc == NOXTLS_RETURN_SUCCESS) {
+                ctx->base.write_seq_num += 1U;
+            }
+            if(padded_inner != NULL) {
+                noxtls_secure_zero(padded_inner, (size_t)padded_inner_len);
+                (void)noxtls_free(padded_inner);
+            }
+            return held_rc;
+        }
         if(padded_inner != NULL) {
             noxtls_secure_zero(padded_inner, (size_t)padded_inner_len);
             (void)noxtls_free(padded_inner);
@@ -2509,7 +2797,11 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
 
     /* Record number encryption (RFC 9147 §4.2.3): mask the leading sequence octets. */
     if((use_aes_gcm != 0U) || (use_aes_ccm != 0U)) {
+#if NOXTLS_FEATURE_AES
         if(noxtls_aes_encrypt_data(sn_key, ciphertext, DTLS13_RECORD_NUMBER_ENC_LEN, NULL, mask, aes_type, NOXTLS_AES_ECB) != NOXTLS_RETURN_SUCCESS) {
+#else
+        { /* No AES suite can be negotiated. */
+#endif
             if(padded_inner != NULL) {
                 noxtls_secure_zero(padded_inner, (size_t)padded_inner_len);
                 (void)noxtls_free(padded_inner);
@@ -2565,6 +2857,7 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
         }
 #endif
 
+        noxtls_tls_record_dump(1U, out, total);
         int32_t sent = ctx->base.base.send_callback(ctx->base.base.user_data, out, total);
         (void)noxtls_free(out);
         /* The record number (AEAD nonce) is used up once the sealed record reached the
@@ -2585,6 +2878,17 @@ static noxtls_return_t tls13_send_dtls13_encrypted_record_body(tls13_context_t *
 }
 
 /* Public entry point: runs in the connection's allocation scope (static memory). */
+/**
+ * @brief RFC 9147: send one DTLS 1.3 encrypted record (DTLSCiphertext with unified header + record number encryption). omit_length: 1 = omit length field (L=0, record runs to end of datagram); 0 = include length (L=1).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] use_handshake_keys Use handshake keys.
+ * @param[in] content_type Content type.
+ * @param[in] inner_plaintext Inner plaintext.
+ * @param[in] inner_len Inner length.
+ * @param[in] omit_length Omit length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
                                        int32_t use_handshake_keys,
                                        uint8_t content_type,
@@ -2613,6 +2917,11 @@ noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
  * own_connection_id_len is from ctx->own_connection_id_len. Returns 0 if the header is invalid
  * or the record (including its encrypted part) does not fit entirely in raw_len bytes, so a
  * non-zero result can always be passed as the record length to noxtls_tls13_decrypt_dtls13_record().
+ *
+ * @param[in] raw Raw.
+ * @param[in] raw_len Raw length.
+ * @param[in] own_connection_id_len Own connection id length.
+ * @return Computed length or value, or 0 on error.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 uint32_t noxtls_tls13_dtls13_record_size(const uint8_t *raw, uint32_t raw_len, uint8_t own_connection_id_len)
@@ -2660,9 +2969,9 @@ uint32_t noxtls_tls13_dtls13_record_size(const uint8_t *raw, uint32_t raw_len, u
     return raw_len;
 }
 
+#if NOXTLS_FEATURE_DTLS
 /**
- * @brief RFC 9147: Decrypt one DTLS 1.3 DTLSCiphertext (unified header + record number decryption + AEAD).
- * raw = full packet (unified_hdr || encrypted_record). On success: out_content_type and out_plaintext filled; out_plaintext_len set to content length.
+ * @brief RFC 9147: Decrypt one DTLS 1.3 DTLSCiphertext (unified header + record number decryption + AEAD). raw = full packet (unified_hdr || encrypted_record). On success: out_content_type and out_plaintext filled; out_plaintext_len set to content length.
  *
  * @param[in] ctx The context
  * @param[in] raw The raw data
@@ -2672,8 +2981,6 @@ uint32_t noxtls_tls13_dtls13_record_size(const uint8_t *raw, uint32_t raw_len, u
  * @param[out] out_plaintext_len The length of the plaintext
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED on failure
  */
-
-#if NOXTLS_FEATURE_DTLS
 noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
                                        const uint8_t *raw, uint32_t raw_len,
                                        uint8_t *out_content_type, uint8_t *out_plaintext, uint32_t *out_plaintext_len)
@@ -2698,6 +3005,7 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     uint8_t mask[DTLS13_RECORD_NUMBER_ENC_LEN];
     uint8_t tag[16];
     uint8_t use_handshake = 0U;
+    uint8_t use_previous = 0U;
     int32_t matched_spare_cid = -1;
     const uint8_t *epoch2_secret = NULL;
     const uint8_t *epoch2_sn_key = NULL;
@@ -2743,7 +3051,10 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
                        ((ctx->base.base.state != TLS_STATE_CONNECTED) ||
                         (ctx->base.final_ack_active != 0U) ||
                         (ctx->base.flight_buffer_len != 0U))))) ? 1U : 0U;
-    if((use_handshake == 0U) &&
+    /* RFC 9147 8: records of the epoch before the peer's KeyUpdate, until a newer one arrives. */
+    use_previous = ((use_handshake == 0U) && (ctx->dtls_prev_read != NULL) &&
+                    (epoch == (uint8_t)(ctx->dtls_prev_read->epoch & DTLS13_UNIFIED_EPOCH_MASK))) ? 1U : 0U;
+    if((use_handshake == 0U) && (use_previous == 0U) &&
        (epoch != (uint8_t)(ctx->base.read_connection_epoch & DTLS13_UNIFIED_EPOCH_MASK))) {
         return NOXTLS_RETURN_BAD_DATA;
     }
@@ -2833,6 +3144,12 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
             ((epoch2_sn_key != NULL) ? epoch2_sn_key : ctx->hs->client_handshake_sn_key) : ctx->client_sn_key;
     }
 
+    if(use_previous != 0U) {
+        read_key = ctx->dtls_prev_read->key;
+        read_iv = ctx->dtls_prev_read->iv;
+        sn_key = ctx->dtls_prev_read->sn_key;
+    }
+
     if(tls13_get_record_cipher_params(ctx->cipher_suite, &use_aes_gcm, &use_aes_ccm, &use_chacha, &aes_type, &tag_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
@@ -2844,7 +3161,11 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
 
     /* Record number decryption (reverse of send path) */
     if((use_aes_gcm != 0U) || (use_aes_ccm != 0U)) {
+#if NOXTLS_FEATURE_AES
         if(noxtls_aes_encrypt_data(sn_key, ciphertext, DTLS13_RECORD_NUMBER_ENC_LEN, NULL, mask, aes_type, NOXTLS_AES_ECB) != NOXTLS_RETURN_SUCCESS) {
+#else
+        { /* No AES suite can be negotiated. */
+#endif
             return NOXTLS_RETURN_FAILED;
         }
     } else {
@@ -2891,21 +3212,23 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
     uint8_t handshake_read_key[32];
     uint8_t handshake_read_iv[12];
     if(use_handshake != 0U && ctx->base.read_connection_epoch >= DTLS13_EPOCH_APPLICATION) {
+        static const uint8_t label_key[] = "key";
+        static const uint8_t label_iv[] = "iv";
         /* RFC 9147 sections 5.8/6.1: a retransmitted handshake flight can
          * arrive after application read keys have been installed. Re-derive
          * its epoch-2 AEAD material without replacing application state. */
         const uint8_t sha384 = (uint8_t)(ctx->cipher_suite == TLS_CIPHER_SUITE_AES_256_GCM_SHA384);
-        const noxtls_hash_algos_t hash = sha384 ? NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
-        const uint32_t secret_len = sha384 ? 48U : 32U;
-        const uint32_t key_len = (sha384 || use_chacha != 0U) ? 32U : 16U;
+        const noxtls_hash_algos_t hash = (sha384 != 0U) ? NOXTLS_HASH_SHA_384 : NOXTLS_HASH_SHA_256;
+        const uint32_t secret_len = (sha384 != 0U) ? 48U : 32U;
+        const uint32_t key_len = ((sha384 != 0U) || (use_chacha != 0U)) ? 32U : 16U;
         const uint8_t *secret = (epoch2_secret != NULL) ? epoch2_secret :
             ((ctx->base.base.role == TLS_ROLE_CLIENT) ?
              ctx->hs->server_handshake_traffic_secret : ctx->hs->client_handshake_traffic_secret);
         noxtls_return_t derive_rc = dtls13_hkdf_expand_label(hash, secret, secret_len,
-            (const uint8_t *)"key", 3U, NULL, 0U, handshake_read_key, key_len);
+            label_key, 3U, NULL, 0U, handshake_read_key, key_len);
         if(derive_rc == NOXTLS_RETURN_SUCCESS) {
             derive_rc = dtls13_hkdf_expand_label(hash, secret, secret_len,
-                (const uint8_t *)"iv", 2U, NULL, 0U, handshake_read_iv, sizeof(handshake_read_iv));
+                label_iv, 2U, NULL, 0U, handshake_read_iv, sizeof(handshake_read_iv));
         }
 
         if(derive_rc != NOXTLS_RETURN_SUCCESS) {
@@ -3010,7 +3333,8 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
          * A late handshake-epoch record after the application keys is never the newest.
          */
         const uint64_t full_epoch = (use_handshake != 0U) ? (uint64_t)DTLS13_EPOCH_HANDSHAKE :
-                                                            ctx->base.read_connection_epoch;
+                                    ((use_previous != 0U) ? ctx->dtls_prev_read->epoch :
+                                                            ctx->base.read_connection_epoch);
         const uint8_t newest = ((ctx->newest_record_valid == 0U) || (full_epoch > ctx->newest_record_epoch) ||
                                 ((full_epoch == ctx->newest_record_epoch) && (full_seq > ctx->newest_record_seq))) ?
                                1U : 0U;
@@ -3022,14 +3346,26 @@ noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
         ctx->last_record_consumed = 1U;
         ctx->last_record_newest = newest;
     }
+    if((use_handshake == 0U) && (use_previous == 0U) && (ctx->dtls_prev_read != NULL)) {
+        /* The peer sends under the new keys: it has our ACK and the old keys can go. */
+        NOXTLS_SECURE_FREE(ctx->dtls_prev_read, sizeof(*ctx->dtls_prev_read));
+    }
     ctx->base.read_seq_num = full_seq + 1U;
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_DTLS */
 
 /**
- * @brief Encrypt TLS 1.3 0-RTT (early data) record using early_write_key/iv/seq.
- * cipher_suite is the ticket's cipher (e.g. ctx->ticket_cipher_suite on client).
+ * @brief Encrypt TLS 1.3 0-RTT (early data) record using early_write_key/iv/seq. cipher_suite is the ticket's cipher (e.g. ctx->ticket_cipher_suite on client).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] type Type.
+ * @param[in] plaintext Plaintext.
+ * @param[in] plaintext_len Plaintext length.
+ * @param[in,out] encrypted_record Encrypted record.
+ * @param[in,out] encrypted_record_len Encrypted record length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
@@ -3057,6 +3393,10 @@ noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
 
     if((ctx == NULL) || (plaintext == NULL) || (encrypted_record == NULL) || (encrypted_record_len == NULL)) {
         return NOXTLS_RETURN_NULL;
+    }
+    /* Early traffic keys protect client-to-server records only (RFC 8446 2.3). */
+    if(ctx->base.base.role != TLS_ROLE_CLIENT) {
+        return NOXTLS_RETURN_FAILED;
     }
     if(ctx->hs == NULL) {
         return NOXTLS_RETURN_FAILED;  /* Early traffic keys exist only during the handshake. */
@@ -3134,6 +3474,14 @@ noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
 
 /**
  * @brief Decrypt TLS 1.3 0-RTT (early data) record using early_write_key/iv/seq (server read path).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
                                        uint16_t cipher_suite,
@@ -3246,6 +3594,13 @@ noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
 
 /**
  * @brief Decrypt TLS 1.3 application data record (AEAD)
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_tls13_decrypt_record(tls13_context_t *ctx,
                                        const uint8_t *encrypted_record,

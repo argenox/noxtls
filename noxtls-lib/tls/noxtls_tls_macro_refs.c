@@ -13,6 +13,10 @@
 #include "noxtls_tls_noxsight.h"
 #include "noxtls_misra_refs.h"
 
+/**
+ * @brief Handle TLS misra macro refs.
+ * @internal
+ */
 static void noxtls_tls_misra_macro_refs(void)
 {
     { uint32_t v = (uint32_t)(TLS_MASTER_SECRET_LEN); (void)v; }
@@ -131,6 +135,10 @@ static void noxtls_tls_misra_macro_refs(void)
 }
 
 /* Rule 2.3: ensure typedefs are referenced by the analyzed project. */
+/**
+ * @brief Handle TLS typedef refs.
+ * @internal
+ */
 static void noxtls_tls_typedef_refs(void)
 {
     /* sizeof references the typedefs without declaring never-assigned objects. */
@@ -138,6 +146,10 @@ static void noxtls_tls_typedef_refs(void)
     (void)sizeof(tls_cipher_suite_t);
 }
 
+/**
+ * @brief Handle TLS tag refs.
+ * @internal
+ */
 static void noxtls_tls_tag_refs(void)
 {
     /* Reference incomplete TLS context tags without non-const pointer objects (Rule 8.13). */
@@ -147,6 +159,9 @@ static void noxtls_tls_tag_refs(void)
 
 /* Keep refs TU live for analyzers without exporting linkage (Rule 8.7). All static
  * reference helpers are called from here so none is an unused static function. */
+/**
+ * @brief Handle TLS misra macro refs keep.
+ */
 NOXTLS_MISRA_KEEP static void noxtls_tls_misra_macro_refs_keep(void)
 {
     noxtls_tls_misra_macro_refs();

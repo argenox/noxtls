@@ -65,6 +65,7 @@ def check_file(path):
     fence = None  # (character, length) of the open fence
     in_front_matter = bool(lines) and lines[0].strip() == "---"
     is_mdx = path.lower().endswith(".mdx")
+    in_jsx_block = False
 
     for number, raw in enumerate(lines, 1):
         line = raw.rstrip("\r")
@@ -89,6 +90,17 @@ def check_file(path):
                 continue
         if fence is not None:
             continue
+
+        if is_mdx:
+            stripped = line.strip()
+            if not in_jsx_block and re.match(r"^<[A-Z][A-Za-z0-9]*\b", stripped):
+                if not stripped.endswith("/>") and not re.search(r"</[A-Z][A-Za-z0-9]*>\s*$", stripped):
+                    in_jsx_block = True
+                continue
+            if in_jsx_block:
+                if stripped.endswith("/>") or re.search(r"</[A-Z][A-Za-z0-9]*>\s*$", stripped):
+                    in_jsx_block = False
+                continue
 
         for name, regex, message in CHAR_RULES:
             for match in regex.finditer(line):

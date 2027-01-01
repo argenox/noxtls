@@ -24,6 +24,9 @@
 
 #define NOXTLS_SFTP_TAG "noxtls_sftp_client"
 
+/**
+ * @brief App main.
+ */
 void app_main(void)
 {
     ESP_LOGI(NOXTLS_SFTP_TAG, "NoxTLS SFTP client example scaffold");

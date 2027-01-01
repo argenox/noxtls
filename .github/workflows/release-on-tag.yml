@@ -274,6 +274,7 @@ jobs:
           name: release-assets-${{ matrix.artifact_suffix }}
           path: release-assets/*
           if-no-files-found: error
+          retention-days: 7
 
   package-esp32-applications:
     needs: validate-tag
@@ -302,6 +303,7 @@ jobs:
           name: release-assets-esp32-applications
           path: release-assets/noxtls-esp32-applications-*.zip
           if-no-files-found: error
+          retention-days: 7
 
   publish-release:
     needs: [validate-tag, build-release-assets, package-esp32-applications]
@@ -331,12 +333,34 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout source for SBOM generation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-tag.outputs.release_sha }}
+          persist-credentials: false
+
       - name: Download all release assets
         uses: actions/download-artifact@v4
         with:
           pattern: release-assets-*
           merge-multiple: true
           path: release-assets
+
+      - name: Generate CycloneDX 1.5 SBOM and SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.noxtls_version }}
+          RELEASE_SHA: ${{ needs.validate-tag.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/generate_sbom.py \
+            --root . \
+            --version "${VERSION}" \
+            --commit "${RELEASE_SHA}" \
+            --assets-dir release-assets \
+            --output "release-assets/noxtls-v${VERSION}.cdx.json"
+          (cd release-assets && LC_ALL=C sha256sum $(ls -1 | grep -v '^SHA256SUMS\.txt$' | sort) > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

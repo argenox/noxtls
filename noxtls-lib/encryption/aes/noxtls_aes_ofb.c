@@ -81,8 +81,7 @@ noxtls_return_t noxtls_aes_encrypt_ofb(const uint8_t* key,
         }
     }
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 
@@ -90,8 +89,7 @@ noxtls_return_t noxtls_aes_encrypt_ofb(const uint8_t* key,
             /* Encrypt IV for first block */
             NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_block_ctx_internal(&actx, iv, keystream), &actx, output, data_len);
             noxtls_copy_u8(feedback_block, sizeof(feedback_block), keystream, (size_t)NOXTLS_AES_BLOCK_LENGTH);
-        }
-        else {
+        } else {
             /* Encrypt previous keystream */
             NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_block_ctx_internal(&actx, feedback_block, keystream), &actx, output, data_len);
             noxtls_copy_u8(feedback_block, sizeof(feedback_block), keystream, (size_t)NOXTLS_AES_BLOCK_LENGTH);

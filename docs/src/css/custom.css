@@ -67,3 +67,24 @@
   color: var(--ifm-font-color-secondary);
   margin: 0;
 }
+
+/* Docs sidebar menu icons */
+.noxtls-sidebar-link {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.noxtls-sidebar-icon {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.noxtls-sidebar-link:hover .noxtls-sidebar-icon,
+.menu__link--active .noxtls-sidebar-icon {
+  opacity: 1;
+  color: var(--ifm-color-primary);
+}

@@ -40,6 +40,10 @@
 #ifndef NOXTLS_ECJPAKE_CONFIG_H_
 #define NOXTLS_ECJPAKE_CONFIG_H_
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief P-256 scalar / field element size in bytes (SEC 2 v2.0 section 2.4.2). */
 #define NOXTLS_ECJPAKE_SCALAR_SIZE (32U)
 
@@ -137,6 +141,11 @@
  * A retry is needed only with probability about 2^-256 per draw.
  */
 #define NOXTLS_ECJPAKE_MAX_RANDOM_RETRIES (8U)
+#endif
+
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* NOXTLS_ECJPAKE_CONFIG_H_ */

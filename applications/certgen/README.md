@@ -102,9 +102,17 @@ the certificate issuer. Store production keys in a protected directory outside
 the repository. These commands do not enroll or activate an AWS IoT certificate.
 
 `req -new -x509` produces a self-signed v3 certificate using the supplied
-private key. Supported key types (the public key is derived from the private
-key for asymmetric algorithms that allow it, or read from the companion
-`.pub` SPKI file for ML-DSA / SLH-DSA):
+private key. The public key is derived from the private key for asymmetric
+algorithms that allow it, or read from the companion `.pub` SPKI file for
+ML-DSA / SLH-DSA.
+
+When the CN is a host name (for example `localhost` or `device.example.com`), the
+certificate also carries a subjectAltName dNSName with the same value. TLS clients match
+the server name against subjectAltName, and NoxTLS does not fall back to a single-label CN
+such as `localhost`. For an IP address CN no SAN is added; use a certificate with an
+iPAddress SAN for IP literals.
+
+Supported key types:
 
 | Private key                | Subject PK algorithm | Signature OID            |
 |----------------------------|----------------------|--------------------------|

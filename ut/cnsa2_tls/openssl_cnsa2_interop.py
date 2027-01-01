@@ -11,6 +11,7 @@ OpenSSL versions without TLS MLKEM1024/MLDSA87 support are reported as skipped
 """
 import argparse
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -232,23 +233,22 @@ onlyuser = TRUE
                                   "-purpose", purpose, cert], work)
 
 
-def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+# Servers bind port 0 and print the port they got, so no port is ever picked in advance.
+OPENSSL_PORT = r"ACCEPT \S*:(\d+)\r?\n"
+PEER_PORT = r"LISTENING (\d+)\r?\n"
 
 
-def wait_listening(port, proc=None, timeout=60.0):
+def wait_port(path, proc, pattern, timeout=60.0):
     end = time.time() + timeout
     while time.time() < end:
-        if proc is not None and proc.poll() is not None:
-            return False
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return True
-        except OSError:
-            time.sleep(0.05)
-    return False
+        exited = proc.poll() is not None
+        found = re.search(pattern, read_log(path))
+        if found:
+            return int(found.group(1))
+        if exited:
+            break
+        time.sleep(0.05)
+    return None
 
 
 def read_log(path):
@@ -503,26 +503,14 @@ def client_hello_from(proxy, label, peer_rc=None, peer_output=None):
     return hello
 
 
-def wait_for_c_endpoint(path, proc, timeout=60.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        if proc.poll() is not None:
-            return False
-        if "LISTENING" in read_log(path):
-            return True
-        time.sleep(0.05)
-    return False
-
-
 def stop(proc):
     if proc is not None:
         proc.stop()
 
 
 def test_client_against_openssl(a, work, pki, require_mtls=False):
-    server_port = free_port()
-    server_log = os.path.join(work, "openssl_s_server_%d.log" % server_port)
-    args = [a.openssl, "s_server", "-accept", str(server_port), "-www", "-tls1_3",
+    server_log = os.path.join(work, "openssl_s_server_%d.log" % os.getpid())
+    args = [a.openssl, "s_server", "-accept", "0", "-www", "-tls1_3",
             "-groups", "MLKEM1024", "-sigalgs", "mldsa87", "-ciphersuites", "TLS_AES_256_GCM_SHA384",
             "-no_ticket", "-cert", pki["server_pem"], "-key", pki["server_key"],
             "-cert_chain", pki["intermediate_pem"]]
@@ -533,7 +521,8 @@ def test_client_against_openssl(a, work, pki, require_mtls=False):
     srv = ProcessLog(args, work, server_log)
     proxy = None
     try:
-        expect(wait_listening(server_port, srv.proc), "OpenSSL s_server did not listen\n" + srv.output())
+        server_port = wait_port(server_log, srv.proc, OPENSSL_PORT)
+        expect(server_port is not None, "OpenSSL s_server did not listen\n" + srv.output())
         proxy = TcpProxy(server_port)
         peer_args = [a.peer, "client", "localhost", str(proxy.port), pki["ca_der"],
                      pki["intermediate_crl_der"], pki["root_crl_der"]]
@@ -555,18 +544,18 @@ def test_client_against_openssl(a, work, pki, require_mtls=False):
 
 def test_prefer_classification(a, work, pki, classic_fallback=False):
     """In migration builds, verify prefer accepts CNSA and reports classic fallback accurately."""
-    server_port = free_port()
-    server_log = os.path.join(work, "openssl_prefer_%d.log" % server_port)
+    server_log = os.path.join(work, "openssl_prefer_%d.log" % os.getpid())
     groups = "X25519" if classic_fallback else "MLKEM1024"
     suite = "TLS_AES_128_GCM_SHA256" if classic_fallback else "TLS_AES_256_GCM_SHA384"
-    args = [a.openssl, "s_server", "-accept", str(server_port), "-www", "-tls1_3",
+    args = [a.openssl, "s_server", "-accept", "0", "-www", "-tls1_3",
             "-groups", groups, "-sigalgs", "mldsa87", "-ciphersuites", suite,
             "-no_ticket", "-cert", pki["server_pem"], "-key", pki["server_key"],
             "-cert_chain", pki["intermediate_pem"]]
     srv = ProcessLog(args, work, server_log)
     proxy = None
     try:
-        expect(wait_listening(server_port, srv.proc), "OpenSSL prefer peer did not listen\n" + srv.output())
+        server_port = wait_port(server_log, srv.proc, OPENSSL_PORT)
+        expect(server_port is not None, "OpenSSL prefer peer did not listen\n" + srv.output())
         proxy = TcpProxy(server_port)
         peer_args = [a.peer, "client", "localhost", str(proxy.port), pki["ca_der"],
                      pki["intermediate_crl_der"], pki["root_crl_der"], "prefer"]
@@ -601,23 +590,28 @@ def openssl_s_client_args(a, port, pki, mtls=False, classical=False):
     return args
 
 
-def start_c_server(a, port, work, pki, mtls=False):
-    log = os.path.join(work, "noxtls_server_%d.log" % port)
-    args = [a.peer, "server", str(port), pki["server_der"], pki["server_key_der"],
+def start_c_server(a, work, pki, mtls=False):
+    start_c_server.count += 1
+    log = os.path.join(work, "noxtls_server_%d_%d.log" % (os.getpid(), start_c_server.count))
+    args = [a.peer, "server", "0", pki["server_der"], pki["server_key_der"],
             pki["intermediate_der"], pki["ca_der"], pki["intermediate_crl_der"], pki["root_crl_der"]]
     if mtls:
         args.append("require-client-cert")
     proc = ProcessLog(args, work, log)
-    if not wait_for_c_endpoint(log, proc.proc):
+    port = wait_port(log, proc.proc, PEER_PORT)
+    if port is None:
         exit_code = proc.proc.poll()
+        proc.stop()
         raise InteropError("NoxTLS server did not listen (exit code %s)\ncommand: %r\n%s" %
                            (exit_code, args, read_log(log)))
-    return proc, log
+    return proc, log, port
+
+
+start_c_server.count = 0
 
 
 def test_openssl_client_against_server(a, work, pki, mtls=False):
-    server_port = free_port()
-    srv, srv_log = start_c_server(a, server_port, work, pki, mtls)
+    srv, srv_log, server_port = start_c_server(a, work, pki, mtls)
     proxy = TcpProxy(server_port)
     try:
         # The test server sends its payload immediately and closes without reading.
@@ -693,8 +687,7 @@ def test_client_rejects_classic_server_hello(a, work, pki):
 
 
 def test_server_rejects_classic_client_hello(a, work, pki):
-    server_port = free_port()
-    srv, srv_log = start_c_server(a, server_port, work, pki)
+    srv, srv_log, server_port = start_c_server(a, work, pki)
     proxy = TcpProxy(server_port)
     try:
         args = openssl_s_client_args(a, proxy.port, pki, classical=True)

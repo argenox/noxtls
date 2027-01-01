@@ -1,29 +1,29 @@
 ---
 sidebar_position: 12
 title: Prime utility
-description: "NoxTLS Prime utility sample application: build, usage, and command-line options."
+description: "NoxTLS arbitrary-precision primality testing and CSPRNG prime generation utility (`noxtls-prime` / `noxtls prime`)."
 ---
 
 # Prime utility
 
-Prime number utility using NoxTLS.
-
-Command-line switches: -s encode string to Base64, -x encode hex to Base64,
--d/-D decode Base64 to hex, -v version, -h help. Parameters depend on switch.
-
-Utility for prime number operations using NoxTLS.
+Arbitrary-precision primality checking (small-prime trial division + CSPRNG Miller-Rabin) and prime / safe-prime generation (`noxtls-prime`, also embedded as `noxtls prime`).
 
 ## Building
 
-Built as part of the main project when `BUILD_APPLICATIONS` is ON. Target name: `prime`.
+Built as part of the main project when `BUILD_APPLICATIONS=ON` (default). Output binary: `./build/binary/noxtls-prime` (Make/Ninja) or `.\build\binary\Release\noxtls-prime.exe` (Windows Visual Studio).
 
 ## Usage
 
-Run the executable; see the source for command-line options.
+```text
+noxtls-prime [-hex] [-checks <n>] <number> [number...]
+noxtls-prime -generate -bits <n> [-safe] [-hex]
+```
 
 ## Examples
 
-prime -h
-prime -v
-prime -s "input string"
-
+```bash
+./build/binary/noxtls-prime 104729 104730
+./build/binary/noxtls-prime -hex 19919
+./build/binary/noxtls-prime -generate -bits 128
+./build/binary/noxtls-prime -generate -bits 64 -safe -hex
+```

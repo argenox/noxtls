@@ -35,12 +35,93 @@
 #include "noxtls_tls.h"
 #include "noxtls_ct.h"
 
+#if NOXTLS_FEATURE_TLS12
+/**
+ * @brief 1 while a resumable TLS 1.0 - 1.2 server handshake of @p ctx waits for the transport.
+ * @internal
+ *
+ * @param[in] ctx TLS 1.2 connection context.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int tls_auto_tls12_in_progress(const tls12_context_t *ctx)
+{
+    return ((ctx != NULL) && (ctx->base.base.state == TLS_STATE_HANDSHAKING) &&
+            (ctx->server_handshake_step != 0U)) ? 1 : 0;
+}
+
+/**
+ * @brief Run the TLS 1.0 - 1.2 server handshake: a non-blocking transport uses the caller-polled path, which keeps its place across WANT_READ / WANT_WRITE.
+ * @internal
+ *
+ * @param[in,out] ctx TLS 1.2 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t tls_auto_tls12_accept(tls12_context_t *ctx)
+{
+    noxtls_return_t rc = (ctx->base.base.io_mode == TLS_IO_MODE_NON_BLOCKING) ?
+        noxtls_tls12_accept_poll(ctx) : noxtls_tls12_accept(ctx);
+
+    /* Clean up the stored ClientHello once the handshake no longer waits on I/O. */
+    if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+       (ctx->base.base.pending_client_hello != NULL)) {
+        (void)noxtls_free(ctx->base.base.pending_client_hello);
+        ctx->base.base.pending_client_hello = NULL;
+        ctx->base.base.pending_client_hello_len = 0U;
+    }
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_TLS12 */
+
+#if NOXTLS_FEATURE_TLS13
+/**
+ * @brief 1 while the TLS 1.3 server handshake of @p ctx waits for the transport (or a provider).
+ * @internal
+ *
+ * @param[in] ctx TLS 1.3 connection context.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int tls_auto_tls13_in_progress(const tls13_context_t *ctx)
+{
+    return ((ctx != NULL) && (ctx->base.base.state == TLS_STATE_HANDSHAKING) &&
+            (ctx->server_handshake_step != 0U)) ? 1 : 0;
+}
+#endif /* NOXTLS_FEATURE_TLS13 */
+
+/**
+ * @brief Start or continue the TLS 1.3 server handshake (a stub without TLS 1.3).
+ * @internal
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t tls_auto_tls13_accept(tls13_context_t *ctx)
+{
+    noxtls_return_t rc = noxtls_tls13_accept(ctx);
+
+    /* Clean up the stored ClientHello once the handshake no longer waits on I/O. */
+    if((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+       (ctx->base.base.pending_client_hello != NULL)) {
+        (void)noxtls_free(ctx->base.base.pending_client_hello);
+        ctx->base.base.pending_client_hello = NULL;
+        ctx->base.base.pending_client_hello_len = 0U;
+    }
+    return rc;
+}
+
 /**
  * @brief Unified TLS Accept with Automatic Version Negotiation
  *
  * This function automatically detects the TLS version requested by the client
  * by examining the Client Hello message, then routes to the appropriate
  * version-specific accept function.
+ *
+ * @param[in,out] base_ctx Connection or operation context.
+ * @param[in] tls10_ctx TLS 1.0 context.
+ * @param[in] tls11_ctx TLS 1.1 context.
+ * @param[in,out] tls12_ctx TLS 1.2 connection context.
+ * @param[in,out] tls13_ctx TLS 1.3 connection context.
+ * @param[out] negotiated_version Negotiated version.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* Version auto-accept: optional TLS 1.0/1.1 slots; falls back to 1.2/1.3. */
 noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
@@ -78,10 +159,54 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
         return NOXTLS_RETURN_FAILED;
     }
 
+#if NOXTLS_FEATURE_TLS12
+    /* A call after WANT_READ / WANT_WRITE continues the handshake already routed to a
+     * TLS 1.0 - 1.2 context: its ClientHello has been consumed. */
+    {
+        tls12_context_t *active = NULL;
+
+        if(tls_auto_tls12_in_progress(tls12_ctx) != 0) {
+            active = tls12_ctx;
+        }
+#if NOXTLS_FEATURE_TLS10
+        else if(tls_auto_tls12_in_progress((const tls12_context_t *)tls10_ctx) != 0) {
+            active = (tls12_context_t *)tls10_ctx;
+        }
+#endif
+#if NOXTLS_FEATURE_TLS11
+        else if(tls_auto_tls12_in_progress((const tls12_context_t *)tls11_ctx) != 0) {
+            active = (tls12_context_t *)tls11_ctx;
+        }
+#endif
+        else {
+            /* MISRA 15.7: no handshake in progress */
+        }
+        if(active != NULL) {
+            rc = tls_auto_tls12_accept(active);
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                *negotiated_version = active->base.base.version;
+            }
+            return rc;
+        }
+    }
+#endif
+
+#if NOXTLS_FEATURE_TLS13
+    if(tls_auto_tls13_in_progress(tls13_ctx) != 0) {
+        rc = tls_auto_tls13_accept(tls13_ctx);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            *negotiated_version = (uint16_t)TLS_VERSION_1_3;
+        }
+        return rc;
+    }
+#endif
+
     /* Detect TLS version from Client Hello */
     rc = noxtls_tls_detect_version(base_ctx, &detected_version, &client_hello_data, &client_hello_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {
+        /* The peer's own alert ended the ClientHello: it is not answered. */
         if ((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
+            (base_ctx->last_alert_received.valid == 0U) &&
             (base_ctx->send_callback != NULL)) {
             uint8_t alert_desc = (uint8_t)TLS_ALERT_HANDSHAKE_FAILURE;
             if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
@@ -144,15 +269,9 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
             /* RFC 8446 §4.1.3 (NX-B45): TLS 1.3-capable servers negotiating TLS 1.1 or lower. */
             tls10->rfc8446_tls13_downgrade_sh_random = (tls13_ctx != NULL) ? 1U : 0U;
 #endif
-            rc = noxtls_tls10_accept(tls10);
+            rc = tls_auto_tls12_accept((tls12_context_t *)tls10);
             if (rc == NOXTLS_RETURN_SUCCESS) {
                 *negotiated_version = (uint16_t)TLS_VERSION_1_0;
-            }
-            if ((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
-                (tls10->base.base.pending_client_hello != NULL)) {
-                (void)noxtls_free(tls10->base.base.pending_client_hello);
-                tls10->base.base.pending_client_hello = NULL;
-                tls10->base.base.pending_client_hello_len = 0U;
             }
         }
 #else
@@ -193,15 +312,9 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
             /* RFC 8446 §4.1.3 (NX-B45): TLS 1.3-capable servers negotiating TLS 1.1 or lower. */
             tls11->rfc8446_tls13_downgrade_sh_random = (tls13_ctx != NULL) ? 1U : 0U;
 #endif
-            rc = noxtls_tls11_accept(tls11);
+            rc = tls_auto_tls12_accept((tls12_context_t *)tls11);
             if (rc == NOXTLS_RETURN_SUCCESS) {
                 *negotiated_version = (uint16_t)TLS_VERSION_1_1;
-            }
-            if ((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
-                (tls11->base.base.pending_client_hello != NULL)) {
-                (void)noxtls_free(tls11->base.base.pending_client_hello);
-                tls11->base.base.pending_client_hello = NULL;
-                tls11->base.base.pending_client_hello_len = 0U;
             }
         }
 #else
@@ -224,18 +337,9 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
         tls13_ctx->base.base.user_data = base_ctx->user_data;
         tls13_ctx->base.base.io_mode = base_ctx->io_mode;
 
-        /* Call TLS 1.3 accept */
-        rc = noxtls_tls13_accept(tls13_ctx);
+        rc = tls_auto_tls13_accept(tls13_ctx);
         if (rc == NOXTLS_RETURN_SUCCESS) {
             *negotiated_version = (uint16_t)TLS_VERSION_1_3;
-        }
-
-        /* Clean up stored Client Hello once handshake is no longer waiting on I/O. */
-        if ((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
-            (tls13_ctx->base.base.pending_client_hello != NULL)) {
-            (void)noxtls_free(tls13_ctx->base.base.pending_client_hello);
-            tls13_ctx->base.base.pending_client_hello = NULL;
-            tls13_ctx->base.base.pending_client_hello_len = 0U;
         }
     } else if ((detected_version == TLS_VERSION_1_2) ||
                ((detected_version == TLS_VERSION_1_3) && (tls13_ctx == NULL)) ){
@@ -269,17 +373,9 @@ noxtls_return_t tls_accept_auto(tls_context_t *base_ctx,
 #endif
 
         /* Call TLS 1.2 accept */
-        rc = noxtls_tls12_accept(tls12_ctx);
+        rc = tls_auto_tls12_accept(tls12_ctx);
         if (rc == NOXTLS_RETURN_SUCCESS) {
             *negotiated_version = (uint16_t)TLS_VERSION_1_2;
-        }
-
-        /* Clean up stored Client Hello once handshake is no longer waiting on I/O. */
-        if ((rc != NOXTLS_RETURN_WANT_READ) && (rc != NOXTLS_RETURN_WANT_WRITE) &&
-            (tls12_ctx->base.base.pending_client_hello != NULL)) {
-            (void)noxtls_free(tls12_ctx->base.base.pending_client_hello);
-            tls12_ctx->base.base.pending_client_hello = NULL;
-            tls12_ctx->base.base.pending_client_hello_len = 0U;
         }
 #else
         if (base_ctx->send_callback != NULL) {

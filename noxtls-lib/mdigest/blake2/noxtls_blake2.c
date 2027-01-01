@@ -149,8 +149,7 @@ static void blake2b_compress(noxtls_blake2_ctx_t * ctx, const uint8_t * block, i
     uint32_t i = 0U;
     uint32_t r = 0U;
 
-    for (i = 0U; i < BLAKE2_MSG_WORDS; i += 1U)
-    {
+    for (i = 0U; i < BLAKE2_MSG_WORDS; i += 1U) {
         size_t off = (size_t)i * BLAKE2B_WORD_BYTES;
         m[i] = (uint64_t)block[off] | ((uint64_t)block[off + 1U] <<8U) |
                ((uint64_t)block[off + 2U] <<16U) | ((uint64_t)block[off + 3U] <<24U) |
@@ -190,10 +189,9 @@ static void blake2b_compress(noxtls_blake2_ctx_t * ctx, const uint8_t * block, i
 }
 
 /**
- * @brief Start a new BLAKE2s-256 computation (RFC 7693, unkeyed, 32-byte digest).
- *
- * @param[out] ctx Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+ * @brief Initialize BLAKE2s for a 256-bit (32-byte) digest (RFC 7693).
+ * @param ctx Context to initialize; must not be NULL.
+ * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
  */
 noxtls_return_t noxtls_blake2s_256_init(noxtls_blake2_ctx_t * ctx)
 {
@@ -239,6 +237,81 @@ noxtls_return_t noxtls_blake2b_512_init(noxtls_blake2_ctx_t * ctx)
     }
     ctx->h.h64[0] ^= UINT64_C(0x01010040); /* unkeyed, 64-byte digest */
     return NOXTLS_RETURN_SUCCESS;
+}
+
+noxtls_return_t noxtls_blake2s_init(noxtls_blake2_ctx_t * ctx, uint32_t outlen, const uint8_t * key, uint32_t key_len)
+{
+    noxtls_return_t rc;
+
+    if ((ctx == NULL) || ((key == NULL) && (key_len != 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((outlen == 0U) || (outlen > 32U) || (key_len > 32U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = noxtls_blake2s_256_init(ctx);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        /* Replace the unkeyed 32-byte parameter word with fanout 1, depth 1, kk and nn. */
+        ctx->h.h32[0] = blake2s_iv[0] ^ (0x01010000U ^ (key_len << 8U) ^ outlen);
+        ctx->outlen = (uint8_t)outlen;
+        if (key_len != 0U) {
+            /* The key is the first input block, zero padded. */
+            noxtls_secure_zero(ctx->buf, sizeof(ctx->buf));
+            noxtls_copy_u8(ctx->buf, sizeof(ctx->buf), key, (size_t)key_len);
+            ctx->buflen = BLAKE2S_BLOCK_BYTES;
+        }
+    }
+    return rc;
+}
+
+noxtls_return_t noxtls_blake2b_init(noxtls_blake2_ctx_t * ctx, uint32_t outlen, const uint8_t * key, uint32_t key_len)
+{
+    noxtls_return_t rc;
+
+    if ((ctx == NULL) || ((key == NULL) && (key_len != 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((outlen == 0U) || (outlen > 64U) || (key_len > 64U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = noxtls_blake2b_512_init(ctx);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        ctx->h.h64[0] = blake2b_iv[0] ^ 0x01010000ULL ^ ((uint64_t)key_len << 8U) ^ (uint64_t)outlen;
+        ctx->outlen = (uint8_t)outlen;
+        if (key_len != 0U) {
+            noxtls_secure_zero(ctx->buf, sizeof(ctx->buf));
+            noxtls_copy_u8(ctx->buf, sizeof(ctx->buf), key, (size_t)key_len);
+            ctx->buflen = BLAKE2B_BLOCK_BYTES;
+        }
+    }
+    return rc;
+}
+
+noxtls_return_t noxtls_blake2_self_test(void)
+{
+    static const uint8_t msg[3] = { 0x61U, 0x62U, 0x63U }; /* "abc" */
+    static const uint8_t key[3] = { 0x6bU, 0x65U, 0x79U }; /* "key" */
+    static const uint8_t expected[16] = {
+        0x94U, 0xfdU, 0xf6U, 0xf3U, 0x5bU, 0x99U, 0x99U, 0x92U, 0x0dU, 0xcdU, 0xcaU, 0xeeU, 0x36U, 0x1aU, 0xd4U, 0x35U
+    };
+    noxtls_blake2_ctx_t ctx;
+    uint8_t out[16];
+    noxtls_return_t rc;
+
+    rc = noxtls_blake2s_init(&ctx, 16U, key, 3U);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_blake2_update(&ctx, msg, 3U);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_blake2_finish(&ctx, out);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_ct_memcmp(out, expected, sizeof(out)) != 0) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
+    }
+    noxtls_secure_zero(&ctx, sizeof(ctx));
+    return rc;
 }
 
 /**
@@ -287,8 +360,7 @@ noxtls_return_t noxtls_blake2_update(noxtls_blake2_ctx_t * ctx, const uint8_t * 
         ctx->total += (uint64_t)block_bytes;
         if (ctx->is_blake2b != 0U) {
             blake2b_compress(ctx, ctx->buf, 0);
-        }
-        else {
+        } else {
             blake2s_compress(ctx, ctx->buf, 0);
         }
         ctx->buflen = 0U;
@@ -299,8 +371,7 @@ noxtls_return_t noxtls_blake2_update(noxtls_blake2_ctx_t * ctx, const uint8_t * 
             ctx->total += (uint64_t)block_bytes;
             if (ctx->is_blake2b != 0U) {
                 blake2b_compress(ctx, in_ptr, 0);
-            }
-            else {
+            } else {
                 blake2s_compress(ctx, in_ptr, 0);
             }
             in_ptr = &in_ptr[block_bytes];
@@ -345,8 +416,7 @@ noxtls_return_t noxtls_blake2_finish(noxtls_blake2_ctx_t * ctx, uint8_t * hash)
 
     if (ctx->is_blake2b != 0U) {
         blake2b_compress(ctx, ctx->buf, 1);
-    }
-    else {
+    } else {
         blake2s_compress(ctx, ctx->buf, 1);
     }
 
@@ -380,6 +450,18 @@ noxtls_return_t noxtls_blake2_finish(noxtls_blake2_ctx_t * ctx, uint8_t * hash)
         }
     }
 
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Copy a BLAKE2 context (no pointers inside, so a structure copy is a clone)
+ */
+noxtls_return_t noxtls_blake2_clone(noxtls_blake2_ctx_t * dst, const noxtls_blake2_ctx_t * src)
+{
+    if ((dst == NULL) || (src == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    *dst = *src;
     return NOXTLS_RETURN_SUCCESS;
 }
 

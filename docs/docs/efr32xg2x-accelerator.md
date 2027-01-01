@@ -1,6 +1,7 @@
 ---
+sidebar_position: 11
 title: EFR32xG2x Accelerator
-description: "The Silicon Labs EFR32xG2x (EFR32MG26) hardware backend, which algorithms it accelerates, sharing the AES engine and Secure Engine with the BlueNox link layer, and bench validation."
+description: "NoxTLS documentation: the Silicon Labs EFR32xG2x (EFR32MG26) hardware backend, which algorithms it accelerates, sharing the AES engine and Secure Engine with the BlueNox link layer, and bench validation."
 ---
 
 # EFR32xG2x accelerator

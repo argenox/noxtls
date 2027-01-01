@@ -110,29 +110,43 @@ int main(void)
 
 ## API
 
+### `noxtls_aes_gcm_siv_encrypt`
+
+```c
+noxtls_return_t noxtls_aes_gcm_siv_encrypt(const uint8_t *key, uint32_t key_len, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *plaintext, uint32_t len, uint8_t *ciphertext, uint8_t *tag);
+```
+
+AES-GCM-SIV encryption.
+
+**Parameters:**
+
+- `key`: Key-generating key, 16 or 32 bytes.
+- `key_len`: Its length.
+- `nonce`: 12-byte nonce.
+- `aad`: Associated data (may be NULL when `aad_len` is 0).
+- `aad_len`: Associated data length.
+- `plaintext`: Plaintext.
+- `len`: Plaintext length.
+- `ciphertext`: Output of `len` bytes; may equal `plaintext`.
+- `tag`: 16-byte tag.
+
+### `noxtls_aes_gcm_siv_decrypt`
+
+```c
+noxtls_return_t noxtls_aes_gcm_siv_decrypt(const uint8_t *key, uint32_t key_len, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *ciphertext, uint32_t len, const uint8_t *tag, uint8_t *plaintext);
+```
+
+AES-GCM-SIV decryption. The plaintext is wiped unless the tag verifies.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA on tag mismatch, or an error.
+
 ### `noxtls_aes_gcm_encrypt`
 
 ```c
 noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t type, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint8_t *tag);
 ```
 
-Encrypt and authenticate with AES-GCM (NIST SP 800-38D), 96-bit nonce and 128-bit tag.
-
-One-shot AEAD: the whole message is processed in one call. The output buffer may be exactly the input buffer (in place, as used for TLS records). Partially overlapping buffers are not supported. Platform accelerator hooks must keep this guarantee. On any failure ciphertext and tag are wiped.
-
-**Parameters:**
-
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
-- `nonce` (in): 12-byte nonce (IV). Must never repeat under the same key: one repeat exposes the authentication key.
-- `aad` (in): Additional authenticated data, aad_len bytes. Authenticated, not encrypted. May be NULL when aad_len is 0.
-- `aad_len` (in): AAD length in bytes.
-- `plaintext` (in): Plaintext, plaintext_len bytes. Must not be NULL, even when plaintext_len is 0.
-- `plaintext_len` (in): Plaintext length in bytes.
-- `ciphertext` (out): Caller-allocated buffer of plaintext_len bytes. Must not be NULL. May be exactly plaintext.
-- `tag` (out): Receives the 16-byte authentication tag. Caller-allocated.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, nonce, plaintext, ciphertext or tag is NULL, or aad is NULL with aad_len greater than 0. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. An accelerator hook error is passed through.
+AES-GCM authenticated encryption (SP 800-38D) with a 96-bit IV and a 16-byte tag. In-place operation: the output buffer may be exactly the input buffer (output == input, e.g. TLS records encrypted/decrypted in place). Partially overlapping buffers (output != input but overlapping) are not supported. On any failure the output is wiped, so with in-place use a rejected record's ciphertext is destroyed; no unauthenticated plaintext is ever returned. Accelerator ports selected through the *_accel_port hooks must preserve this exact-aliasing guarantee.
 
 ### `noxtls_aes_gcm_decrypt`
 
@@ -140,21 +154,7 @@ One-shot AEAD: the whole message is processed in one call. The output buffer may
 noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t type, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *ciphertext, uint32_t ciphertext_len, const uint8_t *tag, uint8_t *plaintext);
 ```
 
-Verify and decrypt with AES-GCM (NIST SP 800-38D), 96-bit nonce and 128-bit tag.
+AES-GCM authenticated decryption: the tag over AAD and the whole ciphertext is verified before any plaintext is written. In-place operation: the output buffer may be exactly the input buffer (output == input, e.g. TLS records encrypted/decrypted in place). Partially overlapping buffers (output != input but overlapping) are not supported. On any failure the output is wiped, so with in-place use a rejected record's ciphertext is destroyed; no unauthenticated plaintext is ever returned. Accelerator ports selected through the *_accel_port hooks must preserve this exact-aliasing guarantee.
 
-The tag over the AAD and the whole ciphertext is verified in constant time before any plaintext is written. The output buffer may be exactly the input buffer (in place, as used for TLS records). Partially overlapping buffers are not supported. Platform accelerator hooks must keep this guarantee. On any failure the output is wiped, so with in-place use a rejected ciphertext is destroyed; no unauthenticated plaintext is ever returned.
-
-**Parameters:**
-
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
-- `nonce` (in): 12-byte nonce used for encryption.
-- `aad` (in): Additional authenticated data, aad_len bytes, identical to the encryption call. May be NULL when aad_len is 0.
-- `aad_len` (in): AAD length in bytes.
-- `ciphertext` (in): Ciphertext, ciphertext_len bytes (without the tag). Must not be NULL, even when ciphertext_len is 0.
-- `ciphertext_len` (in): Ciphertext length in bytes.
-- `tag` (in): 16-byte authentication tag to verify.
-- `plaintext` (out): Caller-allocated buffer of ciphertext_len bytes. Must not be NULL. May be exactly ciphertext.
-
-**Returns:** NOXTLS_RETURN_SUCCESS when the tag is valid and plaintext is written. NOXTLS_RETURN_BAD_DATA on tag mismatch (plaintext wiped). NOXTLS_RETURN_NULL if key, nonce, ciphertext, plaintext or tag is NULL, or aad is NULL with aad_len greater than 0. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA on tag mismatch, or an error.
 

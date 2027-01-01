@@ -49,8 +49,10 @@
 extern "C" {
 #endif
 
-/** Bytes of a P-256 / Ed25519 field element or scalar. */
-#define NOXTLS_NRF54_PKE_OPERAND_BYTES  32U
+/** Bytes of a P-256 / Ed25519 / X25519 field element or scalar. */
+#define NOXTLS_NRF54_PKE_OPERAND_BYTES   32U
+/** Bytes of a P-384 field element or scalar. */
+#define NOXTLS_NRF54_PKE_P384_BYTES      48U
 /** Bytes of the Ed25519 verification digest k (SHA-512 output). */
 #define NOXTLS_NRF54_PKE_ED25519_K_BYTES 64U
 
@@ -64,47 +66,111 @@ typedef struct {
 } noxtls_nrf54_pke_stats_t;
 
 /**
- * @brief ECDSA P-256 signature verification.
+ * @brief ECDSA signature verification on a built-in prime curve (P-256 or P-384).
  *
- * @param[in] qx Public key x (32 bytes, big-endian).
- * @param[in] qy Public key y.
- * @param[in] h  Hash, truncated / reduced to 32 bytes (FIPS 186-5 §6.4.2 step 3).
- * @param[in] r  Signature r.
- * @param[in] s  Signature s.
+ * @param[in] curve_sel NOXTLS_NRF54_PK_CURVE_P256 or NOXTLS_NRF54_PK_CURVE_P384.
+ * @param[in] opsz      Coordinate bytes (32 for P-256, 48 for P-384).
+ * @param[in] qx        Public key x (big-endian).
+ * @param[in] qy        Public key y (big-endian).
+ * @param[in] h         Truncated / reduced hash (big-endian).
+ * @param[in] r         Signature r (big-endian).
+ * @param[in] s         Signature s (big-endian).
  *
  * @return NOXTLS_RETURN_SUCCESS (valid), NOXTLS_RETURN_FAILED (rejected),
- *         NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED (engine unavailable
- *         or error: verify in software).
+ *         NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED.
+ */
+noxtls_return_t noxtls_nrf54_pke_ecdsa_verify(uint32_t curve_sel, uint32_t opsz, const uint8_t *qx, const uint8_t *qy,
+                                              const uint8_t *h, const uint8_t *r, const uint8_t *s);
+
+/**
+ * @brief ECDSA P-256 signature verification.
  */
 noxtls_return_t noxtls_nrf54_pke_ecdsa_p256_verify(const uint8_t *qx, const uint8_t *qy, const uint8_t *h,
                                                    const uint8_t *r, const uint8_t *s);
 
 /**
+ * @brief ECDSA signature generation on a built-in prime curve (P-256 or P-384) with blinding.
+ *
+ * @param[in]  curve_sel NOXTLS_NRF54_PK_CURVE_P256 or NOXTLS_NRF54_PK_CURVE_P384.
+ * @param[in]  opsz      Coordinate bytes (32 for P-256, 48 for P-384).
+ * @param[in]  d         Private scalar (big-endian).
+ * @param[in]  k         Ephemeral nonce (big-endian, 1 <= k < n).
+ * @param[in]  h         Truncated / reduced hash (big-endian).
+ * @param[in]  blind     8 random bytes (blinding factor).
+ * @param[out] r         Signature r (big-endian).
+ * @param[out] s         Signature s (big-endian).
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA (nonce not invertible: retry),
+ *         NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED.
+ */
+noxtls_return_t noxtls_nrf54_pke_ecdsa_sign(uint32_t curve_sel, uint32_t opsz, const uint8_t *d, const uint8_t *k,
+                                            const uint8_t *h, const uint8_t *blind, uint8_t *r, uint8_t *s);
+
+/**
  * @brief Ed25519 signature verification from the digest k.
- *
- * @param[in] pub Public key A (32 bytes, RFC 8032 encoding).
- * @param[in] sig Signature R || S (64 bytes).
- * @param[in] k   SHA-512(dom || R || A || M) (64 bytes, little-endian integer).
- *
- * @return As noxtls_nrf54_pke_ecdsa_p256_verify().
  */
 noxtls_return_t noxtls_nrf54_pke_ed25519_verify(const uint8_t *pub, const uint8_t *sig, const uint8_t *k);
 
 /**
+ * @brief Ed25519 base-point scalar multiplication R = [r]B with RFC 8032 encoding.
+ *
+ * @param[in]  r_le    Little-endian scalar (32 or 64 bytes).
+ * @param[in]  r_len   Bytes of @p r_le (32 or 64).
+ * @param[out] out_enc 32-byte RFC 8032 encoded point.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED.
+ */
+noxtls_return_t noxtls_nrf54_pke_ed25519_ptmul(const uint8_t *r_le, uint32_t r_len, uint8_t *out_enc);
+
+/**
+ * @brief X25519 Montgomery ladder scalar multiplication out = k * u (RFC 7748).
+ *
+ * @param[in]  k   32-byte little-endian scalar (clamped locally).
+ * @param[in]  u   32-byte little-endian u-coordinate (top bit cleared locally).
+ * @param[out] out 32-byte little-endian result u-coordinate.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED.
+ */
+noxtls_return_t noxtls_nrf54_pke_x25519(const uint8_t *k, const uint8_t *u, uint8_t *out);
+
+/**
+ * @brief Built-in prime-curve point multiplication R = k * P with blinding (P-256 or P-384).
+ */
+noxtls_return_t noxtls_nrf54_pke_ecc_mul(uint32_t curve_sel, uint32_t opsz, const uint8_t *k, const uint8_t *px,
+                                         const uint8_t *py, const uint8_t *blind, uint8_t *rx, uint8_t *ry);
+
+/**
  * @brief P-256 point multiplication R = k * P with blinding.
- *
- * @param[in]  k     Scalar (32 bytes, big-endian, 1 <= k < n).
- * @param[in]  px    Point x.
- * @param[in]  py    Point y.
- * @param[in]  blind 8 random bytes (blinding factor; adjusted to the engine rules).
- * @param[out] rx    Result x.
- * @param[out] ry    Result y.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED
- *         (engine unavailable or error: multiply in software; outputs wiped).
  */
 noxtls_return_t noxtls_nrf54_pke_p256_mul(const uint8_t *k, const uint8_t *px, const uint8_t *py,
                                           const uint8_t *blind, uint8_t *rx, uint8_t *ry);
+
+/**
+ * @brief Big-endian modular exponentiation out = base^exp mod mod on BA414EP.
+ *
+ * @param[out] out     Result (@p mod_len bytes, big-endian).
+ * @param[in]  base    Base (@p mod_len bytes, big-endian, base < mod).
+ * @param[in]  exp     Exponent (@p exp_len bytes, big-endian, 1 <= exp_len <= mod_len).
+ * @param[in]  exp_len Exponent bytes.
+ * @param[in]  mod     Odd modulus (@p mod_len bytes, big-endian, multiple of 4 in 16..512).
+ * @param[in]  mod_len Modulus bytes.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_NOT_SUPPORTED.
+ */
+noxtls_return_t noxtls_nrf54_pke_mod_exp(uint8_t *out, const uint8_t *base, const uint8_t *exp, uint32_t exp_len,
+                                         const uint8_t *mod, uint32_t mod_len);
+
+/**
+ * @brief Big-endian modular multiplication out = (a * b) mod mod on BA414EP (odd modulus).
+ */
+noxtls_return_t noxtls_nrf54_pke_mod_mult(uint8_t *out, const uint8_t *a, const uint8_t *b,
+                                          const uint8_t *mod, uint32_t mod_len);
+
+/**
+ * @brief Big-endian modular inversion out = a^-1 mod mod on BA414EP (odd modulus).
+ */
+noxtls_return_t noxtls_nrf54_pke_mod_inv(uint8_t *out, const uint8_t *a,
+                                         const uint8_t *mod, uint32_t mod_len);
 
 /**
  * @brief PKE counters.

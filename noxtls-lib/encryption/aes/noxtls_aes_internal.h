@@ -26,6 +26,7 @@
 #define AES_INTERNAL_H_
 
 #include <stdint.h>
+#include <string.h>
 #include "noxtls_aes.h"
 #include "noxtls_common.h"
 #include "noxtls_ct.h"
@@ -45,7 +46,7 @@
             noxtls_secure_zero((auxiliary), (auxiliary_length)); \
             return noxtls_block_status; \
         } \
-    } while (0)
+    } while (0 == 1)
 
 /* Like NOXTLS_AES_CHECK, but also wipes a prepared AES context (key schedule). */
 #define NOXTLS_AES_CHECK_CTX(operation, aes_ctx, output, length) \
@@ -56,7 +57,7 @@
             noxtls_secure_zero((output), (length)); \
             return noxtls_block_status; \
         } \
-    } while (0)
+    } while (0 == 1)
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,10 +124,49 @@ noxtls_return_t noxtls_aes_encrypt_block_ctx_software_internal(const noxtls_aes_
 noxtls_return_t noxtls_aes_decrypt_block_ctx_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output);
 
 /**
+ * @brief XOR two 16-byte blocks: dst = a ^ b (dst may be a or b).
+ *
+ * Word-wise through fixed-size copies, which compilers turn into four word
+ * loads, XORs and stores on targets with unaligned access.
+ */
+static inline void noxtls_aes_xor_block(uint8_t *dst, const uint8_t *a, const uint8_t *b)
+{
+    uint32_t x[4];
+    uint32_t y[4];
+
+    (void)memcpy((uint8_t *)x, a, sizeof(x));
+    (void)memcpy((uint8_t *)y, b, sizeof(y));
+    x[0] ^= y[0];
+    x[1] ^= y[1];
+    x[2] ^= y[2];
+    x[3] ^= y[3];
+    (void)memcpy(dst, (const uint8_t *)x, sizeof(x));
+}
+
+/** @brief Encrypt @p blocks consecutive blocks; no stack wipe (call noxtls_aes_wipe_stack_internal() after the last call). */
+noxtls_return_t noxtls_aes_encrypt_blocks_ctx_nowipe_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output, uint32_t blocks);
+/** @brief Decrypt @p blocks consecutive blocks; no stack wipe (call noxtls_aes_wipe_stack_internal() after the last call). */
+noxtls_return_t noxtls_aes_decrypt_blocks_ctx_nowipe_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output, uint32_t blocks);
+/** @brief Build the decryption schedule (NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS words) for several decrypt calls; the caller wipes it. */
+noxtls_return_t noxtls_aes_decrypt_schedule_internal(const noxtls_aes_context_t *ctx, uint32_t *dec);
+/** @brief Decrypt @p blocks blocks with that schedule; no stack wipe. */
+noxtls_return_t noxtls_aes_decrypt_blocks_sched_nowipe_internal(const noxtls_aes_context_t *ctx, const uint32_t *dec, const uint8_t *data, uint8_t *output, uint32_t blocks);
+/** @brief Encrypt one block; no stack wipe (call noxtls_aes_wipe_stack_internal() after the last block). */
+noxtls_return_t noxtls_aes_encrypt_block_ctx_nowipe_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output);
+/** @brief Wipe the dead stack of the software block core after a run of _nowipe_ calls. */
+void noxtls_aes_wipe_stack_internal(void);
+/** @brief Encrypt @p blocks consecutive blocks with a prepared context (one stack wipe). */
+noxtls_return_t noxtls_aes_encrypt_blocks_ctx_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output, uint32_t blocks);
+/** @brief Decrypt @p blocks consecutive blocks with a prepared context (one decryption schedule, one stack wipe). */
+noxtls_return_t noxtls_aes_decrypt_blocks_ctx_internal(const noxtls_aes_context_t *ctx, const uint8_t *data, uint8_t *output, uint32_t blocks);
+
+/**
  * @brief Report which AES block backend is compiled as active for this target.
  * @return The selected AES acceleration backend identifier.
  */
 noxtls_aes_accel_backend_t noxtls_aes_get_accel_backend(void);
+
+/** @} */
 
 #ifdef __cplusplus
 }

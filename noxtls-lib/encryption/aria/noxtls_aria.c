@@ -443,7 +443,32 @@ static uint8_t aria_rounds_valid(const noxtls_aria_key_t *key)
  * @param[out] key The key value.
  * @return void
  */
-static void aria_key_schedule(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key)
+#if defined(__GNUC__) || defined(__clang__)
+#define NOXTLS_ARIA_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define NOXTLS_ARIA_NOINLINE __declspec(noinline)
+#else
+#define NOXTLS_ARIA_NOINLINE
+#endif
+
+/**
+ * @brief Overwrite the dead stack below the caller.
+ *
+ * The key schedule moves key words through small helpers (64-bit loads, rotations, FO/FE)
+ * whose frames keep copies of the raw key that the schedule's own wipes do not reach,
+ * notably in unoptimized builds.
+ */
+static NOXTLS_ARIA_NOINLINE void aria_stack_burn(void)
+{
+    volatile uint32_t burn[256];
+    uint32_t i = 0U;
+
+    for (i = 0U; i < (uint32_t)(sizeof(burn) / sizeof(burn[0])); i += 1U) {
+        burn[i] = 0U;
+    }
+}
+
+static NOXTLS_ARIA_NOINLINE void aria_key_schedule_impl(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key)
 {
     const uint8_t c1[16] = {0x51U, 0x7cU, 0xc1U, 0xb7U, 0x27U, 0x22U, 0x0aU, 0x94U, 0xfeU, 0x13U, 0xabU, 0xe8U, 0xfaU, 0x9aU, 0x6eU, 0xe0U};
     const uint8_t c2[16] = {0x6dU, 0xb1U, 0x4aU, 0xccU, 0x9eU, 0x21U, 0xc8U, 0x20U, 0xffU, 0x28U, 0xb1U, 0xd5U, 0xefU, 0x5dU, 0xe2U, 0xb0U};
@@ -534,6 +559,13 @@ static void aria_key_schedule(const uint8_t *user_key, noxtls_aria_type_t key_ty
     noxtls_secure_zero(w3, sizeof(w3));
     noxtls_secure_zero(rot, sizeof(rot));
     noxtls_secure_zero(ek, sizeof(ek));
+}
+
+/** Expand the key schedule, then clear the stack the helpers used. */
+static void aria_key_schedule(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key)
+{
+    aria_key_schedule_impl(user_key, key_type, key);
+    aria_stack_burn();
 }
 
 /**
@@ -864,23 +896,26 @@ noxtls_return_t noxtls_aria_init(noxtls_aria_context_t *ctx,
         case (uint32_t)NOXTLS_ARIA_ECB:
             break;
         case (uint32_t)NOXTLS_ARIA_CBC:
-            if (iv != NULL) {
-                noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)(NOXTLS_ARIA_BLOCK_LENGTH));
-            } else {
-                /* MISRA 15.7: final else path */
-                noxtls_secure_zero((ctx->feedback), (size_t)(NOXTLS_ARIA_BLOCK_LENGTH));
+            if (iv == NULL) {
+                /* An implied all-zero IV would repeat the first block under one key. */
+                noxtls_secure_zero(ctx, sizeof(*ctx));
+                return NOXTLS_RETURN_INVALID_PARAM;
             }
+            noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)(NOXTLS_ARIA_BLOCK_LENGTH));
             break;
         case (uint32_t)NOXTLS_ARIA_CTR:
         case (uint32_t)NOXTLS_ARIA_CFB:
         case (uint32_t)NOXTLS_ARIA_OFB:
             if (iv == NULL) {
+                /* The key material is already in ctx: do not leave it behind. */
+                noxtls_secure_zero(ctx, sizeof(*ctx));
                 return NOXTLS_RETURN_INVALID_PARAM;
             }
             noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)(NOXTLS_ARIA_BLOCK_LENGTH));
             ctx->partial_len = NOXTLS_ARIA_BLOCK_LENGTH;
             break;
         default:
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_MODE;
     }
     }
@@ -1022,6 +1057,7 @@ noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx,
     *output_len = 0U;
 
     if (ctx->initialized == 0U) {
+        noxtls_secure_zero(ctx, sizeof(*ctx));
         return NOXTLS_RETURN_NOT_INITIALIZED;
     }
 
@@ -1032,6 +1068,8 @@ noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx,
 
     if (ctx->op == NOXTLS_ARIA_OP_DECRYPT) {
         if (ctx->partial_len != 0U) {
+            /* Truncated ciphertext ends the operation: drop the key. */
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
         }
         noxtls_secure_zero(ctx, sizeof(*ctx)); /* done: drop key material */
@@ -1044,6 +1082,7 @@ noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx,
         uint32_t i = 0U;
 
         if (output == NULL) {
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_NULL;
         }
 
@@ -1061,8 +1100,11 @@ noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx,
             (void)noxtls_aria_encrypt_block(&ctx->sched, block, output);
         } else {
              /* MISRA 15.7: final else path */
+            noxtls_secure_zero(block, sizeof(block));
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_MODE;
         }
+        noxtls_secure_zero(block, sizeof(block));
         *output_len = NOXTLS_ARIA_BLOCK_LENGTH;
     }
 

@@ -36,9 +36,12 @@
  */
 int32_t noxtls_mldsa_power2round(int32_t a, int32_t *a0)
 {
-    int32_t a1 = (a + ((int32_t)1 << (NOXTLS_MLDSA_D - 1U)) - 1) >> NOXTLS_MLDSA_D;
+    uint32_t ua = (uint32_t)a;
+    uint32_t ua1 = (ua + (((uint32_t)1U << (NOXTLS_MLDSA_D - 1U)) - 1U)) >> NOXTLS_MLDSA_D;
+    uint32_t high = ua1 << NOXTLS_MLDSA_D;
+    int32_t a1 = (int32_t)ua1;
 
-    *a0 = a - (int32_t)((uint32_t)a1 << NOXTLS_MLDSA_D);
+    *a0 = a - (int32_t)high;
     return a1;
 }
 
@@ -52,25 +55,43 @@ int32_t noxtls_mldsa_power2round(int32_t a, int32_t *a0)
  */
 int32_t noxtls_mldsa_decompose(int32_t a, int32_t gamma2, int32_t *a0)
 {
-    int32_t a1 = (a + 127) >> 7U;
+    uint32_t ua1 = ((uint32_t)a + 127U) >> 7U;
+    int32_t a1 = 0;
 
     if(gamma2 == ((NOXTLS_MLDSA_Q - 1) / 32)) {
-        a1 = ((a1 * 1025) + ((int32_t)1 << 21)) >> 22U;
-        a1 &= 15;
+        ua1 = ((ua1 * 1025U) + ((uint32_t)1U << 21U)) >> 22U;
+        ua1 &= 15U;
+        a1 = (int32_t)ua1;
     } else {
-        a1 = ((a1 * 11275) + ((int32_t)1 << 23)) >> 24U;
-        a1 ^= ((43 - a1) >> 31U) & a1;
+        int32_t d1 = 0;
+        uint32_t diff1 = 0U;
+        uint32_t mask1 = 0U;
+        uint32_t clear1 = 0U;
+
+        ua1 = ((ua1 * 11275U) + ((uint32_t)1U << 23U)) >> 24U;
+        a1 = (int32_t)ua1;
+        d1 = 43 - a1;
+        diff1 = (uint32_t)d1;
+        mask1 = 0U - (diff1 >> 31U);
+        clear1 = ua1 ^ (mask1 & ua1);
+        a1 = (int32_t)clear1;
     }
     *a0 = a - (a1 * 2 * gamma2);
-    *a0 -= ((((NOXTLS_MLDSA_Q - 1) / 2) - *a0) >> 31U) & NOXTLS_MLDSA_Q;
+    {
+        int32_t d0 = ((NOXTLS_MLDSA_Q - 1) / 2) - *a0;
+        uint32_t diff0 = (uint32_t)d0;
+        uint32_t mask0 = 0U - (diff0 >> 31U);
+        uint32_t sub0 = mask0 & (uint32_t)NOXTLS_MLDSA_Q;
+
+        *a0 -= (int32_t)sub0;
+    }
     return a1;
 }
 
 /**
+ * @internal
  * @brief MakeHint: 1 when adding the (negated) low part changes the high bits.
- * @param[in] a0 Low part (w0 - cs2 + ct0).
- * @param[in] a1 High part of w.
- * @param[in] gamma2 Rounding parameter.
+ * @param v V parameter.
  * @return Hint bit.
  */
 static uint32_t mldsa_hint_ct_barrier_u32(uint32_t v)
@@ -84,11 +105,18 @@ static uint32_t mldsa_hint_ct_barrier_u32(uint32_t v)
 #endif
 }
 
+/**
+ * @brief ML-DSA make hint.
+ * @param a0 A0 parameter.
+ * @param a1 A1 parameter.
+ * @param gamma2 Gamma2 parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mldsa_make_hint(int32_t a0, int32_t a1, int32_t gamma2)
 {
     /* Branchless equivalent of: (a0 > gamma2) || (a0 < -gamma2) || ((a0 == -gamma2) && (a1 != 0)) */
-    uint32_t gt = ((uint32_t)(gamma2 - a0) >> 31U) & 1U;
-    uint32_t sum = (uint32_t)(a0 + gamma2);
+    uint32_t gt = (((uint32_t)gamma2 - (uint32_t)a0) >> 31U) & 1U;
+    uint32_t sum = (uint32_t)a0 + (uint32_t)gamma2;
     uint32_t lt = (sum >> 31U) & 1U;
     uint32_t eq_neg = 1U ^ (((sum | (0U - sum)) >> 31U) & 1U);
     uint32_t ua1 = (uint32_t)a1;
@@ -113,10 +141,15 @@ int32_t noxtls_mldsa_use_hint(int32_t a, uint32_t hint, int32_t gamma2)
         return a1;
     }
     if(gamma2 == ((NOXTLS_MLDSA_Q - 1) / 32)) {
+        uint32_t ua1 = (uint32_t)a1;
+        uint32_t res = 0U;
+
         if(a0 > 0) {
-            return (a1 + 1) & 15;
+            res = (ua1 + 1U) & 15U;
+        } else {
+            res = (ua1 + 15U) & 15U;
         }
-        return (a1 - 1) & 15;
+        return (int32_t)res;
     }
     if(a0 > 0) {
         return (a1 == 43) ? 0 : (a1 + 1);

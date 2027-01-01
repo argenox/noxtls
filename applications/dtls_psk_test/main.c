@@ -85,17 +85,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace
  *
  * @param[in] p The pointer to the workspace to free
- * @return void
  */
-static void app_workspace_free(void *p) { (void)p; }
+static void app_workspace_free(void *p)
+{
+    (void)p;
+}
 
 /**
+ * @internal
  * @brief Reset the workspace
  *
- * @return void
  */
 static void app_workspace_reset(void)
 {
@@ -138,10 +141,10 @@ typedef struct
 } udp_conn_t;
 
 /**
+ * @internal
  * @brief Initialize the UDP buffer
  *
  * @param[in] b The UDP buffer to initialize
- * @return void
  */
 static void udp_buf_init(udp_buf_t *b)
 {
@@ -151,6 +154,7 @@ static void udp_buf_init(udp_buf_t *b)
 }
 
 /**
+ * @internal
  * @brief Append data to the UDP buffer
  *
  * @param[in] b The UDP buffer to append data to
@@ -160,12 +164,18 @@ static void udp_buf_init(udp_buf_t *b)
  */
 static noxtls_return_t udp_buf_append(udp_buf_t *b, const uint8_t *data, uint32_t len)
 {
-    if (!b || !data) return NOXTLS_RETURN_NULL;
+    if (!b || !data) {
+        return NOXTLS_RETURN_NULL;
+    }
     if (b->capacity < b->len + len) {
         uint32_t cap = (b->len + len) * 2;
-        if (cap < 4096) cap = 4096;
+        if (cap < 4096) {
+            cap = 4096;
+        }
         uint8_t *p = (uint8_t *)noxtls_realloc(b->data, cap);
-        if (!p) return NOXTLS_RETURN_FAILED;
+        if (!p) {
+            return NOXTLS_RETURN_FAILED;
+        }
         b->data = p;
         b->capacity = cap;
     }
@@ -175,6 +185,7 @@ static noxtls_return_t udp_buf_append(udp_buf_t *b, const uint8_t *data, uint32_
 }
 
 /**
+ * @internal
  * @brief Read data from the UDP buffer
  *
  * @param[in] b The UDP buffer to read data from
@@ -184,8 +195,12 @@ static noxtls_return_t udp_buf_append(udp_buf_t *b, const uint8_t *data, uint32_
  */
 static int32_t udp_buf_read(udp_buf_t *b, uint8_t *data, uint32_t len)
 {
-    if (!b || !data) return -1;
-    if (b->len == 0) return 0;
+    if (!b || !data) {
+        return -1;
+    }
+    if (b->len == 0) {
+        return 0;
+    }
     uint32_t n = len < b->len ? len : b->len;
     memcpy(data, b->data, n);
     b->len = 0;
@@ -193,10 +208,10 @@ static int32_t udp_buf_read(udp_buf_t *b, uint8_t *data, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Free the UDP buffer
  *
  * @param[in] b The UDP buffer to free
- * @return void
  */
 static void udp_buf_free(udp_buf_t *b)
 {
@@ -208,6 +223,7 @@ static void udp_buf_free(udp_buf_t *b)
 }
 
 /**
+ * @internal
  * @brief Send data from the server
  *
  * @param[in] u The user data
@@ -218,11 +234,14 @@ static void udp_buf_free(udp_buf_t *b)
 static int32_t server_send(void *u, const uint8_t *data, uint32_t len)
 {
     udp_conn_t *c = (udp_conn_t *)u;
-    if (!c || !data) return -1;
+    if (!c || !data) {
+        return -1;
+    }
     return udp_buf_append(&c->server_to_client, data, len) == NOXTLS_RETURN_SUCCESS ? (int32_t)len : -1;
 }
 
 /**
+ * @internal
  * @brief Receive data from the server
  *
  * @param[in] u The user data
@@ -233,11 +252,14 @@ static int32_t server_send(void *u, const uint8_t *data, uint32_t len)
 static int32_t server_recv(void *u, uint8_t *data, uint32_t len)
 {
     udp_conn_t *c = (udp_conn_t *)u;
-    if (!c || !data) return -1;
+    if (!c || !data) {
+        return -1;
+    }
     return udp_buf_read(&c->client_to_server, data, len);
 }
 
 /**
+ * @internal
  * @brief Send data from the client
  *
  * @param[in] u The user data
@@ -248,11 +270,14 @@ static int32_t server_recv(void *u, uint8_t *data, uint32_t len)
 static int32_t client_send(void *u, const uint8_t *data, uint32_t len)
 {
     udp_conn_t *c = (udp_conn_t *)u;
-    if (!c || !data) return -1;
+    if (!c || !data) {
+        return -1;
+    }
     return udp_buf_append(&c->client_to_server, data, len) == NOXTLS_RETURN_SUCCESS ? (int32_t)len : -1;
 }
 
 /**
+ * @internal
  * @brief Receive data from the client
  *
  * @param[in] u The user data
@@ -263,11 +288,14 @@ static int32_t client_send(void *u, const uint8_t *data, uint32_t len)
 static int32_t client_recv(void *u, uint8_t *data, uint32_t len)
 {
     udp_conn_t *c = (udp_conn_t *)u;
-    if (!c || !data) return -1;
+    if (!c || !data) {
+        return -1;
+    }
     return udp_buf_read(&c->server_to_client, data, len);
 }
 
 /**
+ * @internal
  * @brief Send one record from sender, receive and verify on receiver
  *
  * @param[in] sender The sender context
@@ -299,17 +327,22 @@ static noxtls_return_t exchange_and_verify(dtls_context_t *sender, dtls_context_
     if (record.type != TLS_RECORD_APPLICATION_DATA || record.length != len ||
         (len && memcmp(record.data, payload, len) != 0)) {
         printf("[FAIL] %s payload mismatch (type=%u len=%u)\n", direction, (unsigned)record.type, (unsigned)record.length);
-        if (record.data) noxtls_free(record.data);
+        if (record.data) {
+            noxtls_free(record.data);
+        }
         return NOXTLS_RETURN_FAILED;
     }
 
-    if (record.data) noxtls_free(record.data);
+    if (record.data) {
+        noxtls_free(record.data);
+    }
     printf("[PASS] %s verified (%u bytes)\n", direction, (unsigned)len);
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /* Send handshake fragment from sender, receive and reassemble on receiver */
 /**
+ * @internal
  * @brief Send handshake fragment from sender, receive and reassemble on receiver
  *
  * @param[in] sender The sender context
@@ -319,7 +352,7 @@ static noxtls_return_t exchange_and_verify(dtls_context_t *sender, dtls_context_
  * @param[in] payload The payload to send
  * @param[in] len The length of the payload
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED on failure
- */ 
+ */
 static noxtls_return_t handshake_exchange(dtls_context_t *sender, dtls_context_t *receiver,
                                            uint8_t msg_type, uint16_t msg_seq,
                                            const uint8_t *payload, uint32_t len)
@@ -330,26 +363,39 @@ static noxtls_return_t handshake_exchange(dtls_context_t *sender, dtls_context_t
     noxtls_return_t rc;
 
     rc = dtls_send_handshake_fragment(sender, msg_type, payload, len, msg_seq);
-    if (rc != NOXTLS_RETURN_SUCCESS) return rc;
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
     rc = noxtls_dtls_recv_handshake_fragment(receiver, &frag);
     if (rc != NOXTLS_RETURN_SUCCESS) {
-        if (frag.data) noxtls_free(frag.data);
+        if (frag.data) {
+            noxtls_free(frag.data);
+        }
         return rc;
     }
 
     rc = noxtls_dtls_reassemble_handshake(receiver, &frag, &complete, &complete_len);
-    if (frag.data) noxtls_free(frag.data);
-    if (rc != NOXTLS_RETURN_SUCCESS) return rc;
+    if (frag.data) {
+        noxtls_free(frag.data);
+    }
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
     if (complete_len != len || (len && memcmp(complete, payload, len) != 0)) {
-        if (complete) noxtls_free(complete);
+        if (complete) {
+            noxtls_free(complete);
+        }
         return NOXTLS_RETURN_FAILED;
     }
-    if (complete) noxtls_free(complete);
+    if (complete) {
+        noxtls_free(complete);
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @internal
  * @brief Run the DTLS PSK test
  *
  * @param[in] conn The connection context
@@ -416,11 +462,15 @@ static noxtls_return_t run_dtls_psk_test(udp_conn_t *conn)
 
     /* Server -> Client application data; client verifies */
     rc = exchange_and_verify(&server_ctx, &client_ctx, msg_s2c, len_s2c, "Server->Client");
-    if (rc != NOXTLS_RETURN_SUCCESS) goto cleanup;
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        goto cleanup;
+    }
 
     /* Client -> Server application data; server verifies */
     rc = exchange_and_verify(&client_ctx, &server_ctx, msg_c2s, len_c2s, "Client->Server");
-    if (rc != NOXTLS_RETURN_SUCCESS) goto cleanup;
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        goto cleanup;
+    }
 
 cleanup:
     noxtls_dtls_context_free(&client_ctx);

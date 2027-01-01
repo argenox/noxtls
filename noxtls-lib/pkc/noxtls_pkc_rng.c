@@ -30,6 +30,9 @@
 #include "common/noxtls_ct.h"
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_pkc_rng.h"
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+#include "common/noxtls_crypto_provider.h"
+#endif
 
 #if NOXTLS_FEATURE_PKC
 
@@ -41,22 +44,50 @@
 #define NOXTLS_PKC_RNG_DRBG_TYPE     DRBG_AES128
 #endif
 
+/* Mechanism behind the shared DRBG (NOXTLS_DRBG_DEFAULT_MECHANISM). Without
+ * CTR_DRBG the drbg_*() interface already is the selected mechanism. */
+#if NOXTLS_FEATURE_CTR_DRBG && (NOXTLS_DRBG_DEFAULT_MECHANISM == NOXTLS_DRBG_MECHANISM_HMAC)
+typedef noxtls_hmac_drbg_state_t pkc_drbg_t;
+#define PKC_DRBG_INSTANTIATE(s, pers, len) \
+    noxtls_hmac_drbg_instantiate((s), NOXTLS_HASH_SHA_256, 0U, NULL, 0U, NULL, 0U, (pers), (len))
+#define PKC_DRBG_RESEED      noxtls_hmac_drbg_reseed
+#define PKC_DRBG_GENERATE    noxtls_hmac_drbg_generate
+#define PKC_DRBG_WIPE        noxtls_hmac_drbg_uninstantiate
+#elif NOXTLS_FEATURE_CTR_DRBG && (NOXTLS_DRBG_DEFAULT_MECHANISM == NOXTLS_DRBG_MECHANISM_HASH)
+typedef noxtls_hash_drbg_state_t pkc_drbg_t;
+#define PKC_DRBG_INSTANTIATE(s, pers, len) \
+    noxtls_hash_drbg_instantiate((s), NOXTLS_HASH_SHA_256, 0U, NULL, 0U, NULL, 0U, (pers), (len))
+#define PKC_DRBG_RESEED      noxtls_hash_drbg_reseed
+#define PKC_DRBG_GENERATE    noxtls_hash_drbg_generate
+#define PKC_DRBG_WIPE        noxtls_hash_drbg_uninstantiate
+#else
+typedef drbg_state_t pkc_drbg_t;
+#define PKC_DRBG_INSTANTIATE(s, pers, len) \
+    drbg_instantiate((s), NOXTLS_PKC_RNG_DRBG_TYPE, NULL, 0U, NULL, 0U, (pers), (len))
+#define PKC_DRBG_RESEED      drbg_reseed
+#define PKC_DRBG_GENERATE    drbg_generate
+#define PKC_DRBG_WIPE        noxtls_drbg_uninstantiate
+#endif
+
 #if NOXTLS_PKC_SHARED_DRBG
 #define NOXTLS_PKC_RNG_STATES 1U
 #else
 #define NOXTLS_PKC_RNG_STATES NOXTLS_PKC_RNG_SLOT_COUNT
 #endif
 
-static drbg_state_t s_pkc_rng_state[NOXTLS_PKC_RNG_STATES];
+static pkc_drbg_t s_pkc_rng_state[NOXTLS_PKC_RNG_STATES];
 static uint8_t s_pkc_rng_ready[NOXTLS_PKC_RNG_STATES];
+#if NOXTLS_FEATURE_KEYGEN_PCT
+/* Failed requests; the pairwise consistency tests tell an outage from a mismatch. */
+static uint32_t s_pkc_rng_failures;
+#endif
 
 /* Personalization string (SP 800-90A 8.7.1): separates this DRBG from every
  * other instance seeded from the same entropy source; the last byte is the slot. */
-static const uint8_t k_pkc_rng_pers[] = {
-    'N', 'o', 'x', 'T', 'L', 'S', ' ', 'P', 'K', 'C', ' ', 'D', 'R', 'B', 'G', 0U
-};
+static const uint8_t k_pkc_rng_pers[] = "NoxTLS PKC DRBG";
 
 /**
+ * @internal
  * @brief Instantiate a fresh PKC DRBG state for @p idx and publish it.
  *
  * The new state is seeded in a local drbg_state_t and copied into the shared
@@ -69,15 +100,14 @@ static const uint8_t k_pkc_rng_pers[] = {
 static noxtls_return_t pkc_rng_instantiate(uint32_t idx)
 {
     uint8_t pers[sizeof(k_pkc_rng_pers)];
-    drbg_state_t fresh;
+    pkc_drbg_t fresh;
     noxtls_return_t rc;
 
     /* Entropy input and nonce (3/2 x security strength) come from
-     * noxtls_drbg_get_entropy() inside drbg_instantiate(). */
+     * noxtls_drbg_get_entropy() inside the instantiate function. */
     noxtls_copy_u8(pers, sizeof(pers), k_pkc_rng_pers, sizeof(k_pkc_rng_pers));
     pers[sizeof(pers) - 1U] = (uint8_t)idx;
-    rc = drbg_instantiate(&fresh, NOXTLS_PKC_RNG_DRBG_TYPE,
-                          NULL, 0U, NULL, 0U, pers, (uint32_t)sizeof(pers));
+    rc = PKC_DRBG_INSTANTIATE(&fresh, pers, (uint32_t)sizeof(pers));
     if(rc == NOXTLS_RETURN_SUCCESS) {
         noxtls_copy_u8((uint8_t *)(void *)&s_pkc_rng_state[idx], sizeof(s_pkc_rng_state[idx]),
                        (const uint8_t *)(const void *)&fresh, sizeof(fresh));
@@ -89,6 +119,29 @@ static noxtls_return_t pkc_rng_instantiate(uint32_t idx)
     return rc;
 }
 
+#if NOXTLS_FEATURE_KEYGEN_PCT
+/**
+ * @brief Pkc RNG failures.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_pkc_rng_failures(void)
+{
+    uint32_t failures;
+
+    noxtls_drbg_shared_lock();
+    failures = s_pkc_rng_failures;
+    noxtls_drbg_shared_unlock();
+    return failures;
+}
+#endif
+
+/**
+ * @brief Pkc RNG generate.
+ * @param slot Slot parameter.
+ * @param out Output buffer or value.
+ * @param requested_bits Requested bits.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_pkc_rng_generate(noxtls_pkc_rng_slot_t slot, uint8_t *out, uint32_t requested_bits)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -99,6 +152,27 @@ noxtls_return_t noxtls_pkc_rng_generate(noxtls_pkc_rng_slot_t slot, uint8_t *out
     }
 #if !NOXTLS_PKC_SHARED_DRBG
     idx = (uint32_t)slot;
+#endif
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
+
+        if(hooks->random != NULL) {
+            rc = hooks->random(hooks->ctx, out, (requested_bits + 7U) / 8U);
+            if(rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+                if(rc != NOXTLS_RETURN_SUCCESS) {
+                    noxtls_secure_zero(out, (size_t)((requested_bits + 7U) / 8U));
+#if NOXTLS_FEATURE_KEYGEN_PCT
+                    noxtls_drbg_shared_lock();
+                    s_pkc_rng_failures += 1U;
+                    noxtls_drbg_shared_unlock();
+#endif
+                }
+                return rc;
+            }
+            rc = NOXTLS_RETURN_SUCCESS;
+        }
+    }
 #endif
 
     /* Check, instantiate, reseed and generate form one critical section under
@@ -112,14 +186,14 @@ noxtls_return_t noxtls_pkc_rng_generate(noxtls_pkc_rng_slot_t slot, uint8_t *out
     else if(s_pkc_rng_state[idx].reseed_counter > (uint64_t)NOXTLS_PKC_RNG_RESEED_INTERVAL) {
         /* Long-lived instance: fresh entropy every NOXTLS_PKC_RNG_RESEED_INTERVAL
          * requests (well inside the SP 800-90A limit of 2^48). */
-        rc = drbg_reseed(&s_pkc_rng_state[idx], NULL, 0U, NULL, 0U);
+        rc = PKC_DRBG_RESEED(&s_pkc_rng_state[idx], NULL, 0U, NULL, 0U);
     } else {
         /* MISRA 15.7: instance ready, no reseed due */
     }
 #endif
 
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = drbg_generate(&s_pkc_rng_state[idx], out, requested_bits, NULL, 0U);
+        rc = PKC_DRBG_GENERATE(&s_pkc_rng_state[idx], out, requested_bits, NULL, 0U);
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
         /* Fail closed for this call. A DRBG error that invalidated the state
@@ -127,10 +201,13 @@ noxtls_return_t noxtls_pkc_rng_generate(noxtls_pkc_rng_slot_t slot, uint8_t *out
          * an entropy-source failure leaves the state intact and the next call
          * retries the reseed. */
         if(s_pkc_rng_state[idx].instantiated == 0U) {
-            (void)noxtls_drbg_uninstantiate(&s_pkc_rng_state[idx]);
+            (void)PKC_DRBG_WIPE(&s_pkc_rng_state[idx]);
             s_pkc_rng_ready[idx] = 0U;
         }
         noxtls_secure_zero(out, (size_t)((requested_bits + 7U) / 8U));
+#if NOXTLS_FEATURE_KEYGEN_PCT
+        s_pkc_rng_failures += 1U;
+#endif
     }
     noxtls_drbg_shared_unlock();
     return rc;

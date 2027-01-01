@@ -44,11 +44,12 @@ noxtls_return_t noxtls_aria_encrypt_cbc(const uint8_t* key,
     uint32_t cur_block = 0U;
     const uint8_t * iv_src = NULL;
     uint8_t temp_block[NOXTLS_ARIA_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_ARIA_BLOCK_LENGTH];
     noxtls_aria_key_t aria_key;
     const uint32_t block_sz = (uint32_t)NOXTLS_ARIA_BLOCK_LENGTH;
 
-    if ((key == NULL) || (data == NULL) || (output == NULL)) {
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * first block for every message under one key. */
+    if ((key == NULL) || (data == NULL) || (output == NULL) || (iv == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
     /* Output is rounded up to a whole block; keep the block loop from wrapping. */
@@ -64,19 +65,13 @@ noxtls_return_t noxtls_aria_encrypt_cbc(const uint8_t* key,
         }
     }
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 
         /* Cipher Block Chaining: XOR with previous ciphertext (or IV) */
         if (cur_block == 0U) {
-            if (iv == NULL) {
-                noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-                iv_src = zero_iv;
-            } else {
-                iv_src = iv;
-            }
+            iv_src = iv;
         } else {
             iv_src = &output[cur_block - block_sz];
         }
@@ -116,7 +111,9 @@ noxtls_return_t noxtls_aria_decrypt_cbc(const uint8_t* key,
     noxtls_aria_key_t aria_key;
     const uint32_t block_sz = (uint32_t)NOXTLS_ARIA_BLOCK_LENGTH;
 
-    if ((key == NULL) || (data == NULL) || (output == NULL)) {
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * first block for every message under one key. */
+    if ((key == NULL) || (data == NULL) || (output == NULL) || (iv == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
     if ((data_len % block_sz) != 0U) {
@@ -131,8 +128,7 @@ noxtls_return_t noxtls_aria_decrypt_cbc(const uint8_t* key,
         }
     }
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 
@@ -149,11 +145,7 @@ noxtls_return_t noxtls_aria_decrypt_cbc(const uint8_t* key,
          * Each ciphertext byte is saved before the output byte at the same
          * position is written, so exact in-place use (output == data) is safe. */
         if (cur_block == 0U) {
-            if (iv == NULL) {
-                noxtls_secure_zero((chain), (size_t)(block_sz));
-            } else {
-                noxtls_copy_u8(chain, sizeof(chain), iv, (size_t)block_sz);
-            }
+            noxtls_copy_u8(chain, sizeof(chain), iv, (size_t)block_sz);
         }
         for (i = 0U; i < block_sz; i += 1U) {
             uint8_t ct = data[cur_block + i];

@@ -687,7 +687,9 @@ noxtls_return_t noxtls_des_self_test(void)
         const uint8_t pt[8]  = { 0 };
         uint8_t ct[8];
         uint32_t i = 0U;
-        for (i = 0U; i < 24U; i += 1U) { k3[i] = (uint8_t)(i + 1U); }
+        for (i = 0U; i < 24U; i += 1U) {
+            k3[i] = (uint8_t)(i + 1U);
+        }
         (void)noxtls_des3_encrypt_block(k3, 24, pt, ct);
         (void)noxtls_des3_decrypt_block(k3, 24, ct, out);
         if (noxtls_ct_equal(out, pt, (size_t)8U) == 0) {

@@ -86,6 +86,8 @@ typedef struct {
     uint8_t decrypt;              /**< Non-zero to decrypt. */
     const uint8_t *key;           /**< Key address used by the DMA. */
     uint32_t key_len;             /**< Key bytes. */
+    uint32_t bin_used;            /**< Peak bytes written into st->bin (wiped on release). */
+    uint32_t bout_used;           /**< Peak bytes written into st->bout (wiped on release). */
     uint8_t chain[NOXTLS_NRF54_AES_BLOCK]; /**< Chaining value / next counter block. */
 } noxtls_nrf54_aes_req_t;
 
@@ -113,6 +115,11 @@ static uint32_t noxtls_nrf54_aes_key_cap(uint32_t key_len)
     return cap;
 }
 
+/**
+ * @brief Nrf54 aes key supported.
+ * @param key_len Parameter key_len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_nrf54_aes_key_supported(uint32_t key_len)
 {
     const noxtls_nrf54_caps_t *caps = noxtls_nrf54_cracen_caps();
@@ -216,7 +223,13 @@ static noxtls_return_t noxtls_nrf54_aes_native(noxtls_nrf54_aes_req_t *req, cons
         }
         if (bounce_in != 0U) {
             (void)memcpy(st->bin, src, n);
+            if (n > req->bin_used) {
+                req->bin_used = n;
+            }
             src = st->bin;
+        }
+        if ((bounce_out != 0U) && (n > req->bout_used)) {
+            req->bout_used = n;
         }
         /* CBC decrypt: the next chaining value is the last input block (saved before an in-place job). */
         (void)memcpy(next_iv, &src[n - NOXTLS_NRF54_AES_BLOCK], NOXTLS_NRF54_AES_BLOCK);
@@ -264,14 +277,20 @@ static noxtls_return_t noxtls_nrf54_aes_ctr_keystream(noxtls_nrf54_aes_req_t *re
         uint32_t n = ((len - done) > (uint32_t)NOXTLS_NRF54_CONFIG_BOUNCE_SIZE) ?
                      (uint32_t)NOXTLS_NRF54_CONFIG_BOUNCE_SIZE : (len - done);
         uint32_t blocks = (n + NOXTLS_NRF54_AES_BLOCK_MSK) / NOXTLS_NRF54_AES_BLOCK;
+        uint32_t ks_bytes = blocks * NOXTLS_NRF54_AES_BLOCK;
         uint32_t i;
 
         for (i = 0U; i < blocks; i++) {
             (void)memcpy(&st->bin[i * NOXTLS_NRF54_AES_BLOCK], req->chain, NOXTLS_NRF54_AES_BLOCK);
             noxtls_nrf54_aes_ctr_add(req->chain, 1U);
         }
-        rc = noxtls_nrf54_aes_job(req, NOXTLS_NRF54_AES_MODE_ECB, 0U, 0U, st->bin, st->bout,
-                                  blocks * NOXTLS_NRF54_AES_BLOCK);
+        if (ks_bytes > req->bin_used) {
+            req->bin_used = ks_bytes;
+        }
+        if (ks_bytes > req->bout_used) {
+            req->bout_used = ks_bytes;
+        }
+        rc = noxtls_nrf54_aes_job(req, NOXTLS_NRF54_AES_MODE_ECB, 0U, 0U, st->bin, st->bout, ks_bytes);
         if (rc == NOXTLS_RETURN_SUCCESS) {
             for (i = 0U; i < n; i++) {
                 out[done + i] = (uint8_t)(in[done + i] ^ st->bout[i]);
@@ -301,6 +320,9 @@ static noxtls_return_t noxtls_nrf54_aes_run(noxtls_nrf54_aes_req_t *req, uint8_t
     noxtls_nrf54_aes_t *st = &s_noxtls_nrf54_aes;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
     uint32_t cap = noxtls_nrf54_aes_key_cap(req->key_len);
+
+    req->bin_used = 0U;
+    req->bout_used = 0U;
 
     if ((req->key == NULL) || (((in == NULL) || (out == NULL)) && (len != 0U)) ||
         ((req->mode != NOXTLS_NRF54_AES_ECB) && (iv == NULL))) {
@@ -349,6 +371,12 @@ static noxtls_return_t noxtls_nrf54_aes_run(noxtls_nrf54_aes_req_t *req, uint8_t
                     (void)memset(st->bin, 0, NOXTLS_NRF54_AES_BLOCK);
                     (void)memcpy(st->bin, &in[full], len - full);
                     (void)memcpy(st->iv, req->chain, NOXTLS_NRF54_AES_BLOCK);
+                    if (NOXTLS_NRF54_AES_BLOCK > req->bin_used) {
+                        req->bin_used = NOXTLS_NRF54_AES_BLOCK;
+                    }
+                    if (NOXTLS_NRF54_AES_BLOCK > req->bout_used) {
+                        req->bout_used = NOXTLS_NRF54_AES_BLOCK;
+                    }
                     rc = noxtls_nrf54_aes_job(req, NOXTLS_NRF54_AES_MODE_CTR, 0U, 1U, st->bin, st->bout,
                                               NOXTLS_NRF54_AES_BLOCK);
                     if (rc == NOXTLS_RETURN_SUCCESS) {
@@ -369,14 +397,30 @@ static noxtls_return_t noxtls_nrf54_aes_run(noxtls_nrf54_aes_req_t *req, uint8_t
         }
         noxtls_nrf54_wipe(st->key, (uint32_t)sizeof(st->key));
         noxtls_nrf54_wipe(st->iv, (uint32_t)sizeof(st->iv));
-        noxtls_nrf54_wipe(st->bin, (uint32_t)sizeof(st->bin));
-        noxtls_nrf54_wipe(st->bout, (uint32_t)sizeof(st->bout));
+        if (req->bin_used != 0U) {
+            noxtls_nrf54_wipe(st->bin, req->bin_used);
+        }
+        if (req->bout_used != 0U) {
+            noxtls_nrf54_wipe(st->bout, req->bout_used);
+        }
         noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
     }
     noxtls_nrf54_wipe(req->chain, (uint32_t)sizeof(req->chain));
     return rc;
 }
 
+/**
+ * @brief Nrf54 aes crypt.
+ * @param mode Parameter mode.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param iv Parameter iv.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_aes_crypt(noxtls_nrf54_aes_mode_t mode, uint8_t decrypt, const uint8_t *key,
                                        uint32_t key_len, uint8_t *iv, const uint8_t *in, uint8_t *out, uint32_t len)
 {
@@ -389,6 +433,18 @@ noxtls_return_t noxtls_nrf54_aes_crypt(noxtls_nrf54_aes_mode_t mode, uint8_t dec
     return noxtls_nrf54_aes_run(&req, 1U, iv, in, out, len);
 }
 
+/**
+ * @brief Nrf54 aes crypt keyref.
+ * @param mode Parameter mode.
+ * @param decrypt Parameter decrypt.
+ * @param key_addr Parameter key_addr.
+ * @param key_len Parameter key_len.
+ * @param iv Parameter iv.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_aes_crypt_keyref(noxtls_nrf54_aes_mode_t mode, uint8_t decrypt, uintptr_t key_addr,
                                               uint32_t key_len, uint8_t *iv, const uint8_t *in, uint8_t *out,
                                               uint32_t len)
@@ -401,4 +457,102 @@ noxtls_return_t noxtls_nrf54_aes_crypt_keyref(noxtls_nrf54_aes_mode_t mode, uint
     req.key = (const uint8_t *)key_addr;
     req.key_len = key_len;
     return noxtls_nrf54_aes_run(&req, 0U, iv, in, out, len);
+}
+
+/**
+ * @brief Nrf54 aes cmac.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param msg Parameter msg.
+ * @param msg_len Parameter msg_len.
+ * @param mac Parameter mac.
+ * @return Operation result or status value.
+ */
+noxtls_return_t noxtls_nrf54_aes_cmac(const uint8_t *key, uint32_t key_len, const uint8_t *msg,
+                                      uint32_t msg_len, uint8_t *mac)
+{
+    noxtls_nrf54_aes_t *st = &s_noxtls_nrf54_aes;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    uint32_t cap = noxtls_nrf54_aes_key_cap(key_len);
+
+    if ((key == NULL) || (mac == NULL) || ((msg == NULL) && (msg_len != 0U))) {
+        rc = NOXTLS_RETURN_NULL;
+    } else if (cap == 0U) {
+        rc = NOXTLS_RETURN_INVALID_KEY_SIZE;
+    } else if (msg_len > NOXTLS_NRF54_AES_CHUNK) {
+        rc = NOXTLS_RETURN_NOT_SUPPORTED;
+    } else {
+        rc = noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        const noxtls_nrf54_caps_t *caps = noxtls_nrf54_cracen_caps();
+        uint32_t mode_bit = UINT32_C(1) << NOXTLS_NRF54_AES_MODE_CMAC;
+        uint32_t bin_used = 0U;
+
+        if (((caps->aes_keys & cap) == 0U) || ((caps->aes_modes & mode_bit) == 0U)) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        } else {
+            uint32_t nf = 2U;
+            uint32_t padded = (msg_len + NOXTLS_NRF54_AES_BLOCK_MSK) & ~NOXTLS_NRF54_AES_BLOCK_MSK;
+
+            st->cfg = UINT32_C(1) << (NOXTLS_NRF54_AES_CFG_MODE_POS + NOXTLS_NRF54_AES_MODE_CMAC);
+            (void)memcpy(st->key, key, key_len);
+            noxtls_nrf54_desc_set(&st->fetch[0], &st->cfg, NOXTLS_NRF54_AES_CFG_BYTES | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_AES_TAG_CFG);
+            noxtls_nrf54_desc_set(&st->fetch[1], st->key, key_len | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_AES_TAG_KEY);
+            if (msg_len == 0U) {
+                (void)memset(st->bin, 0, NOXTLS_NRF54_AES_BLOCK);
+                bin_used = NOXTLS_NRF54_AES_BLOCK;
+                noxtls_nrf54_desc_set(&st->fetch[nf], st->bin, NOXTLS_NRF54_AES_BLOCK | NOXTLS_NRF54_DESC_REALIGN,
+                                      NOXTLS_NRF54_AES_TAG_DATA |
+                                      ((NOXTLS_NRF54_AES_BLOCK & NOXTLS_NRF54_TAG_IGN_MSK) << NOXTLS_NRF54_TAG_IGN_POS));
+                nf++;
+            } else if (noxtls_nrf54_dma_in_ok(msg, msg_len) != 0U) {
+                uint32_t rem = msg_len & NOXTLS_NRF54_AES_BLOCK_MSK;
+                uint32_t full = msg_len - rem;
+
+                if (full != 0U) {
+                    noxtls_nrf54_desc_set(&st->fetch[nf], msg, full, NOXTLS_NRF54_AES_TAG_DATA);
+                    nf++;
+                }
+                if (rem != 0U) {
+                    (void)memset(st->bin, 0, NOXTLS_NRF54_AES_BLOCK);
+                    (void)memcpy(st->bin, &msg[full], rem);
+                    bin_used = NOXTLS_NRF54_AES_BLOCK;
+                    noxtls_nrf54_desc_set(&st->fetch[nf], st->bin, NOXTLS_NRF54_AES_BLOCK | NOXTLS_NRF54_DESC_REALIGN,
+                                          NOXTLS_NRF54_AES_TAG_DATA |
+                                          (((NOXTLS_NRF54_AES_BLOCK - rem) & NOXTLS_NRF54_TAG_IGN_MSK) <<
+                                           NOXTLS_NRF54_TAG_IGN_POS));
+                    nf++;
+                }
+            } else if (padded <= (uint32_t)NOXTLS_NRF54_CONFIG_BOUNCE_SIZE) {
+                (void)memset(st->bin, 0, padded);
+                (void)memcpy(st->bin, msg, msg_len);
+                bin_used = padded;
+                noxtls_nrf54_desc_set(&st->fetch[nf], st->bin, padded | NOXTLS_NRF54_DESC_REALIGN,
+                                      NOXTLS_NRF54_AES_TAG_DATA |
+                                      (((padded - msg_len) & NOXTLS_NRF54_TAG_IGN_MSK) << NOXTLS_NRF54_TAG_IGN_POS));
+                nf++;
+            } else {
+                rc = NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                noxtls_nrf54_desc_link(st->fetch, nf, 1U);
+                noxtls_nrf54_desc_set(&st->push[0], st->iv, NOXTLS_NRF54_AES_BLOCK, 0U);
+                noxtls_nrf54_desc_link(st->push, 1U, 0U);
+                rc = noxtls_nrf54_cracen_cm_run(st->fetch, st->push, (padded != 0U) ? padded : NOXTLS_NRF54_AES_BLOCK);
+                if (rc == NOXTLS_RETURN_SUCCESS) {
+                    (void)memcpy(mac, st->iv, NOXTLS_NRF54_AES_BLOCK);
+                }
+            }
+        }
+        noxtls_nrf54_wipe(st->key, (uint32_t)sizeof(st->key));
+        noxtls_nrf54_wipe(st->iv, (uint32_t)sizeof(st->iv));
+        if (bin_used != 0U) {
+            noxtls_nrf54_wipe(st->bin, bin_used);
+        }
+        noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
+    }
+    return rc;
 }

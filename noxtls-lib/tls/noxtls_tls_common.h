@@ -44,6 +44,7 @@ extern "C" {
 #define TLS_RECORD_HANDSHAKE            22U
 #define TLS_RECORD_APPLICATION_DATA     23U
 #define TLS_RECORD_HEARTBEAT            24U   /* RFC 6520: Heartbeat protocol */
+#define TLS_RECORD_TLS12_CID            25U  /* RFC 9146: DTLS 1.2 record with Connection ID */
 #define TLS_RECORD_ACK                  26U  /* RFC 9147: DTLS 1.3 ACK (plaintext) */
 
 /* TLS Handshake Types */
@@ -80,7 +81,6 @@ extern "C" {
 #define TLS_SERVER_HELLO_DEFAULT_SIZE        2048U
 #define TLS_CLIENT_KEY_EXCHANGE_MAX_LEN      1088U /* Max ClientKeyExchange noxtls_message buffer (RSA-4096 / FFDHE-8192) */
 #define TLS_HELLO_RETRY_REQUEST_MAX_SIZE     256
-#define TLS_SERVER_KEY_EXCHANGE_WORKSPACE   (1024 + 320 + 512)  /* DHE/ECDHE params + sig buffer */
 /*
  * RFC 5246 TLSCiphertext expansion is up to 2048 octets beyond 2^14 plaintext.
  * TLS 1.3 encrypted records are tighter (2^14+256) and enforced in decrypt, so a
@@ -165,12 +165,22 @@ extern "C" {
 #define TLS_NAMED_GROUP_SECP521R1 ((uint16_t)25U) /* secp521r1 (NIST P-521) */
 #define TLS_NAMED_GROUP_X25519 ((uint16_t)29U) /* x25519 (Curve25519) */
 #define TLS_NAMED_GROUP_X448 ((uint16_t)30U) /* x448 (Curve448) */
+/* Brainpool: 26-28 are TLS 1.2 code points (RFC 7027), 31-33 TLS 1.3 ones (RFC 8734). */
+#define TLS_NAMED_GROUP_BRAINPOOLP256R1 ((uint16_t)26U)
+#define TLS_NAMED_GROUP_BRAINPOOLP384R1 ((uint16_t)27U)
+#define TLS_NAMED_GROUP_BRAINPOOLP512R1 ((uint16_t)28U)
+#define TLS_NAMED_GROUP_BRAINPOOLP256R1_TLS13 ((uint16_t)31U)
+#define TLS_NAMED_GROUP_BRAINPOOLP384R1_TLS13 ((uint16_t)32U)
+#define TLS_NAMED_GROUP_BRAINPOOLP512R1_TLS13 ((uint16_t)33U)
 /* IANA TLS Supported Groups assignments for standalone FIPS 203 ML-KEM. */
 #define TLS_NAMED_GROUP_MLKEM512 ((uint16_t)0x0200U)
 #define TLS_NAMED_GROUP_MLKEM768 ((uint16_t)0x0201U)
 #define TLS_NAMED_GROUP_MLKEM1024 ((uint16_t)0x0202U)
 #define TLS_NAMED_GROUP_X25519_MLKEM512 ((uint16_t)0xFE40U)
 #define TLS_NAMED_GROUP_X25519_MLKEM768 ((uint16_t)0x11ECU)
+/* draft-ietf-tls-ecdhe-mlkem (NOXTLS_FEATURE_TLS13_ECDHE_MLKEM). */
+#define TLS_NAMED_GROUP_SECP256R1_MLKEM768 ((uint16_t)0x11EBU)
+#define TLS_NAMED_GROUP_SECP384R1_MLKEM1024 ((uint16_t)0x11EDU)
 #define TLS_NAMED_GROUP_X25519_MLKEM768_LEGACY ((uint16_t)0xFE41U)
 #define TLS_NAMED_GROUP_X25519_MLKEM1024 ((uint16_t)0xFE42U) /* RFC 7919 FFDHE (finite-field DH) */
 /* Private-use groups for draft-preussmattsson-tls-hqckem-03 experiments. */
@@ -247,8 +257,8 @@ extern "C" {
 #define TLS_CIPHER_SUITE_DHE_DSS_WITH_ARIA_256_CBC_SHA384 ((uint16_t)0xC043U)
 #define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_CBC_SHA256 ((uint16_t)0xC044U)
 #define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_CBC_SHA384 ((uint16_t)0xC045U)
-#define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC07CU)
-#define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC07DU)
+#define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC052U)
+#define TLS_CIPHER_SUITE_DHE_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC053U)
 #define TLS_CIPHER_SUITE_DH_anon_WITH_ARIA_128_CBC_SHA256    0xC046U
 #define TLS_CIPHER_SUITE_DH_anon_WITH_ARIA_256_CBC_SHA384    0xC047U
 #define TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256 ((uint16_t)0xC048U)
@@ -259,20 +269,26 @@ extern "C" {
 #define TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384 ((uint16_t)0xC04DU)
 #define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_128_CBC_SHA256 ((uint16_t)0xC04EU)
 #define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_256_CBC_SHA384 ((uint16_t)0xC04FU)
-#define TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC050U)
-#define TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC051U)
-#define TLS_CIPHER_SUITE_ECDH_ECDSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC052U)
-#define TLS_CIPHER_SUITE_ECDH_ECDSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC053U)
-#define TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC054U)
-#define TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC055U)
-#define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC056U)
-#define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC057U) /* TLS Alert Levels */
+#define TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC05CU)
+#define TLS_CIPHER_SUITE_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC05DU)
+#define TLS_CIPHER_SUITE_ECDH_ECDSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC05EU)
+#define TLS_CIPHER_SUITE_ECDH_ECDSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC05FU)
+#define TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC060U)
+#define TLS_CIPHER_SUITE_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC061U)
+#define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_128_GCM_SHA256 ((uint16_t)0xC062U)
+#define TLS_CIPHER_SUITE_ECDH_RSA_WITH_ARIA_256_GCM_SHA384 ((uint16_t)0xC063U) /* TLS Alert Levels */
 #define TLS_ALERT_LEVEL_WARNING   1U
 #define TLS_ALERT_LEVEL_FATAL     2U
 /* RFC 8446 6: an Alert message is AlertLevel || AlertDescription. */
 #define TLS_ALERT_MESSAGE_LEN     2U
 
 /* TLS Extension Types */
+/* Most extensions accepted in one extension block, so that the pairwise duplicate checks on
+ * unauthenticated input stay bounded. */
+#ifndef TLS_MAX_EXTENSIONS_PER_BLOCK
+#define TLS_MAX_EXTENSIONS_PER_BLOCK 128U
+#endif
+
 #define TLS_EXTENSION_SERVER_NAME ((uint16_t)0U)
 #define TLS_EXTENSION_MAX_FRAGMENT_LENGTH ((uint16_t)1U)
 #define TLS_EXTENSION_STATUS_REQUEST ((uint16_t)5U)
@@ -280,6 +296,8 @@ extern "C" {
 #define TLS_EXTENSION_EC_POINT_FORMATS ((uint16_t)11U)
 #define TLS_EXTENSION_SIGNATURE_ALGORITHMS ((uint16_t)13U)
 #define TLS_EXTENSION_USE_SRTP ((uint16_t)14U)
+/** Most SRTP protection profiles a context can offer (RFC 5764). */
+#define NOXTLS_SRTP_PROFILES_MAX 4U
 #define TLS_EXTENSION_HEARTBEAT ((uint16_t)15U) /* TLS Heartbeat (RFC 6520) */
 #define TLS_HEARTBEAT_MESSAGE_REQUEST               1U
 #define TLS_HEARTBEAT_MESSAGE_RESPONSE              2U
@@ -408,7 +426,8 @@ extern "C" {
 #define TLS_MAX_EMPTY_RECORDS    32U
 #define TLS_MAX_WARNING_ALERTS   4U
 
-/** Size of per-connection handshake workspace for building/parsing handshake messages (client_hello, certificate, etc.). Reused to reduce peak stack and heap. */
+/** Size of per-connection handshake workspace for building/parsing handshake messages (client_hello, certificate, etc.). Reused to reduce peak stack and heap.
+ *  An override must be an integer literal (e.g. 4096U): the value is also tested in preprocessor conditionals. */
 #ifndef NOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE
 #define NOXTLS_TLS_HANDSHAKE_WORKSPACE_SIZE 8192U
 #endif
@@ -443,7 +462,10 @@ typedef int32_t (*tls_send_callback_t)(void *send_user_data, const uint8_t *send
  * @param user_data: Application-specific context
  * @param data: Buffer to receive data into
  * @param len: Maximum length to receive
- * @return: Number of bytes received, or negative on error
+ * @return: Number of bytes received (1..len), 0 when the peer closed the stream, or negative on
+ *          error. Short reads are allowed: for TLS in blocking mode the library calls again
+ *          until it has the bytes it needs; in nonblocking mode return TLS_IO_WOULD_BLOCK when
+ *          no data is ready. A DTLS callback returns one whole datagram per call.
  */
 typedef int32_t (*tls_recv_callback_t)(void *recv_user_data, uint8_t *recv_data, uint32_t recv_len);
 
@@ -525,6 +547,54 @@ typedef struct
     uint8_t description;    /* AlertDescription */
 } noxtls_tls_alert_info_t;
 
+/**
+ * @brief Receives one line of the NSS key log format, without a newline.
+ *
+ * For example "CLIENT_RANDOM <client_random> <master_secret>" (TLS 1.2) or
+ * "CLIENT_TRAFFIC_SECRET_0 <client_random> <secret>" (TLS 1.3), in hexadecimal. The line
+ * holds key material and is wiped when the callback returns. The callback must not call
+ * back into the connection.
+ */
+typedef void (*noxtls_tls_keylog_callback_t)(void *user_data, const char *line);
+
+#if NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES
+/** Longest certificate authority list or OID filter list that can be configured. */
+#ifndef NOXTLS_TLS_CA_LIST_MAX
+#define NOXTLS_TLS_CA_LIST_MAX 8192U
+#endif
+/**
+ * Peer certificate authority request (RFC 8446 4.2.4 / 4.2.5, RFC 5246 7.4.4).
+ *
+ * @p authorities holds DistinguishedName entries, each a 16-bit length and the DER Name;
+ * @p oid_filters holds OIDFilter entries (8-bit OID length, DER OID, 16-bit values length,
+ * values) and is empty in TLS 1.2 and in a ClientHello. Both point into the received
+ * message and are valid only during the call. A client is called when a CertificateRequest
+ * arrives, before its Certificate is chosen, and may set its client certificate and key
+ * from the callback. A server is called when the ClientHello names authorities.
+ *
+ * Any result other than NOXTLS_RETURN_SUCCESS ends the handshake.
+ */
+typedef noxtls_return_t (*noxtls_tls_cert_authorities_cb_t)(void *user_data, const uint8_t *authorities,
+                                                          uint32_t authorities_len, const uint8_t *oid_filters,
+                                                          uint32_t oid_filters_len);
+/**
+ * @brief Internal: 1 when @p list is a sequence of non-empty, length-prefixed DistinguishedNames.
+ *
+ * @param[in] list List.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+int noxtls_tls_ca_names_valid(const uint8_t *list, uint32_t len);
+/**
+ * @brief Internal: 1 when @p list is a sequence of well-formed OIDFilter entries.
+ *
+ * @param[in] list List.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+int noxtls_tls_oid_filters_valid(const uint8_t *list, uint32_t len);
+#endif
+
 /* TLS Context Base Structure */
 NOXTLS_MSVC_WARNING_PUSH
 NOXTLS_MSVC_DISABLE_PADDING
@@ -570,6 +640,17 @@ typedef struct
     /** Largest record plaintext of this context and the size of its record buffers;
      *  0 means TLS_MAX_RECORD_SIZE (static memory: noxtls_dtls13_context_init_static_record()). */
     uint16_t record_budget;
+    /** Client: 1 permits a certificate handshake without a server name (noxtls_tls1x_set_no_hostname_check()). */
+    uint8_t no_hostname_check;
+    /** DTLS server: 1 while reading an unverified ClientHello; no alert is sent. */
+    uint8_t suppress_alerts;
+    /** TLS 1.3 server: 1 lets an external PSK satisfy required client authentication. */
+    uint8_t psk_satisfies_client_auth;
+#if NOXTLS_FEATURE_KEYLOG
+    /** Key log callback (noxtls_tls_set_keylog_callback()), or NULL. */
+    noxtls_tls_keylog_callback_t keylog_callback;
+    void *keylog_user_data;
+#endif
 } tls_context_t;
 NOXTLS_MSVC_WARNING_POP
 
@@ -586,58 +667,225 @@ typedef struct
 } tls_cipher_suite_t;
 NOXTLS_MSVC_WARNING_POP
 
-/* Function Prototypes */
+/**
+ * @brief Function Prototypes
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] version Version.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_context_init(tls_context_t *ctx, tls_role_t role, uint16_t version);
+/**
+ * @brief Handle TLS context Release.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_context_free(tls_context_t *ctx);
+/**
+ * @brief Configure TLS I/O callbacks.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] send_cb Send callback.
+ * @param[in] recv_cb Receive callback.
+ * @param[in,out] user_data User data.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_set_io_callbacks(tls_context_t *ctx, 
                                         tls_send_callback_t send_cb, 
                                         tls_recv_callback_t recv_cb, 
                                         void *user_data);
+/**
+ * @brief Configure TLS time callback.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] time_cb Time callback.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_set_time_callback(tls_context_t *ctx, tls_time_callback_t time_cb);
-/** Select blocking or caller-polled nonblocking stream behavior. */
+/**
+ * @brief Select blocking or caller-polled nonblocking stream behavior.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] mode Mode.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_set_io_mode(tls_context_t *ctx, tls_io_mode_t mode);
-/** Override the encrypted-output queue limit used in nonblocking mode. */
+/**
+ * @brief Override the encrypted-output queue limit used in nonblocking mode.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] limit Limit.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_set_io_tx_queue_limit(tls_context_t *ctx, uint32_t limit);
-/** Attempt to flush encrypted output previously accepted by the record layer. */
+/**
+ * @brief Attempt to flush encrypted output previously accepted by the record layer.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_flush(tls_context_t *ctx);
-/** Return nonzero while encrypted output remains queued. */
+/**
+ * @brief Return nonzero while encrypted output remains queued.
+ *
+ * @param[in] ctx Connection or operation context.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 int noxtls_tls_has_pending_output(const tls_context_t *ctx);
+/**
+ * @brief Send TLS record.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] type Type.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_send_record(tls_context_t *ctx, uint8_t type, const uint8_t *data, uint32_t len);
 /**
- * Internal: return the context's record TX buffer (allocated on first use, released by
- * noxtls_tls_context_free) and the payload capacity after the TLS record header.
- * A protected record built at &buf[TLS_RECORD_HEADER_LEN] is passed to
- * noxtls_tls_send_record() with that pointer and sent without another copy.
- * Returns NULL on allocation failure.
+ * @brief Internal: return the context's record TX buffer (allocated on first use, released by noxtls_tls_context_free) and the payload capacity after the TLS record header. A protected record built at &buf[TLS_RECORD_HEADER_LEN] is passed to noxtls_tls_send_record() with that pointer and sent without another copy. Returns NULL on allocation failure.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in,out] payload_capacity Payload capacity.
+ * @return Pointer to the result on success, or NULL on failure.
  */
 uint8_t *noxtls_tls_record_tx_buffer(tls_context_t *ctx, uint32_t *payload_capacity);
-/** Largest record plaintext of @p ctx: its record budget, else TLS_MAX_RECORD_SIZE. */
+/**
+ * @brief Largest record plaintext of @p ctx: its record budget, else TLS_MAX_RECORD_SIZE.
+ *
+ * @param[in] ctx Connection or operation context.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t noxtls_tls_record_max(const tls_context_t *ctx);
-/** Bytes of the record TX buffer of @p ctx (TLS_RECORD_TX_BUFFER_SIZE without a record budget). */
+/**
+ * @brief Bytes of the record TX buffer of @p ctx (TLS_RECORD_TX_BUFFER_SIZE without a record budget).
+ *
+ * @param[in] ctx Connection or operation context.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t noxtls_tls_record_tx_buffer_size(const tls_context_t *ctx);
+/**
+ * @brief Receive TLS record.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in,out] record Input data buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_recv_record(tls_context_t *ctx, tls_record_t *record);
+/**
+ * @brief Send TLS alert.
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] level Level.
+ * @param[in] description Description.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_send_alert(tls_context_t *ctx, uint8_t level, uint8_t description);
-/** Read the last alert received from the peer (RFC 8446 Section 6); alert->valid is 0 if none. */
+/**
+ * @brief Read the last alert received from the peer (RFC 8446 Section 6); alert->valid is 0 if none.
+ *
+ * @param[in] ctx Connection or operation context.
+ * @param[out] alert Receives the TLS alert description code on failure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_get_last_alert_received(const tls_context_t *ctx, noxtls_tls_alert_info_t *alert);
 /**
- * Name of a NoxTLS return code for logs (for example "RECORD_OVERFLOW" for 27), or
- * "UNKNOWN". The string is constant and carries no connection data.
+ * @brief Name of a NoxTLS return code for logs (for example "RECORD_OVERFLOW" for 27), or "UNKNOWN". The string is constant and carries no connection data.
+ *
+ * @param[in] rc Rc.
+ * @return Pointer to the result on success, or NULL on failure.
  */
 const char *noxtls_tls_return_name(noxtls_return_t rc);
-/** Read the last alert this endpoint generated (RFC 8446 Section 6); alert->valid is 0 if none. */
+/**
+ * @brief Read the last alert this endpoint generated (RFC 8446 Section 6); alert->valid is 0 if none.
+ *
+ * @param[in] ctx Connection or operation context.
+ * @param[out] alert Receives the TLS alert description code on failure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_get_last_alert_sent(const tls_context_t *ctx, noxtls_tls_alert_info_t *alert);
-/** Internal: record an alert received from the peer for noxtls_tls_get_last_alert_received(). */
+/**
+ * @brief Internal: record an alert received from the peer for noxtls_tls_get_last_alert_received().
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] level Level.
+ * @param[in] description Description.
+ */
 void noxtls_tls_note_alert_received(tls_context_t *ctx, uint8_t level, uint8_t description);
-/** Internal: record an alert this endpoint generated for noxtls_tls_get_last_alert_sent(). */
+/**
+ * @brief Set the key log callback of a connection (debugging, packet capture analysis).
+ *
+ * Works without a filesystem, for TLS and DTLS, 1.2 and 1.3: pass &ctx->base.base of a
+ * tls12_context_t or tls13_context_t after its init and before the handshake.
+ * The secrets it receives decrypt the connection: never enable it in production.
+ *
+ * @param[in,out] ctx Context.
+ * @param[in] callback Callback, or NULL to remove it.
+ * @param[in] user_data Passed to the callback.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NULL; NOXTLS_RETURN_NOT_SUPPORTED when built with NOXTLS_FEATURE_KEYLOG 0.
+ */
+noxtls_return_t noxtls_tls_set_keylog_callback(tls_context_t *ctx, noxtls_tls_keylog_callback_t callback,
+                                               void *user_data);
+/**
+ * @brief Internal: log one secret to the callback and the key log file.
+ *
+ * @param[in] ctx Connection or operation context.
+ * @param[in] label Label.
+ * @param[in] client_random Client random.
+ * @param[in] secret Secret.
+ * @param[in] secret_len Secret length.
+ */
+void noxtls_tls_keylog(const tls_context_t *ctx, const char *label, const uint8_t *client_random,
+                       const uint8_t *secret, uint32_t secret_len);
+/**
+ * @brief Internal: key log file used instead of SSLKEYLOGFILE; NULL or empty restores the variable.
+ *
+ * @param[in] path Path.
+ */
+void noxtls_tls_keylog_set_file(const uint8_t *path);
+/**
+ * @brief Internal: record an alert this endpoint generated for noxtls_tls_get_last_alert_sent().
+ *
+ * @param[in,out] ctx Connection or operation context.
+ * @param[in] level Level.
+ * @param[in] description Description.
+ */
 void noxtls_tls_note_alert_sent(tls_context_t *ctx, uint8_t level, uint8_t description);
+/**
+ * @brief Configure TLS record dump file.
+ *
+ * @param[in] path Path.
+ */
 void noxtls_tls_set_record_dump_file(const uint8_t *path);
+/**
+ * @brief Internal: add bytes sent (@p sent non-zero) or received to the record dump, if enabled.
+ *
+ * @param[in] sent Sent.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ */
+void noxtls_tls_record_dump(uint8_t sent, const uint8_t *data, uint32_t len);
 
-/* Version Detection */
+/**
+ * @brief Version Detection
+ *
+ * @param[in,out] base_ctx Connection or operation context.
+ * @param[in,out] detected_version Detected version.
+ * @param[in,out] client_hello_data Client hello data.
+ * @param[in,out] client_hello_len Client hello length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_detect_version(tls_context_t *base_ctx, uint16_t *detected_version, uint8_t **client_hello_data, uint32_t *client_hello_len);
 
 /**
  * @brief Return 1 if ClientHello lists @p version in supported_versions (ext 43), else 0.
- * @param client_hello Full handshake message (type byte + 3-byte length + ClientHello body).
+ *
+ * @param[in] client_hello Full handshake message (type byte + 3-byte length + ClientHello body).
+ * @param[in] client_hello_len Client hello length.
+ * @param[in] version Version.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 int noxtls_tls_client_hello_supported_versions_has(const uint8_t *client_hello,
                                                    uint32_t client_hello_len,
@@ -665,24 +913,36 @@ int noxtls_tls_client_hello_supported_versions_has(const uint8_t *client_hello,
 
 #if NOXTLS_TLS_ALGORITHM_FILTER
 /**
- * @brief Return 1 if every algorithm @p cipher_suite needs (key exchange, authentication,
- *        bulk cipher, record MAC / PRF hash) is compiled into this build, else 0.
+ * @brief Return 1 if every algorithm @p cipher_suite needs (key exchange, authentication, bulk cipher, record MAC / PRF hash) is compiled into this build, else 0.
+ *
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 int noxtls_tls_cipher_suite_is_available(uint16_t cipher_suite);
 /**
- * @brief Return 1 if the signature algorithm and hash of SignatureScheme / TLS 1.2
- *        SignatureAndHashAlgorithm @p sig_scheme are compiled into this build, else 0.
+ * @brief Return 1 if the signature algorithm and hash of SignatureScheme / TLS 1.2 SignatureAndHashAlgorithm @p sig_scheme are compiled into this build, else 0.
+ *
+ * @param[in] sig_scheme TLS signature scheme identifier.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 int noxtls_tls_signature_scheme_is_available(uint16_t sig_scheme);
 /**
- * @brief Return 1 if the key exchange of TLS named group @p named_group is compiled
- *        into this build, else 0.
+ * @brief Return 1 if the key exchange of TLS named group @p named_group is compiled into this build, else 0.
+ *
+ * @param[in] named_group IANA TLS named group identifier.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 int noxtls_tls_named_group_is_available(uint16_t named_group);
 #endif
 
 /* TLS Certificate Verification Functions */
-/* Note: These functions require including NOXTLS_x509.h */
+/**
+ * @brief Note: These functions require including NOXTLS_x509.h
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] issuer Issuer X.509 certificate.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_verify_certificate_signature(const void *cert, const void *issuer);
 
 /* TLS Record Encryption/Decryption Functions */
@@ -697,12 +957,34 @@ typedef struct tls12_context_s tls12_context_t;
 typedef struct tls13_context_s tls13_context_t;
 #endif
 
+/**
+ * @brief Encrypt TLS 1.2 record.
+ *
+ * @param[in,out] ctx TLS 1.2 connection context.
+ * @param[in] type Type.
+ * @param[in] plaintext Plaintext.
+ * @param[in] plaintext_len Plaintext length.
+ * @param[in,out] encrypted_record Encrypted record.
+ * @param[in,out] encrypted_record_len Encrypted record length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls12_encrypt_record(tls12_context_t *ctx, 
                                        uint8_t type,
                                        const uint8_t *plaintext,
                                        uint32_t plaintext_len,
                                        uint8_t *encrypted_record,
                                        uint32_t *encrypted_record_len);
+/**
+ * @brief Decrypt TLS 1.2 record.
+ *
+ * @param[in,out] ctx TLS 1.2 connection context.
+ * @param[in] type Type.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls12_decrypt_record(tls12_context_t *ctx,
                                       uint8_t type,
                                       const uint8_t *encrypted_record,
@@ -710,10 +992,16 @@ noxtls_return_t noxtls_tls12_decrypt_record(tls12_context_t *ctx,
                                       uint8_t *plaintext,
                                       uint32_t *plaintext_len);
 /**
- * Internal: authenticate and decrypt a TLS 1.0-1.2 record in place. On success the plaintext
- * is at &encrypted_record[*plaintext_off] (*plaintext_len bytes); plaintexts longer than
- * @p plaintext_cap fail with NOXTLS_RETURN_FAILED (needed length in *plaintext_len) without
- * consuming a sequence number. On authentication failure the buffer is wiped.
+ * @brief Internal: authenticate and decrypt a TLS 1.0-1.2 record in place. On success the plaintext is at &encrypted_record[*plaintext_off] (*plaintext_len bytes); plaintexts longer than @p plaintext_cap fail with NOXTLS_RETURN_FAILED (needed length in *plaintext_len) without consuming a sequence number. On authentication failure the buffer is wiped.
+ *
+ * @param[in,out] ctx TLS 1.2 connection context.
+ * @param[in] type Type.
+ * @param[in,out] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in] plaintext_cap Plaintext capacity.
+ * @param[in,out] plaintext_off Plaintext off.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
                                          uint8_t type,
@@ -722,12 +1010,35 @@ noxtls_return_t noxtls_tls12_open_record(tls12_context_t *ctx,
                                          uint32_t plaintext_cap,
                                          uint32_t *plaintext_off,
                                          uint32_t *plaintext_len);
+/**
+ * @brief Encrypt TLS 1.3 record.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] type Type.
+ * @param[in] plaintext Plaintext.
+ * @param[in] plaintext_len Plaintext length.
+ * @param[in,out] encrypted_record Encrypted record.
+ * @param[in,out] encrypted_record_len Encrypted record length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_encrypt_record(tls13_context_t *ctx,
                                        uint8_t type,
                                        const uint8_t *plaintext,
                                        uint32_t plaintext_len,
                                        uint8_t *encrypted_record,
                                        uint32_t *encrypted_record_len);
+/**
+ * @brief Encrypt TLS 1.3 record early.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] type Type.
+ * @param[in] plaintext Plaintext.
+ * @param[in] plaintext_len Plaintext length.
+ * @param[in,out] encrypted_record Encrypted record.
+ * @param[in,out] encrypted_record_len Encrypted record length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
                                        uint16_t cipher_suite,
                                        uint8_t type,
@@ -735,34 +1046,79 @@ noxtls_return_t noxtls_tls13_encrypt_record_early(tls13_context_t *ctx,
                                        uint32_t plaintext_len,
                                        uint8_t *encrypted_record,
                                        uint32_t *encrypted_record_len);
-/* RFC 9147: send one DTLS 1.3 encrypted record (DTLSCiphertext with unified header + record number encryption).
- * omit_length: 1 = omit length field (L=0, record runs to end of datagram); 0 = include length (L=1). */
+/**
+ * @brief RFC 9147: send one DTLS 1.3 encrypted record (DTLSCiphertext with unified header + record number encryption). omit_length: 1 = omit length field (L=0, record runs to end of datagram); 0 = include length (L=1).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] use_handshake_keys Use handshake keys.
+ * @param[in] content_type Content type.
+ * @param[in] inner_plaintext Inner plaintext.
+ * @param[in] inner_len Inner length.
+ * @param[in] omit_length Omit length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_send_dtls13_encrypted_record(tls13_context_t *ctx,
                                        int32_t use_handshake_keys,
                                        uint8_t content_type,
                                        const uint8_t *inner_plaintext,
                                        uint32_t inner_len,
                                        int32_t omit_length);
-/* RFC 9147: decrypt one DTLS 1.3 DTLSCiphertext (unified header + record number decryption + AEAD).
- * raw = full packet. Results the caller must act on (RFC 9147 sections 4.5.1 to 4.5.3):
- *   DTLS_RECORD_REPLAYED   authentic duplicate or stale record: discard, no alert.
- *   BAD_DATA               invalid record (malformed header or length, unknown CID, or AEAD
- *                          failure within the integrity limit): discard silently, no alert.
- *   TLS_RECORD_AUTH_FAILED AEAD failure beyond the integrity limit: close (bad_record_mac).
- *   TLS_ERROR              authentic record without a content type: close (unexpected_message). */
+/**
+ * @brief RFC 9147: decrypt one DTLS 1.3 DTLSCiphertext (unified header + record number decryption + AEAD). raw = full packet. Results the caller must act on (RFC 9147 sections 4.5.1 to 4.5.3): DTLS_RECORD_REPLAYED   authentic duplicate or stale record: discard, no alert. BAD_DATA               invalid record (malformed header or length, unknown CID, or AEAD failure within the integrity limit): discard silently, no alert. TLS_RECORD_AUTH_FAILED AEAD failure beyond the integrity limit: close (bad_record_mac). TLS_ERROR              authentic record without a content type: close (unexpected_message).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] raw Raw.
+ * @param[in] raw_len Raw length.
+ * @param[out] out_content_type Out content type.
+ * @param[out] out_plaintext Out plaintext.
+ * @param[in,out] out_plaintext_len Out plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_decrypt_dtls13_record(tls13_context_t *ctx,
                                        const uint8_t *raw, uint32_t raw_len,
                                        uint8_t *out_content_type, uint8_t *out_plaintext, uint32_t *out_plaintext_len);
-/* RFC 9147 4.5.3: number of records that may fail authentication under one key for a TLS 1.3
- * cipher suite before the connection is closed; 0 for a suite this build does not support. */
+/**
+ * @brief RFC 9147 4.5.3: number of records that may fail authentication under one key for a TLS 1.3 cipher suite before the connection is closed; 0 for a suite this build does not support.
+ *
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @return Computed value.
+ */
 uint64_t noxtls_dtls13_integrity_limit(uint16_t cipher_suite);
-/* RFC 9147: return byte length of first DTLSCiphertext record in raw (for multiple records per datagram). 0 if invalid. */
+/**
+ * @brief RFC 9147: return byte length of first DTLSCiphertext record in raw (for multiple records per datagram). 0 if invalid.
+ *
+ * @param[in] raw Raw.
+ * @param[in] raw_len Raw length.
+ * @param[in] own_connection_id_len Own connection id length.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t noxtls_tls13_dtls13_record_size(const uint8_t *raw, uint32_t raw_len, uint8_t own_connection_id_len);
+/**
+ * @brief Decrypt TLS 1.3 record.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_decrypt_record(tls13_context_t *ctx,
                                        const uint8_t *encrypted_record,
                                        uint32_t encrypted_record_len,
                                        uint8_t *plaintext,
                                        uint32_t *plaintext_len);
+/**
+ * @brief Decrypt TLS 1.3 record early.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] encrypted_record Encrypted record.
+ * @param[in] encrypted_record_len Encrypted record length.
+ * @param[in,out] plaintext Plaintext.
+ * @param[in,out] plaintext_len Plaintext length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls13_decrypt_record_early(tls13_context_t *ctx,
                                        uint16_t cipher_suite,
                                        const uint8_t *encrypted_record,
@@ -871,7 +1227,14 @@ typedef struct
 } tls_extensions_t;
 NOXTLS_MSVC_WARNING_POP
 
-/* Extension Parsing Functions */
+/**
+ * @brief Extension Parsing Functions
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] extensions Extensions.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extensions(const uint8_t *data, uint32_t data_len, tls_extensions_t *extensions);
 /**
  * @brief Parse a server extension list, accepting only empty server-name acknowledgments.
@@ -883,18 +1246,79 @@ noxtls_return_t noxtls_tls_parse_extensions(const uint8_t *data, uint32_t data_l
  * @param[in] data Complete length-prefixed extension list.
  * @param[in] data_len Number of bytes available.
  * @param[out] extensions Parsed list; release with noxtls_tls_extensions_free().
- *
  * @return Success, allocation failure or a rejected malformed/duplicate list.
  */
 noxtls_return_t noxtls_tls_parse_server_extensions(const uint8_t *data, uint32_t data_len,
     tls_extensions_t *extensions);
+/**
+ * @brief Handle TLS extensions Release.
+ *
+ * @param[in,out] extensions Extensions.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_extensions_free(tls_extensions_t *extensions);
+/**
+ * @brief Parse TLS extension SNI.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] sni SNI.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_sni(const uint8_t *data, uint32_t data_len, tls_sni_extension_t *sni);
+/**
+ * @brief Parse TLS extension supported groups.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] groups Groups.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_supported_groups(const uint8_t *data, uint32_t data_len, tls_supported_groups_extension_t *groups);
+/**
+ * @brief Parse TLS extension key share.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] key_share Key share.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_key_share(const uint8_t *data, uint32_t data_len, tls_key_share_list_extension_t *key_share);
+/**
+ * @brief Parse TLS extension signature algorithms.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] algorithms Algorithms.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_signature_algorithms(const uint8_t *data, uint32_t data_len, tls_signature_algorithms_extension_t *algorithms);
+/**
+ * @brief Parse TLS extension ALPN.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] alpn ALPN.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t data_len, tls_alpn_extension_t *alpn);
+/**
+ * @brief Parse TLS extension supported versions.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] versions Versions.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extension_supported_versions(const uint8_t *data, uint32_t data_len, tls_supported_versions_extension_t *versions);
+/**
+ * @brief Locate TLS extension.
+ *
+ * @param[in,out] extensions Extensions.
+ * @param[in] type Type.
+ * @param[out] extension Extension.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_find_extension(tls_extensions_t *extensions, uint16_t type, tls_extension_t **extension);
 
 /** Maximum stored negotiated ALPN protocol length (RFC 7301). */
@@ -909,12 +1333,13 @@ typedef uint32_t noxtls_tls_alpn_status_t;
 
 /**
  * @brief Select ALPN protocol from ClientHello extensions (server role).
- * @param extensions Parsed ClientHello extensions.
- * @param server_protocols Server-supported protocol names (non-owning).
- * @param server_count Number of server protocols.
- * @param selected Output buffer for selected protocol bytes.
- * @param selected_cap Capacity of @p selected.
- * @param selected_len Output length of selected protocol.
+ *
+ * @param[in,out] extensions Parsed ClientHello extensions.
+ * @param[in,out] server_protocols Server-supported protocol names (non-owning).
+ * @param[in] server_count Number of server protocols.
+ * @param[out] selected Output buffer for selected protocol bytes.
+ * @param[in] selected_cap Capacity of @p selected.
+ * @param[in,out] selected_len Output length of selected protocol.
  * @return ALPN processing status.
  */
 noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extensions,
@@ -926,6 +1351,11 @@ noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extens
 
 /**
  * @brief Write RFC 7301 ALPN extension (type 0x0010) for a single selected protocol.
+ *
+ * @param[in] protocol Protocol.
+ * @param[in] protocol_len Protocol length.
+ * @param[in,out] buf Output buffer.
+ * @param[in] buf_cap Buffer capacity.
  * @return Bytes written, or 0 on error.
  */
 uint32_t noxtls_tls_alpn_write_selected_extension(const uint8_t *protocol,

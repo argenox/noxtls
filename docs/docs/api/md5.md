@@ -99,15 +99,16 @@ int main(void)
 noxtls_return_t noxtls_md5_init(noxtls_sha_ctx_t * ctx);
 ```
 
-Start a new MD5 computation (RFC 1321).
-
-Sets the context tag to NOXTLS_HASH_MD5, loads the initial chaining value and clears the block buffer. Call it again to reuse the context for another message.
+Initialize the MD5 context for incremental hashing (RFC 1321).
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
+- `ctx` (in, out): Context to reset; must not be NULL.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:**
+
+- NOXTLS_RETURN_SUCCESS on success.
+- NOXTLS_RETURN_NULL if ctx is NULL.
 
 ### `noxtls_md5_update`
 
@@ -115,17 +116,21 @@ Sets the context tag to NOXTLS_HASH_MD5, loads the initial chaining value and cl
 noxtls_return_t noxtls_md5_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into an MD5 computation.
+Feed noxtls_message bytes into the MD5 context (RFC 1321).
 
-May be called any number of times between noxtls_md5_init and noxtls_md5_finish. Bytes that do not fill a 64-byte block are buffered in the context.
+May be called any number of times with arbitrary lengths. Bytes are processed in order: a pending partial block is completed first, then whole blocks are compressed directly from data, and the remainder is buffered for the next update or finish.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_md5_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx` (in, out): MD5 context; must not be NULL.
+- `data` (in): Message bytes; must point to at least len bytes when len &gt; 0.
+- `len` (in): Number of bytes from input to absorb.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero. NOXTLS_RETURN_INVALID_BLOCK_SIZE if the context is corrupt or was not initialised.
+**Returns:**
+
+- NOXTLS_RETURN_SUCCESS on success.
+- NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero.
+- Any error code propagated from noxtls_md5_round() if compression fails.
 
 ### `noxtls_md5_finish`
 
@@ -133,16 +138,20 @@ May be called any number of times between noxtls_md5_init and noxtls_md5_finish.
 noxtls_return_t noxtls_md5_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 ```
 
-Pad the message, finish the MD5 computation and write the digest.
+Finalize MD5: pad the noxtls_message, append bit length, and write the digest.
 
-After this call the context must be initialised again before it is reused. If the final block processing fails, the output buffer and the context are zeroed.
+Call after noxtls_md5_init() and one or more noxtls_md5_update() calls. hash must hold at least HASH_MD5_OUT_LEN (16) bytes.
 
 **Parameters:**
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives HASH_MD5_OUT_LEN (16) bytes. Caller-allocated. Must not be NULL.
+- `ctx` (in, out): MD5 context; must not be NULL.
+- `hash` (out): Output buffer for the 128-bit MD5 digest (16 bytes, little-endian per word).
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_FAILED or the block function error if the computation fails.
+**Returns:**
+
+- NOXTLS_RETURN_SUCCESS when the digest was produced successfully.
+- NOXTLS_RETURN_NULL if an internal compression step receives a NULL context.
+- NOXTLS_RETURN_FAILED if finalization could not complete (see implementation).
 
 ### `noxtls_md5_verify`
 
@@ -150,17 +159,18 @@ After this call the context must be initialised again before it is reused. If th
 noxtls_return_t noxtls_md5_verify(const uint8_t * data, uint32_t len, const uint8_t * expected);
 ```
 
-Hash a buffer with MD5 in one call and compare the result with an expected digest.
-
-The comparison is constant time (noxtls_ct_equal).
+Hash data and compare the result to an expected MD5 digest.
 
 **Parameters:**
 
-- `data` (in): Message bytes, len readable bytes. May be NULL when len is 0.
-- `len` (in): Number of bytes in data.
-- `expected` (in): Expected digest, HASH_MD5_OUT_LEN (16) readable bytes. Must not be NULL.
+- `data` (in): Message to hash; must point to at least len bytes when len &gt; 0.
+- `len` (in): Length of data in bytes.
+- `expected` (in): Expected digest; must point to at least HASH_MD5_OUT_LEN (16) bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS if the digests are equal. NOXTLS_RETURN_FAILED if they differ or hashing failed.
+**Returns:**
+
+- NOXTLS_RETURN_SUCCESS if the computed digest equals expected.
+- NOXTLS_RETURN_FAILED if the digests differ or hashing did not succeed.
 
 ### `noxtls_md5_set_debug`
 
@@ -168,11 +178,11 @@ The comparison is constant time (noxtls_ct_equal).
 void noxtls_md5_set_debug(uint8_t lvl);
 ```
 
-Set the debug trace level of the MD5 module.
-
-The level is one process-wide variable with no locking. A level above 0 prints internal state (padded blocks, chaining values, digests) through noxtls_debug_printf, so it can expose the data being hashed. Leave it at 0 in production builds.
+Set the MD5 module debug verbosity (internal tracing).
 
 **Parameters:**
 
-- `lvl` (in): 0 disables tracing (default). Any non-zero value enables it.
+- `lvl` (in): Debug level; higher values enable more noxtls_debug_printf output.
+
+**Returns:** None (void).
 

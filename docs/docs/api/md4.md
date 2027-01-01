@@ -101,13 +101,11 @@ int main(void)
 void noxtls_md4_set_debug(uint8_t lvl);
 ```
 
-Set the debug trace level of the MD4 module.
-
-The level is one process-wide variable with no locking. A level above 0 prints internal state (padded blocks, chaining values, digests) through noxtls_debug_printf, so it can expose the data being hashed. Leave it at 0 in production builds.
+Sets Module Debug level
 
 **Parameters:**
 
-- `lvl` (in): 0 disables tracing (default). Any non-zero value enables it.
+- `lvl` (in): is the debug level
 
 ### `noxtls_md4_init`
 
@@ -115,15 +113,11 @@ The level is one process-wide variable with no locking. A level above 0 prints i
 noxtls_return_t noxtls_md4_init(noxtls_sha_ctx_t * ctx);
 ```
 
-Start a new MD4 computation (RFC 1320).
-
-Sets the context tag to NOXTLS_HASH_MD4, loads the initial chaining value and clears the block buffer. Call it again to reuse the context for another message.
+Initialize the MD4 Context
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+- `ctx` (in, out): is the context
 
 ### `noxtls_md4_update`
 
@@ -131,17 +125,17 @@ Sets the context tag to NOXTLS_HASH_MD4, loads the initial chaining value and cl
 noxtls_return_t noxtls_md4_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into an MD4 computation.
+Update the MD4 context
 
-May be called any number of times between noxtls_md4_init and noxtls_md4_finish. Bytes that do not fill a 64-byte block are buffered in the context.
+Runs on every block of 512 bits. Caller must ensure input points to at least len bytes of valid memory. len is rejected if it would cause ctx-&gt;u.md32.length to overflow (uint32_t).
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_md4_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. A NULL pointer is treated as an empty input and returns success.
-- `len` (in): Number of bytes in data. At most 0x7FFFFFFF per call. 0 is allowed and does nothing.
+- `ctx` (in): The context.
+- `input` (in): The input.
+- `len` (in): The length of the input.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL. NOXTLS_RETURN_INVALID_PARAM if len exceeds 0x7FFFFFFF or the total message length counter would overflow.
+**Returns:** The return value.
 
 ### `noxtls_md4_finish`
 
@@ -149,16 +143,16 @@ May be called any number of times between noxtls_md4_init and noxtls_md4_finish.
 noxtls_return_t noxtls_md4_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 ```
 
-Pad the message, finish the MD4 computation and write the digest.
+Finish MD4 operation
 
-After this call the context must be initialised again before it is reused.
+this function must be called
 
 **Parameters:**
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives HASH_MD4_OUT_LEN (16) bytes. Caller-allocated. Must not be NULL.
+- `ctx` (in): is the SHA context object
+- `hash` (in): is a pointer to the buffer where the MD4 result will be placed
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_FAILED if the internal block processing fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, noxtls_return_t otherwise
 
 ### `noxtls_md4_verify`
 
@@ -166,15 +160,13 @@ After this call the context must be initialised again before it is reused.
 noxtls_return_t noxtls_md4_verify(const uint8_t * data, uint32_t len, const uint8_t * expected);
 ```
 
-Hash a buffer with MD4 in one call and compare the result with an expected digest.
-
-Intended for self tests. The comparison uses memcmp and is not constant time, so do not use it to check secret values.
+Takes data and verifies it matches a MD4 Digest
 
 **Parameters:**
 
-- `data` (in): Message bytes, len readable bytes. May be NULL when len is 0.
-- `len` (in): Number of bytes in data. At most 0x7FFFFFFF.
-- `expected` (in): Expected digest, HASH_MD4_OUT_LEN (16) readable bytes. Must not be NULL.
+- `data` (in): is the input data
+- `len` (in): is the length of the input data
+- `expected` (in): is the expected MD4 digest
 
-**Returns:** NOXTLS_RETURN_SUCCESS if the digests are equal. NOXTLS_RETURN_FAILED if they differ or hashing failed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, noxtls_return_t otherwise
 

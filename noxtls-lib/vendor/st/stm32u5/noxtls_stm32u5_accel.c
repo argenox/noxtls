@@ -10,6 +10,14 @@
 #include "vendor/st/common/noxtls_stm32_u5_aes_core.h"
 #include "vendor/st/noxtls_target_detect.h"
 
+/**
+ * @brief Aes accel stm32u5 encrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_stm32u5_encrypt_block(const uint8_t *key,
                                                         const uint8_t *data,
                                                         uint8_t *output,
@@ -26,6 +34,14 @@ noxtls_return_t noxtls_aes_accel_stm32u5_encrypt_block(const uint8_t *key,
 #endif
 }
 
+/**
+ * @brief Aes accel stm32u5 decrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_stm32u5_decrypt_block(const uint8_t *key,
                                                         const uint8_t *data,
                                                         uint8_t *output,

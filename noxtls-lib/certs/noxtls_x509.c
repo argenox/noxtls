@@ -22,7 +22,6 @@
 /** @addtogroup noxtls_certs */
 
 #include <stdint.h>
-#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
@@ -39,21 +38,25 @@ static const uint8_t s_u8txt_noxtls_x509_3290[] = { (uint8_t)'O', (uint8_t)'I', 
 
 
 #include "noxtls_config.h"
-#if NOXTLS_HAVE_FILE_IO
-#include <stdio.h>
-#endif
 #include "common/noxtls_memory.h"
 #include "common/noxtls_ct.h"
 #include "common/noxtls_memory_compat.h"
 #include "common/noxtls_debug_printf.h"
 #include "noxtls_x509.h"
+#include "noxtls_x509_internal.h"
 #if NOXTLS_FEATURE_PBKDF2
 #include "kdf/noxtls_pbkdf.h"
 #endif
 #include "certificates.h"
 #include "asn1.h"
+#include "certs/noxtls_keys.h"
+#include "certs/noxtls_cert_kdf.h"
+#if NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION
+#include "mdigest/md5/noxtls_md5.h"
+#endif
 
 #include "utility/base64.h"
+#include "utility/utility.h"
 #include "pkc/rsa/noxtls_rsa.h"
 #if NOXTLS_FEATURE_RSA
 #include "pkc/rsa/noxtls_bignum.h"
@@ -89,12 +92,16 @@ static const uint8_t s_u8txt_noxtls_x509_3290[] = { (uint8_t)'O', (uint8_t)'I', 
 #include "encryption/aes/noxtls_aes.h"
 #endif
 
-#if NOXTLS_HAVE_TIME
 #include "common/noxtls_time.h"
-#endif
+#include "common/noxtls_threading.h"
 
 /**
  * @brief Bytes remaining between cursor and one-past-end (same object).
+ * @internal
+ *
+ * @param[in] ptr Ptr.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @return Computed length or value, or 0 on error.
  */
 static size_t x509_bytes_remaining(const uint8_t *ptr, const uint8_t *end)
 {
@@ -122,6 +129,10 @@ static int x509_oid_is_falcon(const uint8_t *o, uint32_t l);
 static int x509_oid_is_mldsa(const uint8_t *o, uint32_t l);
 #endif
 static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl);
+#if NOXTLS_FEATURE_RSA
+static noxtls_return_t x509_rsa_key_size(uint32_t mod_len, rsa_key_size_t *key_size);
+static int x509_key_is_rsassa_pss(const x509_certificate_t *cert);
+#endif
 
 static noxtls_return_t noxtls_x509_validate_ecc_public_key_bytes(const uint8_t *pubkey,
                                                                  uint32_t pubkey_len,
@@ -135,12 +146,20 @@ static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer
                                                 uint32_t non_self_issued_below,
                                                 int is_anchor, uint32_t required_eku);
 static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, uint32_t required_eku);
-static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x509_certificate_t *cert, int is_leaf);
+static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x509_certificate_t *cert, int is_leaf,
+                                          uint32_t *budget);
+static int x509_nc_base_ok(uint8_t tag, const uint8_t *base, uint32_t base_len);
 static noxtls_return_t x509_cert_find_validity(const x509_certificate_t *cert,
                                                const uint8_t **not_before, uint32_t *not_before_len,
                                                const uint8_t **not_after, uint32_t *not_after_len);
 
-/** Return 1 when @p tag is a valid DER GeneralName CHOICE tag ([0]..[8], RFC 5280 4.2.1.6). */
+/**
+ * @brief Return 1 when @p tag is a valid DER GeneralName CHOICE tag ([0]..[8], RFC 5280 4.2.1.6).
+ * @internal
+ *
+ * @param[in] tag Tag.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 static int x509_san_general_name_tag_ok(uint8_t tag)
 {
     uint8_t cls = (uint8_t)(tag & 0xE0U);
@@ -154,7 +173,13 @@ static int x509_san_general_name_tag_ok(uint8_t tag)
     return 0;
 }
 
-/** Trim leading and trailing ASCII spaces (' ') from a CN attribute value span. */
+/**
+ * @brief Trim leading and trailing ASCII spaces (' ') from a CN attribute value span.
+ * @internal
+ *
+ * @param[out] val Val.
+ * @param[in,out] len Length of the buffer in bytes.
+ */
 static void x509_trim_cn_spaces(const uint8_t **val, uint32_t *len)
 {
     const uint8_t *p = *val;
@@ -177,22 +202,49 @@ static int s_x509_hostname_wildcard_matching =
 #endif
 ;
 static int s_x509_crl_require_coverage = (NOXTLS_X509_CRL_REQUIRE_COVERAGE != 0) ? 1 : 0;
-
-/**
- * @brief Open a file (host builds with NOXTLS_HAVE_FILE_IO only).
- */
-#if NOXTLS_HAVE_FILE_IO
-static FILE *noxtls_x509_fopen(const uint8_t *filename, const uint8_t *mode)
-{
-#ifdef _MSC_VER
-    FILE *fp = NULL;
-    if(fopen_s(&fp, (const char *)filename, (const char *)mode) != 0U) {
-        return NULL;
-    }
-    return fp;
-#else
-    return fopen((const char *)filename, (const char *)mode);
+/** Default of noxtls_x509_set_hostname_cn_fallback(): 0 never compares a subject CN (RFC 9525). */
+#ifndef NOXTLS_X509_HOSTNAME_CN_FALLBACK
+#define NOXTLS_X509_HOSTNAME_CN_FALLBACK 1
 #endif
+static int s_x509_hostname_cn_fallback = (NOXTLS_X509_HOSTNAME_CN_FALLBACK != 0) ? 1 : 0;
+
+#if NOXTLS_HAVE_FILE_IO
+/**
+ * @brief Load a bounded file through noxtls_load_file() (host builds with NOXTLS_HAVE_FILE_IO only).
+ * @internal
+ *
+ * @param[in] filename Filename.
+ * @param[in] max_len Maximum capacity of the output buffer in bytes.
+ * @param[in] secure_erase_on_reject Secure erase on reject.
+ * @param[in,out] data_out Data out.
+ * @param[out] len_out Length out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_load_file_bounded(const uint8_t *filename, uint32_t max_len,
+                                              int secure_erase_on_reject,
+                                              uint8_t **data_out, uint32_t *len_out)
+{
+    uint8_t *data = NULL;
+    int file_len = noxtls_load_file(filename, &data);
+
+    if((file_len <= 0) || (data == NULL)) {
+        if(data != NULL) {
+            (void)noxtls_free(data);
+        }
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    if((uint32_t)file_len > max_len) {
+        if(secure_erase_on_reject != 0) {
+            noxtls_secure_zero(data, (size_t)file_len);
+        }
+        (void)noxtls_free(data);
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    *data_out = data;
+    *len_out = (uint32_t)file_len;
+    return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 
@@ -201,7 +253,7 @@ static FILE *noxtls_x509_fopen(const uint8_t *filename, const uint8_t *mode)
 
 /* Last certificate verification failure detail (single global; not thread-safe). */
 #if NOXTLS_X509_FAIL_INFO
-static noxtls_cert_verify_failure_info_t s_cert_fail_info;
+static NOXTLS_THREAD_LOCAL noxtls_cert_verify_failure_info_t s_cert_fail_info;
 #else
 /* NOXTLS_X509_FAIL_INFO=0: only the code, index and populated flag are kept (12 bytes instead
  * of sizeof(noxtls_cert_verify_failure_info_t)); the text fields read back empty. */
@@ -210,7 +262,7 @@ typedef struct {
     uint32_t cert_index;
     int populated;
 } x509_cert_fail_min_t;
-static x509_cert_fail_min_t s_cert_fail_info;
+static NOXTLS_THREAD_LOCAL x509_cert_fail_min_t s_cert_fail_info;
 #endif
 /*
  * Global trust anchors for TLS certificate verification.
@@ -222,9 +274,11 @@ static x509_cert_fail_min_t s_cert_fail_info;
  * registered with noxtls_x509_trust_store_set_borrowed() (not owned).
  * Verification reads the pointer once per noxtls_x509_verify_*_cert_trust*() call
  * and never keeps it after returning; TLS contexts do not cache it. set/clear
- * release the previous owned anchors, so they must not run concurrently with a
- * verification that uses the global store (the library has no internal locking;
- * serialize like any other global configuration call).
+ * release the previous owned anchors. With NOXTLS_FEATURE_THREADING a verification
+ * holds one of NOXTLS_THREADING_TRUST_STORE_SLOTS mutexes and set/clear hold all of
+ * them, so a change waits for running verifications and no anchor is released (or
+ * borrowed chain still read) once it returns. Without the feature the application
+ * serializes these calls.
  */
 static const x509_certificate_chain_t *s_x509_trust_anchors;
 static x509_certificate_chain_t s_x509_trust_store_owned;
@@ -233,6 +287,61 @@ static x509_certificate_chain_t s_x509_trust_store_owned;
 NOXTLS_STATIC_ASSERT(sizeof(x509_certificate_t) <= NOXTLS_STATIC_X509_CERT_STRUCT_BYTES, x509_cert_struct_bytes);
 #endif
 static int s_x509_trust_anchors_initialized;
+
+#if NOXTLS_FEATURE_THREADING
+/** Reader slot choice; a shared counter only spreads verifications over the slots. */
+static uint32_t s_x509_trust_next_slot;
+
+/**
+ * @brief Take one reader slot; returns its lock id.
+ * @internal
+ *
+ * @return Computed length or value, or 0 on error.
+ */
+static uint32_t x509_trust_read_lock(void)
+{
+    uint32_t next;
+
+#if defined(__GNUC__) || defined(__clang__)
+    next = __atomic_fetch_add(&s_x509_trust_next_slot, 1U, __ATOMIC_RELAXED);
+#else
+    next = 0U;
+#endif
+    next = (uint32_t)NOXTLS_LOCK_TRUST_STORE + (next % (uint32_t)NOXTLS_THREADING_TRUST_STORE_SLOTS);
+    NOXTLS_GLOBAL_LOCK(next);
+    return next;
+}
+
+/**
+ * @brief Exclude every reader and writer: take all slots in ascending order.
+ * @internal
+ */
+static void x509_trust_write_lock(void)
+{
+    uint32_t i;
+
+    for(i = 0U; i < (uint32_t)NOXTLS_THREADING_TRUST_STORE_SLOTS; i += 1U) {
+        NOXTLS_GLOBAL_LOCK((uint32_t)NOXTLS_LOCK_TRUST_STORE + i);
+    }
+}
+
+/**
+ * @brief Handle X.509 trust write unlock.
+ * @internal
+ */
+static void x509_trust_write_unlock(void)
+{
+    uint32_t i;
+
+    for(i = (uint32_t)NOXTLS_THREADING_TRUST_STORE_SLOTS; i > 0U; i -= 1U) {
+        NOXTLS_GLOBAL_UNLOCK((uint32_t)NOXTLS_LOCK_TRUST_STORE + (i - 1U));
+    }
+}
+#else
+#define x509_trust_read_lock()    ((uint32_t)0U)
+#define x509_trust_write_lock()   ((void)0)
+#define x509_trust_write_unlock() ((void)0)
+#endif
 
 /**
  * @brief Copy every anchor of @p trust_anchors into @p snapshot (exact capacity, owned DER).
@@ -260,9 +369,14 @@ static noxtls_return_t x509_trust_store_clone(x509_certificate_chain_t *snapshot
 
 /**
  * @brief Return 1 when @p len bytes at @p src contain a NUL octet, 0 otherwise.
+ * @internal
  *
  * Names are stored and compared as C strings: a value with an embedded NUL would be
  * silently truncated to its prefix ("victim.example<NUL>.evil.example" -> "victim.example").
+ *
+ * @param[in] src Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_bytes_have_nul(const uint8_t *src, uint32_t len)
 {
@@ -277,19 +391,19 @@ static int x509_bytes_have_nul(const uint8_t *src, uint32_t len)
 
 
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): captures fixed failure payload fields (hostname length/index). */
+#if NOXTLS_X509_FAIL_INFO
 /**
  * @brief Sets the certificate verification failure information.
+ * @internal
  *
  * This function sets the certificate verification failure information by clearing the
  * s_cert_fail_info structure and setting the return code, certificate index, and populated flag.
  *
- * @param[in] return_code The return code of the certificate verification failure.
- * @param[in] cert The certificate that failed verification.
- * @param[in] expected_hostname The expected hostname of the certificate.
- * @param[in] expected_hostname_len The length of the expected hostname.
- * @param[in] cert_index The index of the certificate in the chain.
+ * @param[out] dst Output buffer.
+ * @param[in] dst_max Maximum capacity of the output buffer in bytes.
+ * @param[in] src Input data buffer.
+ * @param[in] src_len Length of the input data in bytes.
  */
-#if NOXTLS_X509_FAIL_INFO
 static void cert_fail_copy_cstr(uint8_t *dst, uint32_t dst_max, const uint8_t *src, uint32_t src_len)
 {
     uint32_t n = 0U;
@@ -305,6 +419,16 @@ static void cert_fail_copy_cstr(uint8_t *dst, uint32_t dst_max, const uint8_t *s
 }
 #endif
 
+/**
+ * @brief Handle certificate fail set.
+ * @internal
+ *
+ * @param[in] return_code Return code.
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] expected_hostname Expected hostname.
+ * @param[in] expected_hostname_len Expected hostname length.
+ * @param[in] cert_index Certificate index.
+ */
 static void cert_fail_set(noxtls_return_t return_code, const x509_certificate_t *cert, const uint8_t *expected_hostname, uint32_t expected_hostname_len, uint32_t cert_index)
 {
     noxtls_secure_zero((&s_cert_fail_info), sizeof(s_cert_fail_info));
@@ -322,10 +446,10 @@ static void cert_fail_set(noxtls_return_t return_code, const x509_certificate_t 
          * rendered from the DER only when a failure is recorded. */
         if(x509_cert_find_validity(cert, &nb, &nb_len, &na, &na_len) == NOXTLS_RETURN_SUCCESS) {
             if(nb != NULL) {
-                cert_fail_copy_cstr(s_cert_fail_info.not_before, NOXTLS_CERT_FAIL_TIME_MAX - 1U, nb, nb_len);
+                cert_fail_copy_cstr(s_cert_fail_info.not_before, (uint32_t)NOXTLS_CERT_FAIL_TIME_MAX - 1U, nb, nb_len);
             }
             if(na != NULL) {
-                cert_fail_copy_cstr(s_cert_fail_info.not_after, NOXTLS_CERT_FAIL_TIME_MAX - 1U, na, na_len);
+                cert_fail_copy_cstr(s_cert_fail_info.not_after, (uint32_t)NOXTLS_CERT_FAIL_TIME_MAX - 1U, na, na_len);
             }
         }
         if((cert->subject != NULL) && (cert->subject_len > 0U)) {
@@ -382,6 +506,7 @@ void noxtls_cert_verify_failure_get(noxtls_cert_verify_failure_info_t *out)
 
 /**
  * @brief Gets the length of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the length of an ASN.1 encoded value by parsing the length field.
  *
@@ -432,6 +557,7 @@ static uint32_t asn1_get_length(const uint8_t **data, const uint8_t *end)
 
 /**
  * @brief Reads a TLV header (tag already consumed) and checks the content fits before @p end.
+ * @internal
  *
  * Unlike forming &ptr[len] and comparing it with @p end, this never creates a pointer outside
  * the buffer. On failure *data is left unchanged.
@@ -468,6 +594,7 @@ static noxtls_return_t asn1_get_bounded_length(const uint8_t **data, const uint8
 
 /**
  * @brief Gets the tag of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the tag of an ASN.1 encoded value by parsing the tag field.
  *
@@ -494,13 +621,14 @@ static noxtls_return_t asn1_get_tag(const uint8_t **data, const uint8_t *end, ui
 
 /**
  * @brief Gets the OID of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the OID of an ASN.1 encoded value by parsing the OID field.
  *
  * @param[in] data The pointer to the ASN.1 encoded value.
  * @param[in] end The pointer to the end of the ASN.1 encoded value.
- * @param[out] oid The pointer to the buffer to receive the OID.
- * @param[out] oid_len The length of the OID.
+ * @param[out] oid_out The pointer to the buffer to receive the OID.
+ * @param[out] oid_out_len The length of the OID.
  * @return The return code of the function.
  */
 static noxtls_return_t asn1_get_oid(const uint8_t **data, const uint8_t *end, uint8_t *oid_out, uint32_t *oid_out_len)
@@ -526,6 +654,7 @@ static noxtls_return_t asn1_get_oid(const uint8_t **data, const uint8_t *end, ui
 
 /**
  * @brief Gets the integer of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the integer of an ASN.1 encoded value by parsing the integer field.
  *
@@ -558,8 +687,7 @@ static noxtls_return_t asn1_get_integer(const uint8_t **data, const uint8_t *end
         *integer_len = len;
     } else if(integer_len != NULL) {
         *integer_len = len;
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
 
@@ -570,6 +698,7 @@ static noxtls_return_t asn1_get_integer(const uint8_t **data, const uint8_t *end
 
 /**
  * @brief Gets the sequence of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the sequence of an ASN.1 encoded value by parsing the sequence field.
  *
@@ -606,6 +735,7 @@ static noxtls_return_t asn1_get_sequence(const uint8_t **data, const uint8_t *en
 
 /**
  * @brief Gets the octet string of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the octet string of an ASN.1 encoded value by parsing the octet string field.
  *
@@ -638,6 +768,7 @@ static noxtls_return_t asn1_get_octet_string(const uint8_t **data, const uint8_t
 
 /**
  * @brief Gets the boolean of an ASN.1 encoded value.
+ * @internal
  *
  * This function gets the boolean of an ASN.1 encoded value by parsing the boolean field.
  * DER (X.690 Section 11.1) requires a one-octet value that is 0x00 (FALSE) or 0xFF (TRUE);
@@ -724,12 +855,18 @@ static noxtls_return_t x509_ecdsa_sig_parse_strict(const uint8_t *sig, uint32_t 
 
     if((sig != NULL) && (sig_len > 0U) && (r != NULL) && (r_len != NULL) && (s != NULL) && (s_len != NULL)) {
         end = &sig[sig_len];
-        if((asn1_get_tag(&ptr, end, 0x30U) == NOXTLS_RETURN_SUCCESS) &&
-           (asn1_get_bounded_length(&ptr, end, &seq_len) == NOXTLS_RETURN_SUCCESS) &&
+        noxtls_return_t parse_rc = asn1_get_tag(&ptr, end, 0x30U);
+        if(parse_rc == NOXTLS_RETURN_SUCCESS) {
+            parse_rc = asn1_get_bounded_length(&ptr, end, &seq_len);
+        }
+        if((parse_rc == NOXTLS_RETURN_SUCCESS) &&
            (seq_len > 0U) && (x509_bytes_remaining(ptr, end) == (size_t)seq_len)) {
             seq_end = &ptr[seq_len];
-            if((asn1_get_integer(&ptr, seq_end, r, r_len) == NOXTLS_RETURN_SUCCESS) &&
-               (asn1_get_integer(&ptr, seq_end, s, s_len) == NOXTLS_RETURN_SUCCESS) &&
+            parse_rc = asn1_get_integer(&ptr, seq_end, r, r_len);
+            if(parse_rc == NOXTLS_RETURN_SUCCESS) {
+                parse_rc = asn1_get_integer(&ptr, seq_end, s, s_len);
+            }
+            if((parse_rc == NOXTLS_RETURN_SUCCESS) &&
                ((uintptr_t)ptr == (uintptr_t)seq_end) &&
                (x509_der_uint_is_minimal(r, *r_len) != 0) &&
                (x509_der_uint_is_minimal(s, *s_len) != 0)) {
@@ -743,7 +880,8 @@ static noxtls_return_t x509_ecdsa_sig_parse_strict(const uint8_t *sig, uint32_t 
 
 /**
  * @brief Check if two OIDs are equal
- * 
+ * @internal
+ *
  * @param[in] a The first OID.
  * @param[in] a_len The length of the first OID.
  * @param[in] b The second OID.
@@ -768,6 +906,7 @@ static int oid_equal(const uint8_t *a, uint32_t a_len, const uint8_t *b, uint32_
 #if NOXTLS_FEATURE_SLH_DSA
 /**
  * @brief Map a FIPS 205 SLH-DSA OID to the public API parameter set.
+ * @internal
  *
  * @param[in] oid DER-encoded object identifier bytes.
  * @param[in] oid_len OID length.
@@ -794,7 +933,7 @@ static noxtls_return_t noxtls_x509_slhdsa_param_from_oid(const uint8_t *oid,
     if((last < 0x14U) || (last > 0x1FU)) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    *param = (noxtls_slhdsa_param_t)((uint32_t)NOXTLS_SLHDSA_SHA2_128S + (uint32_t)(last - 0x14U));
+    *param = (noxtls_slhdsa_param_t)((uint32_t)NOXTLS_SLHDSA_SHA2_128S + ((uint32_t)last - 0x14U));
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
@@ -804,6 +943,7 @@ static noxtls_return_t noxtls_x509_slhdsa_param_from_oid(const uint8_t *oid,
 /* Builds without NOXTLS_FEATURE_PBKDF2 keep a private PBKDF2-HMAC-SHA1 (when SHA-1 is compiled in). */
 /**
  * @brief Computes the HMAC-SHA1 of a message.
+ * @internal
  *
  * This function computes the HMAC-SHA1 of a message using the SHA-1 hash algorithm.
  * key_len can be any size; block size 64.
@@ -813,7 +953,6 @@ static noxtls_return_t noxtls_x509_slhdsa_param_from_oid(const uint8_t *oid,
  * @param[in] msg The message to compute the HMAC-SHA1 of.
  * @param[in] msg_len The length of the message.
  * @param[out] mac The buffer to receive the HMAC-SHA1.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
@@ -841,9 +980,14 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
     }
 
     if(key_bytes > 64U) {
-        if((noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, key_ptr, key_bytes) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, tmp) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t hash_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        if(hash_rc == NOXTLS_RETURN_SUCCESS) {
+            hash_rc = noxtls_sha1_update(&ctx, key_ptr, key_bytes);
+        }
+        if(hash_rc == NOXTLS_RETURN_SUCCESS) {
+            hash_rc = noxtls_sha1_finish(&ctx, tmp);
+        }
+        if(hash_rc != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_FAILED;
         } else {
             key_ptr = tmp;
@@ -857,14 +1001,29 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
             opad[i] ^= key_ptr[i];
         }
 
-        if((noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, ipad, 64) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, msg, msg_len) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, mac) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, opad, 64) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_update(&ctx, mac, SHA1_OUT_LEN) != NOXTLS_RETURN_SUCCESS) ||
-           (noxtls_sha1_finish(&ctx, mac) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t hmac_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, ipad, 64);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, msg, msg_len);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_finish(&ctx, mac);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, opad, 64);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_update(&ctx, mac, SHA1_OUT_LEN);
+        }
+        if(hmac_rc == NOXTLS_RETURN_SUCCESS) {
+            hmac_rc = noxtls_sha1_finish(&ctx, mac);
+        }
+        if(hmac_rc != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_FAILED;
         }
     }
@@ -881,6 +1040,7 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
 
 /**
  * @brief Derives the key using PBKDF2-HMAC-SHA1.
+ * @internal
  *
  * This function derives the key using PBKDF2-HMAC-SHA1.
  * This function is used to derive the key using PBKDF2-HMAC-SHA1.
@@ -888,10 +1048,8 @@ static noxtls_return_t hmac_sha1(const uint8_t *key, uint32_t key_len,
  * @param[in] password The password to use for the derivation.
  * @param[in] password_len The length of the password.
  * @param[in] salt The salt to use for the derivation.
- * @param[in] salt_len The length of the salt.
  * @param[in] params The parameters for the derivation.
  * @param[out] out The buffer to receive the derived key.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t pbkdf2_hmac_sha1(const uint8_t *password, uint32_t password_len,
@@ -910,9 +1068,13 @@ static noxtls_return_t pbkdf2_hmac_sha1(const uint8_t *password, uint32_t passwo
         return NOXTLS_RETURN_NULL;
     }
 
-    if(params->salt_len > (0xFFFFU - 4U)) { return NOXTLS_RETURN_FAILED; }
+    if(params->salt_len > (0xFFFFU - 4U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
     block_input = (uint8_t*)NOXTLS_MALLOC(params->salt_len + 4U);
-    if(block_input == NULL) { return NOXTLS_RETURN_NOT_ENOUGH_MEMORY; }
+    if(block_input == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
     noxtls_copy_u8((uint8_t *)(void *)(block_input), (size_t)params->salt_len, (const uint8_t *)(const void *)(salt), (size_t)params->salt_len);
     blocks = (params->key_len + SHA1_OUT_LEN - 1U) / SHA1_OUT_LEN;
 
@@ -936,7 +1098,9 @@ static noxtls_return_t pbkdf2_hmac_sha1(const uint8_t *password, uint32_t passwo
                 rc = NOXTLS_RETURN_FAILED;
                 break;
             }
-            for(k = 0U; k < SHA1_OUT_LEN; k += 1U) { t[k] ^= u[k]; }
+            for(k = 0U; k < SHA1_OUT_LEN; k += 1U) {
+                t[k] ^= u[k];
+            }
         }
         if(rc != NOXTLS_RETURN_SUCCESS) {
             break;
@@ -969,7 +1133,6 @@ static noxtls_return_t pbkdf2_hmac_sha1(const uint8_t *password, uint32_t passwo
  * @param[in] iterations Iteration count.
  * @param[out] out Derived key buffer of @p out_len bytes.
  * @param[in] out_len Derived key length.
- *
  * @return NOXTLS_RETURN_SUCCESS, or an error when the PRF is unsupported or derivation fails.
  */
 static noxtls_return_t x509_pbes2_kdf(noxtls_hash_algos_t prf_hash,
@@ -1010,7 +1173,7 @@ static noxtls_return_t x509_pbes2_kdf(noxtls_hash_algos_t prf_hash,
  * This function sets the unknown extension callback.
  *
  * @param[in] cb The callback to set.
- * @param[in] user_ctx The user context to pass to the callback.
+ * @param[in,out] ext_user_ctx Extension user context.
  */
 void noxtls_x509_set_unknown_extension_callback(noxtls_x509_unknown_ext_cb_t cb, void *ext_user_ctx)
 {
@@ -1021,7 +1184,7 @@ void noxtls_x509_set_unknown_extension_callback(noxtls_x509_unknown_ext_cb_t cb,
 /**
  * @brief Enable or disable wildcard hostname matching at runtime.
  *
- * @param enabled 1 to allow wildcard DNS matching, 0 to require exact DNS match.
+ * @param[in] enabled 1 to allow wildcard DNS matching, 0 to require exact DNS match.
  */
 void noxtls_x509_set_hostname_wildcard_matching(int enabled)
 {
@@ -1039,9 +1202,38 @@ int noxtls_x509_get_hostname_wildcard_matching(void)
 }
 
 /**
+ * @brief Allow or forbid host name matching against the subject commonName.
+ *
+ * A commonName is only ever compared for a certificate without a subjectAltName extension
+ * (RFC 6125 6.4.4). Disabling it leaves subjectAltName as the only source of names (RFC 9525).
+ * The default is NOXTLS_X509_HOSTNAME_CN_FALLBACK (1).
+ *
+ * @param[in] enabled 1 to match the CN of a certificate without subjectAltName, 0 to never match it.
+ */
+void noxtls_x509_set_hostname_cn_fallback(int enabled)
+{
+    s_x509_hostname_cn_fallback = (enabled != 0) ? 1 : 0;
+}
+
+/**
+ * @brief Get the current commonName matching state.
+ *
+ * @return 1 when the CN fallback is enabled, 0 otherwise.
+ */
+int noxtls_x509_get_hostname_cn_fallback(void)
+{
+    return s_x509_hostname_cn_fallback;
+}
+
+/**
  * @brief Require (or stop requiring) CRL coverage of every chain level when a CRL list is supplied.
  *
- * @param enabled 1 to fail verification for a chain level without an applicable CRL, 0 to soft-fail.
+ * Applies to every verification that receives a CRL list, including the TLS 1.2 / TLS 1.3 handshake
+ * paths. With coverage required, a chain level whose issuer has no applicable CRL in the list fails
+ * verification with NOXTLS_RETURN_CRL_VERIFY_FAILED instead of being treated as not revoked.
+ * The default is NOXTLS_X509_CRL_REQUIRE_COVERAGE (0, soft-fail).
+ *
+ * @param[in] enabled 1 to fail verification for a chain level without an applicable CRL, 0 to soft-fail.
  */
 void noxtls_x509_set_crl_require_coverage(int enabled)
 {
@@ -1120,6 +1312,12 @@ static noxtls_return_t asn1_get_any_tlv(const uint8_t **data, const uint8_t *end
 /**
  * @brief Read an OBJECT IDENTIFIER (1..32 content octets) as a span.
  * @internal
+ *
+ * @param[in,out] data Input data buffer.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @param[out] oid OID.
+ * @param[in,out] oid_len OID length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t asn1_get_oid_span(const uint8_t **data, const uint8_t *end,
                                          const uint8_t **oid, uint32_t *oid_len)
@@ -1143,6 +1341,12 @@ static noxtls_return_t asn1_get_oid_span(const uint8_t **data, const uint8_t *en
 /**
  * @brief Read a non-empty INTEGER as a span of its content octets.
  * @internal
+ *
+ * @param[in,out] data Input data buffer.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t asn1_get_integer_span(const uint8_t **data, const uint8_t *end,
                                              const uint8_t **value, uint32_t *value_len)
@@ -1169,8 +1373,7 @@ static noxtls_return_t asn1_get_integer_span(const uint8_t **data, const uint8_t
 #define X509_EXT_STEP_ITEM  2U  /**< Extension decoded into the outputs. */
 
 /**
- * @brief Decode the next Extension of an Extensions SEQUENCE OF (walker shared by the
- *        extension parser and the SAN iterator).
+ * @brief Decode the next Extension of an Extensions SEQUENCE OF (walker shared by the extension parser and the SAN iterator).
  * @internal
  *
  * Extension ::= SEQUENCE { extnID OBJECT IDENTIFIER, critical BOOLEAN DEFAULT FALSE,
@@ -1239,6 +1442,8 @@ static noxtls_return_t x509_ext_list_next(const uint8_t **list_ptr, const uint8_
  * @brief Validate the DER structure of an RDNSequence body (RFC 5280 Name contents).
  * @internal
  *
+ * @param[in] rdns Rdns.
+ * @param[in] rdns_len Rdns length.
  * @return 1 when every RDN SET and AttributeTypeAndValue SEQUENCE is well-formed, 0 otherwise.
  */
 static int x509_validate_dn_rdns(const uint8_t *rdns, uint32_t rdns_len)
@@ -1275,8 +1480,10 @@ static int x509_validate_dn_rdns(const uint8_t *rdns, uint32_t rdns_len)
             }
             ap = atv;
             ae = &atv[atv_len];
-            if((asn1_get_oid_span(&ap, ae, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_any_tlv(&ap, ae, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(asn1_get_oid_span(&ap, ae, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+                return 0;
+            }
+            if((asn1_get_any_tlv(&ap, ae, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
                ((uintptr_t)ap != (uintptr_t)ae)) {
                 return 0;
             }
@@ -1288,6 +1495,12 @@ static int x509_validate_dn_rdns(const uint8_t *rdns, uint32_t rdns_len)
 /**
  * @brief Return 1 when extension OID @p oid already appeared earlier in [list_start, item_start).
  * @internal
+ *
+ * @param[in] list_start List start.
+ * @param[in] item_start Item start.
+ * @param[in] oid OID.
+ * @param[in] oid_len OID length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_ext_oid_seen_before(const uint8_t *list_start, const uint8_t *item_start,
                                     const uint8_t *oid, uint32_t oid_len)
@@ -1305,8 +1518,10 @@ static int x509_ext_oid_seen_before(const uint8_t *list_start, const uint8_t *it
                               &prev_val, &prev_val_len, &step) != NOXTLS_RETURN_SUCCESS) {
             return 1;
         }
-        if((step == X509_EXT_STEP_ITEM) && (oid_equal(prev_oid, prev_oid_len, oid, oid_len) != 0)) {
-            return 1;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(oid_equal(prev_oid, prev_oid_len, oid, oid_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -1315,6 +1530,12 @@ static int x509_ext_oid_seen_before(const uint8_t *list_start, const uint8_t *it
 /**
  * @brief Strictly parse an AuthorityKeyIdentifier extension value (RFC 5280 4.2.1.1 / 5.2.1).
  * @internal
+ *
+ * @param[in] val Val.
+ * @param[in] val_len Val length.
+ * @param[out] kid Kid.
+ * @param[in,out] kid_len Kid length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_parse_aki_value(const uint8_t *val, uint32_t val_len,
                                             const uint8_t **kid, uint8_t *kid_len)
@@ -1412,6 +1633,110 @@ static noxtls_return_t x509_nc_next_subtree(const uint8_t **p, const uint8_t *en
 }
 
 /**
+ * @brief 1 when @p s is a host name: non-empty labels of letters, digits, '-' and '_', without a leading or trailing dot.
+ * @internal
+ *
+ * @param[in] s S.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_nc_host_ok(const uint8_t *s, uint32_t len)
+{
+    uint32_t i = 0U;
+    uint32_t label = 0U;
+    int ok = 1;
+
+    for(i = 0U; (i < len) && (ok != 0); i += 1U) {
+        uint8_t c = s[i];
+        if(c == (uint8_t)'.') {
+            ok = (label != 0U) ? 1 : 0;
+            label = 0U;
+        } else if(((c >= (uint8_t)'a') && (c <= (uint8_t)'z')) || ((c >= (uint8_t)'A') && (c <= (uint8_t)'Z')) ||
+                  ((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) || (c == (uint8_t)'-') || (c == (uint8_t)'_')) {
+            label += 1U;
+        } else {
+            ok = 0;
+        }
+    }
+    return ((ok != 0) && (label != 0U)) ? 1 : 0;
+}
+
+/**
+ * @brief 1 when @p base is a well-formed subtree base for GeneralName tag @p tag.
+ * @internal
+ *
+ * dNSName: empty, a host name, or "." followed by a host name. rfc822Name: empty, a host, ".domain"
+ * or a mailbox. iPAddress: 8 or 32 octets with a contiguous (CIDR) mask. Other forms are not
+ * judged here.
+ *
+ * @param[in] tag Tag.
+ * @param[in] base Base.
+ * @param[in] base_len Base length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_nc_base_ok(uint8_t tag, const uint8_t *base, uint32_t base_len)
+{
+    int ok = 1;
+
+    if(tag == 0x87U) {
+        if((base_len != 8U) && (base_len != 32U)) {
+            ok = 0;
+        } else {
+            uint32_t i = 0U;
+            int ended = 0;
+            for(i = base_len / 2U; i < base_len; i += 1U) {
+                uint32_t mask = (uint32_t)base[i];
+                uint32_t inv = (~mask) & 0xFFU;
+                if((ended != 0) && (mask != 0U)) {
+                    ok = 0;
+                }
+                if((inv & (inv + 1U)) != 0U) {
+                    ok = 0;
+                }
+                if(mask != 0xFFU) {
+                    ended = 1;
+                }
+            }
+        }
+    } else if(((tag == 0x81U) || (tag == 0x82U)) && (base_len != 0U)) {
+        uint32_t at = base_len;
+        uint32_t i = 0U;
+        const uint8_t *host = base;
+        uint32_t host_len = base_len;
+
+        if(tag == 0x81U) {
+            for(i = 0U; i < base_len; i += 1U) {
+                if(base[i] == (uint8_t)'@') {
+                    at = i;
+                }
+            }
+        }
+        if(at < base_len) {
+            /* Mailbox: a non-empty local part of visible characters, then a host. */
+            ok = (at != 0U) ? 1 : 0;
+            for(i = 0U; i < at; i += 1U) {
+                if((base[i] <= 0x20U) || (base[i] >= 0x7FU) || (base[i] == (uint8_t)'@')) {
+                    ok = 0;
+                }
+            }
+            host = &base[at + 1U];
+            host_len = base_len - at - 1U;
+        } else if(base[0] == (uint8_t)'.') {
+            host = &base[1];
+            host_len = base_len - 1U;
+        } else {
+            /* MISRA 15.7: a bare host */
+        }
+        if(x509_nc_host_ok(host, host_len) == 0) {
+            ok = 0;
+        }
+    } else {
+        /* MISRA 15.7: empty name base or another form */
+    }
+    return ok;
+}
+
+/**
  * @brief Split a NameConstraints extnValue into its permitted and excluded GeneralSubtrees.
  * @internal
  *
@@ -1421,8 +1746,7 @@ static noxtls_return_t x509_nc_next_subtree(const uint8_t **p, const uint8_t *en
  * @param[out] permitted_len Length of @p permitted.
  * @param[out] excluded Excluded subtrees contents, or NULL when absent.
  * @param[out] excluded_len Length of @p excluded.
- * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_BAD_DATA when the structure is malformed or
- *         uses a subtree form that cannot be processed.
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_BAD_DATA when the structure is malformed or uses a subtree form that cannot be processed.
  */
 static noxtls_return_t x509_nc_split(const uint8_t *val, uint32_t val_len,
                                      const uint8_t **permitted, uint32_t *permitted_len,
@@ -1479,16 +1803,20 @@ static noxtls_return_t x509_nc_split(const uint8_t *val, uint32_t val_len,
                     if(x509_nc_next_subtree(&sp, se, &tag, &base, &base_len) != NOXTLS_RETURN_SUCCESS) {
                         return NOXTLS_RETURN_BAD_DATA;
                     }
-                    if((tag == 0x87U) && (base_len != 8U) && (base_len != 32U)) {
-                        return NOXTLS_RETURN_BAD_DATA;  /* iPAddress subtree is address || mask */
+                    /* A base that cannot match what its author meant would silently lift an
+                     * excluded subtree, so the CA certificate is rejected. */
+                    if(x509_nc_base_ok(tag, base, base_len) == 0) {
+                        return NOXTLS_RETURN_BAD_DATA;
                     }
                     if(tag == 0xA4U) {
                         const uint8_t *dp = base;
                         const uint8_t *rdns = NULL;
                         uint32_t rdns_len = 0U;
                         if((asn1_get_tlv_span(&dp, &base[base_len], 0x30U, &rdns, &rdns_len) != NOXTLS_RETURN_SUCCESS) ||
-                           ((uintptr_t)dp != (uintptr_t)(&base[base_len])) ||
-                           (x509_validate_dn_rdns(rdns, rdns_len) == 0)) {
+                           ((uintptr_t)dp != (uintptr_t)(&base[base_len]))) {
+                            return NOXTLS_RETURN_BAD_DATA;
+                        }
+                        if(x509_validate_dn_rdns(rdns, rdns_len) == 0) {
                             return NOXTLS_RETURN_BAD_DATA;
                         }
                     }
@@ -1500,9 +1828,40 @@ static noxtls_return_t x509_nc_split(const uint8_t *val, uint32_t val_len,
 }
 
 /**
- * Parse cert->extensions (SEQUENCE OF Extension) and fill Key Usage, EKU, Basic Constraints,
- * AKI, SKI (spans into the DER) and the SAN dNSName count.
- * Unknown critical extensions cause parse failure unless handled by noxtls_x509_set_unknown_extension_callback.
+ * @brief Check for an extension that is recognized but whose policy semantics are not enforced.
+ * @internal
+ *
+ * @param[in] oid extnID content octets.
+ * @param[in] oid_len Length of @p oid.
+ * @return 1 for certificatePolicies, cRLDistributionPoints, policyConstraints or inhibitAnyPolicy, 0 otherwise.
+ */
+static int x509_ext_oid_is_unenforced_policy(const uint8_t *oid, uint32_t oid_len)
+{
+    /* id-ce-certificatePolicies = 2.5.29.32 */
+    static const uint8_t x509p_oid_certificate_policies[] = { 0x55U, 0x1DU, 0x20U };
+    /* id-ce-cRLDistributionPoints = 2.5.29.31 */
+    static const uint8_t x509p_oid_crl_distribution_points[] = { 0x55U, 0x1DU, 0x1FU };
+    /* id-ce-policyConstraints = 2.5.29.36 */
+    static const uint8_t x509p_oid_policy_constraints[] = { 0x55U, 0x1DU, 0x24U };
+    /* id-ce-inhibitAnyPolicy = 2.5.29.54 */
+    static const uint8_t x509p_oid_inhibit_any_policy[] = { 0x55U, 0x1DU, 0x36U };
+    int match = 0;
+
+    match = oid_equal(oid, oid_len, x509p_oid_certificate_policies, sizeof(x509p_oid_certificate_policies));
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_crl_distribution_points, sizeof(x509p_oid_crl_distribution_points));
+    }
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_policy_constraints, sizeof(x509p_oid_policy_constraints));
+    }
+    if(match == 0) {
+        match = oid_equal(oid, oid_len, x509p_oid_inhibit_any_policy, sizeof(x509p_oid_inhibit_any_policy));
+    }
+    return match;
+}
+
+/**
+ * @brief Parse cert->extensions (SEQUENCE OF Extension) and fill Key Usage, EKU, Basic Constraints, AKI, SKI (spans into the DER) and the SAN dNSName count. Unknown critical extensions cause parse failure unless handled by noxtls_x509_set_unknown_extension_callback.
  *
  * @param[in] cert The certificate to parse the extensions from.
  * @return The return code of the function.
@@ -1521,14 +1880,6 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
     static const uint8_t x509p_oid_authority_key_id[] = { 0x55U, 0x1DU, 0x23U };
     /* id-ce-subjectKeyIdentifier = 2.5.29.14 */
     static const uint8_t x509p_oid_subject_key_id[] = { 0x55U, 0x1DU, 0x0EU };
-    /* id-ce-certificatePolicies = 2.5.29.32 */
-    static const uint8_t x509p_oid_certificate_policies[] = { 0x55U, 0x1DU, 0x20U };
-    /* id-ce-cRLDistributionPoints = 2.5.29.31 */
-    static const uint8_t x509p_oid_crl_distribution_points[] = { 0x55U, 0x1DU, 0x1FU };
-    /* id-ce-policyConstraints = 2.5.29.36 */
-    static const uint8_t x509p_oid_policy_constraints[] = { 0x55U, 0x1DU, 0x24U };
-    /* id-ce-inhibitAnyPolicy = 2.5.29.54 */
-    static const uint8_t x509p_oid_inhibit_any_policy[] = { 0x55U, 0x1DU, 0x36U };
     /* id-kp OIDs (Extended Key Usage): 1.3.6.1.5.5.7.3.x */
     static const uint8_t x509p_oid_kp_server_auth[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x03U, 0x01U };
     static const uint8_t x509p_oid_kp_client_auth[] = { 0x2BU, 0x06U, 0x01U, 0x05U, 0x05U, 0x07U, 0x03U, 0x02U };
@@ -1609,13 +1960,16 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t san_seq_len = 0U;
                 const uint8_t *gn_ptr = NULL;
                 const uint8_t *gn_end = NULL;
-                if((seen_san != 0) ||
-                   (asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(seen_san != 0) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_sequence(&san_ptr, san_end, &san_seq, &san_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)san_ptr != (uintptr_t)san_end) ||
                    (san_seq_len == 0U)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 seen_san = 1;
+                cert->ext_flags = (uint8_t)(cert->ext_flags | X509_EXT_FLAG_SUBJECT_ALT_NAME);
                 gn_ptr = san_seq;
                 gn_end = &san_seq[san_seq_len];
                 while((uintptr_t)gn_ptr < (uintptr_t)gn_end) {
@@ -1637,8 +1991,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t bs_len = 0U;
                 /* Presence is recorded whatever the value decodes to; an undecodable value or a
                  * duplicate extension rejects the certificate (RFC 5280 4.2). */
-                if(((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) ||
-                   (asn1_get_tlv_span(&ku_ptr, ku_end, 0x03U, &bs, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&ku_ptr, ku_end, 0x03U, &bs, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)ku_ptr != (uintptr_t)ku_end) || (bs_len < 1U) || (bs[0] > 7U) ||
                    ((bs_len == 1U) && (bs[0] != 0U))) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -1677,8 +2033,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t bc_seq_len = 0U;
                 /* BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER (0..MAX) OPTIONAL }.
                  * A duplicate or undecodable extension rejects the certificate. */
-                if((cert->basic_constraints_ca != -1) ||
-                   (asn1_get_tlv_span(&bc_ptr, bc_end, 0x30U, &bc_seq, &bc_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(cert->basic_constraints_ca != -1) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&bc_ptr, bc_end, 0x30U, &bc_seq, &bc_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)bc_ptr != (uintptr_t)bc_end)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
@@ -1711,7 +2069,9 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                              * huge depth and silently lift the constraint. */
                             return NOXTLS_RETURN_BAD_DATA;
                         }
-                        for(j = 0U; j < path_buf_len; j += 1U) { path_len = (path_len << 8U) | (uint32_t)(path_buf[j]); }
+                        for(j = 0U; j < path_buf_len; j += 1U) {
+                            path_len = (path_len << 8U) | (uint32_t)(path_buf[j]);
+                        }
                         /* Saturate: any value >= 32767 is far beyond NOXTLS_MAX_CERT_CHAIN_DEPTH. */
                         cert->basic_constraints_path_len = (path_len > 0x7FFFU) ? (int16_t)0x7FFF : (int16_t)path_len;
                     }
@@ -1726,8 +2086,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 uint32_t eku_seq_len = 0U;
                 /* Presence is recorded even when no listed purpose is recognized: a present EKU then
                  * grants none of the X509_EKU_* purposes. Malformed or duplicate EKU rejects. */
-                if(((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) ||
-                   (asn1_get_tlv_span(&eku_ptr, eku_end, 0x30U, &eku_seq, &eku_seq_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_tlv_span(&eku_ptr, eku_end, 0x30U, &eku_seq, &eku_seq_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)eku_ptr != (uintptr_t)eku_end)) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
@@ -1741,14 +2103,21 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                         if(asn1_get_oid_span(&q, qe, &ko, &ko_len) != NOXTLS_RETURN_SUCCESS) {
                             return NOXTLS_RETURN_BAD_DATA;
                         }
-                        if(oid_equal(ko, ko_len, x509p_oid_kp_server_auth, sizeof(x509p_oid_kp_server_auth)) != 0) { cert->ext_key_usage_bits |= X509_EKU_SERVER_AUTH; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_kp_client_auth, sizeof(x509p_oid_kp_client_auth)) != 0) { cert->ext_key_usage_bits |= X509_EKU_CLIENT_AUTH; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_kp_code_signing, sizeof(x509p_oid_kp_code_signing)) != 0) { cert->ext_key_usage_bits |= X509_EKU_CODE_SIGNING; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_kp_email_protection, sizeof(x509p_oid_kp_email_protection)) != 0) { cert->ext_key_usage_bits |= X509_EKU_EMAIL_PROTECTION; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_kp_time_stamping, sizeof(x509p_oid_kp_time_stamping)) != 0) { cert->ext_key_usage_bits |= X509_EKU_TIME_STAMPING; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_kp_ocsp_signing, sizeof(x509p_oid_kp_ocsp_signing)) != 0) { cert->ext_key_usage_bits |= X509_EKU_OCSP_SIGNING; }
-                        else if(oid_equal(ko, ko_len, x509p_oid_any_eku, sizeof(x509p_oid_any_eku)) != 0) { cert->ext_key_usage_bits |= X509_EKU_ANY; }
-                        else {
+                        if(oid_equal(ko, ko_len, x509p_oid_kp_server_auth, sizeof(x509p_oid_kp_server_auth)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_SERVER_AUTH;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_kp_client_auth, sizeof(x509p_oid_kp_client_auth)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_CLIENT_AUTH;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_kp_code_signing, sizeof(x509p_oid_kp_code_signing)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_CODE_SIGNING;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_kp_email_protection, sizeof(x509p_oid_kp_email_protection)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_EMAIL_PROTECTION;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_kp_time_stamping, sizeof(x509p_oid_kp_time_stamping)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_TIME_STAMPING;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_kp_ocsp_signing, sizeof(x509p_oid_kp_ocsp_signing)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_OCSP_SIGNING;
+                        } else if(oid_equal(ko, ko_len, x509p_oid_any_eku, sizeof(x509p_oid_any_eku)) != 0) {
+                            cert->ext_key_usage_bits |= X509_EKU_ANY;
+                        } else {
                             /* MISRA 15.7: unrecognized purpose (grants nothing) */
                         }
                     }
@@ -1757,8 +2126,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 /* RFC 5280 Section 4.2.1.1: AKI MUST be non-critical and well-formed. */
                 const uint8_t *kid = NULL;
                 uint8_t kid_len = 0U;
-                if((ext_critical != 0) ||
-                   (x509_parse_aki_value(val_data, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS)) {
+                if(ext_critical != 0) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if(x509_parse_aki_value(val_data, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 cert->authority_key_id = kid;
@@ -1769,8 +2140,10 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 const uint8_t *ski_end = &val_data[val_len];
                 const uint8_t *ski_data = NULL;
                 uint32_t ski_len = 0U;
-                if((ext_critical != 0) || (val_len == 0U) ||
-                   (asn1_get_octet_string(&ski_ptr, ski_end, &ski_data, &ski_len) != NOXTLS_RETURN_SUCCESS) ||
+                if((ext_critical != 0) || (val_len == 0U)) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if((asn1_get_octet_string(&ski_ptr, ski_end, &ski_data, &ski_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)ski_ptr != (uintptr_t)ski_end) ||
                    (ski_len == 0U) || (ski_len > X509_KEY_ID_MAX_LEN)) {
                     return NOXTLS_RETURN_BAD_DATA;
@@ -1784,12 +2157,14 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
                 const uint8_t *nc_excl = NULL;
                 uint32_t nc_perm_len = 0U;
                 uint32_t nc_excl_len = 0U;
-                if(((cert->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) != 0U) ||
-                   (x509_nc_split(val_data, val_len, &nc_perm, &nc_perm_len, &nc_excl, &nc_excl_len) != NOXTLS_RETURN_SUCCESS)) {
+                if((cert->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) != 0U) {
+                    return NOXTLS_RETURN_BAD_DATA;
+                }
+                if(x509_nc_split(val_data, val_len, &nc_perm, &nc_perm_len, &nc_excl, &nc_excl_len) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_BAD_DATA;
                 }
                 cert->ext_flags = (uint8_t)(cert->ext_flags | X509_EXT_FLAG_NAME_CONSTRAINTS);
-            } else if((oid_equal(ext_oid, ext_oid_len, x509p_oid_certificate_policies, sizeof(x509p_oid_certificate_policies)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_crl_distribution_points, sizeof(x509p_oid_crl_distribution_points)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_policy_constraints, sizeof(x509p_oid_policy_constraints)) != 0) || (oid_equal(ext_oid, ext_oid_len, x509p_oid_inhibit_any_policy, sizeof(x509p_oid_inhibit_any_policy)) != 0)) {
+            } else if(x509_ext_oid_is_unenforced_policy(ext_oid, ext_oid_len) != 0) {
                 /*
                  * These extensions are recognized, but their policy semantics are not
                  * enforced here. Critical instances must fail closed.
@@ -1823,6 +2198,13 @@ noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert)
 /* Subject Alternative Name iteration (reads the DER on demand)               */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * @brief Start iterating the SAN entries of a parsed certificate (empty when there is no SAN).
+ *
+ * @param[in,out] iter Iter.
+ * @param[in] cert X.509 certificate structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_san_iter_init(noxtls_x509_san_iter_t *iter, const x509_certificate_t *cert)
 {
     const uint8_t *p = NULL;
@@ -1850,6 +2232,16 @@ noxtls_return_t noxtls_x509_san_iter_init(noxtls_x509_san_iter_t *iter, const x5
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Return the next GeneralName: @p type is the context tag number (NOXTLS_X509_SAN_*), @p value / @p value_len the raw contents (not NUL-terminated, may contain any octet). *has_entry is 0 at the end; a malformed entry ends the iteration.
+ *
+ * @param[in,out] iter Iter.
+ * @param[in,out] type Type.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @param[in,out] has_entry Has entry.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_san_iter_next(noxtls_x509_san_iter_t *iter, uint8_t *type,
                                           const uint8_t **value, uint32_t *value_len, int *has_entry)
 {
@@ -1897,23 +2289,33 @@ noxtls_return_t noxtls_x509_san_iter_next(noxtls_x509_san_iter_t *iter, uint8_t 
                                    &val_data, &val_len, &step) != NOXTLS_RETURN_SUCCESS) ||
                (step == X509_EXT_STEP_END)) {
                 iter->ext_next = NULL;
-            } else if((step == X509_EXT_STEP_ITEM) &&
-                      (oid_equal(ext_oid, ext_oid_len, s_x509_oid_subject_alt_name, sizeof(s_x509_oid_subject_alt_name)) != 0)) {
-                const uint8_t *san_ptr = val_data;
-                const uint8_t *san_seq = NULL;
-                uint32_t san_seq_len = 0U;
-                if(asn1_get_sequence(&san_ptr, &val_data[val_len], &san_seq, &san_seq_len) == NOXTLS_RETURN_SUCCESS) {
-                    iter->gn_next = san_seq;
-                    iter->gn_end = &san_seq[san_seq_len];
+            } else if(step == X509_EXT_STEP_ITEM) {
+                if(oid_equal(ext_oid, ext_oid_len, s_x509_oid_subject_alt_name, sizeof(s_x509_oid_subject_alt_name)) != 0) {
+                    const uint8_t *san_ptr = val_data;
+                    const uint8_t *san_seq = NULL;
+                    uint32_t san_seq_len = 0U;
+                    if(asn1_get_sequence(&san_ptr, &val_data[val_len], &san_seq, &san_seq_len) == NOXTLS_RETURN_SUCCESS) {
+                        iter->gn_next = san_seq;
+                        iter->gn_end = &san_seq[san_seq_len];
+                    }
+                } else {
+                    /* MISRA 15.7: not a subjectAltName extension */
                 }
             } else {
-                /* MISRA 15.7: not a subjectAltName extension */
+                /* MISRA 15.7: skipped extension */
             }
         }
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Number of SAN entries of @p type (NOXTLS_X509_SAN_ANY counts all).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] type Type.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t noxtls_x509_certificate_san_count(const x509_certificate_t *cert, uint8_t type)
 {
     noxtls_x509_san_iter_t iter;
@@ -1938,7 +2340,17 @@ uint32_t noxtls_x509_certificate_san_count(const x509_certificate_t *cert, uint8
     return count;
 }
 
-noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, uint8_t type, uint32_t index,
+/**
+ * @brief The @p index-th (0-based) SAN entry of @p type; NOXTLS_RETURN_FAILED when out of range.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] type Type.
+ * @param[in] san_index Subject Alternative Name index.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, uint8_t type, uint32_t san_index,
                                                 const uint8_t **value, uint32_t *value_len)
 {
     noxtls_x509_san_iter_t iter;
@@ -1964,7 +2376,7 @@ noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, 
             return rc;
         }
         if((has_entry != 0) && ((type == NOXTLS_X509_SAN_ANY) || (t == type))) {
-            if(seen == index) {
+            if(seen == san_index) {
                 *value = v;
                 *value_len = v_len;
                 return NOXTLS_RETURN_SUCCESS;
@@ -1977,12 +2389,12 @@ noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, 
 
 /**
  * @brief Compare a hostname with one DNS name (ASCII, case-insensitive, optional left-most wildcard).
+ * @internal
  *
  * @param[in] hostname The hostname to compare (need not be NUL-terminated).
  * @param[in] hostname_len The length of the hostname.
  * @param[in] dns_name The DNS name from the certificate (not NUL-terminated).
  * @param[in] dns_name_len Length of @p dns_name.
- *
  * @return 1 when the names match, 0 otherwise. A DNS name containing a NUL octet never matches.
  */
 static int noxtls_x509_dns_name_equal(const uint8_t *hostname, uint32_t hostname_len,
@@ -2063,8 +2475,12 @@ static int noxtls_x509_dns_name_equal(const uint8_t *hostname, uint32_t hostname
         while(i < suffix_len) {
             unsigned char a = (uint8_t)hostname[first_dot_index + i];
             unsigned char b = (uint8_t)dns_name[1U + i];
-            if((a >= (uint8_t)'A') && (a <= (uint8_t)'Z')) { a = (uint8_t)(a + 32U); }
-            if((b >= (uint8_t)'A') && (b <= (uint8_t)'Z')) { b = (uint8_t)(b + 32U); }
+            if((a >= (uint8_t)'A') && (a <= (uint8_t)'Z')) {
+                a = (uint8_t)(a + 32U);
+            }
+            if((b >= (uint8_t)'A') && (b <= (uint8_t)'Z')) {
+                b = (uint8_t)(b + 32U);
+            }
             if(a != b) {
                 return 0;
             }
@@ -2082,9 +2498,15 @@ static int noxtls_x509_dns_name_equal(const uint8_t *hostname, uint32_t hostname
         if(a == 0U) {
             return 0;
         }
-        if((a >= (uint8_t)'A') && (a <= (uint8_t)'Z')) { a = (uint8_t)(a + 32U); }
-        if((b >= (uint8_t)'A') && (b <= (uint8_t)'Z')) { b = (uint8_t)(b + 32U); }
-        if(a != b) { return 0; }
+        if((a >= (uint8_t)'A') && (a <= (uint8_t)'Z')) {
+            a = (uint8_t)(a + 32U);
+        }
+        if((b >= (uint8_t)'A') && (b <= (uint8_t)'Z')) {
+            b = (uint8_t)(b + 32U);
+        }
+        if(a != b) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -2092,9 +2514,13 @@ static int noxtls_x509_dns_name_equal(const uint8_t *hostname, uint32_t hostname
 
 /**
  * @brief Return 1 when an AttributeValue tag is a string type usable as a DNS name.
+ * @internal
  *
  * PrintableString, UTF8String, IA5String and TeletexString carry one octet per ASCII
  * character; BMPString/UniversalString (multi-octet) are never compared as host names.
+ *
+ * @param[in] tag Tag.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_cn_value_tag_ok(uint8_t tag)
 {
@@ -2106,6 +2532,7 @@ static int x509_cn_value_tag_ok(uint8_t tag)
 
 /**
  * @brief Match @p hostname against the subject commonName attributes (OID 2.5.4.3).
+ * @internal
  *
  * Walks the DER RDNSequence (every AttributeTypeAndValue of every RDN, including multi-valued
  * RDNs) instead of searching formatted text, where an attribute such as O="CN=victim.example"
@@ -2113,10 +2540,9 @@ static int x509_cn_value_tag_ok(uint8_t tag)
  * a NUL, or are longer than X509_CN_HOSTNAME_MAX are ignored; leading/trailing spaces of a value
  * are not compared. Values are compared in place (no copy, no heap).
  *
- * @param[in] cert          Parsed certificate.
- * @param[in] hostname      Expected hostname.
- * @param[in] host_len      Length of @p hostname.
- *
+ * @param[in] cert Parsed certificate.
+ * @param[in] hostname Expected hostname.
+ * @param[in] host_len Length of @p hostname.
  * @return 1 when a commonName attribute matches, 0 otherwise.
  */
 static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t *hostname, uint32_t host_len)
@@ -2137,8 +2563,11 @@ static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t
         uint32_t set_len = 0U;
 
         /* RelativeDistinguishedName ::= SET OF AttributeTypeAndValue */
-        if((asn1_get_tag(&dn_ptr, dn_end, 0x31U) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_bounded_length(&dn_ptr, dn_end, &set_len) != NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t set_rc = asn1_get_tag(&dn_ptr, dn_end, 0x31U);
+        if(set_rc == NOXTLS_RETURN_SUCCESS) {
+            set_rc = asn1_get_bounded_length(&dn_ptr, dn_end, &set_len);
+        }
+        if(set_rc != NOXTLS_RETURN_SUCCESS) {
             break;
         }
         set_ptr = dn_ptr;
@@ -2158,15 +2587,19 @@ static int x509_subject_cn_matches(const x509_certificate_t *cert, const uint8_t
                 break;
             }
             atv_end = &atv[atv_len];
-            if((asn1_get_oid_span(&atv, atv_end, &attr_oid, &attr_oid_len) != NOXTLS_RETURN_SUCCESS) ||
-               (oid_equal(attr_oid, attr_oid_len, x509_oid_common_name, (uint32_t)sizeof(x509_oid_common_name)) == 0) ||
+            if(asn1_get_oid_span(&atv, atv_end, &attr_oid, &attr_oid_len) != NOXTLS_RETURN_SUCCESS) {
+                continue;
+            }
+            if((oid_equal(attr_oid, attr_oid_len, x509_oid_common_name, (uint32_t)sizeof(x509_oid_common_name)) == 0) ||
                (x509_bytes_remaining(atv, atv_end) < 2U)) {
                 continue;
             }
             value_tag = atv[0];
             atv = &atv[1];
-            if((x509_cn_value_tag_ok(value_tag) == 0) ||
-               (asn1_get_bounded_length(&atv, atv_end, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(x509_cn_value_tag_ok(value_tag) == 0) {
+                continue;
+            }
+            if((asn1_get_bounded_length(&atv, atv_end, &value_len) != NOXTLS_RETURN_SUCCESS) ||
                (value_len == 0U) || (value_len > X509_CN_HOSTNAME_MAX) || (x509_bytes_have_nul(atv, value_len) != 0)) {
                 continue;
             }
@@ -2219,7 +2652,7 @@ static int x509_parse_ipv4_literal(const uint8_t *s, uint32_t len, uint8_t out[4
             if((digits == 1U) && (value == 0U)) {
                 ok = 0;  /* leading zero (ambiguous octal form) */
             } else {
-                value = (value * 10U) + (uint32_t)(s[i] - (uint8_t)'0');
+                value = (value * 10U) + ((uint32_t)s[i] - (uint32_t)'0');
                 digits += 1U;
                 if((digits > 3U) || (value > 255U)) {
                     ok = 0;
@@ -2235,16 +2668,19 @@ static int x509_parse_ipv4_literal(const uint8_t *s, uint32_t len, uint8_t out[4
 /**
  * @brief Return the value of a hexadecimal digit, or 16 when @p c is not one.
  * @internal
+ *
+ * @param[in] c C.
+ * @return Computed length or value, or 0 on error.
  */
 static uint32_t x509_hex_digit(uint8_t c)
 {
     uint32_t v = 16U;
     if((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) {
-        v = (uint32_t)(c - (uint8_t)'0');
+        v = (uint32_t)c - (uint32_t)'0';
     } else if((c >= (uint8_t)'a') && (c <= (uint8_t)'f')) {
-        v = (uint32_t)(c - (uint8_t)'a') + 10U;
+        v = ((uint32_t)c - (uint32_t)'a') + 10U;
     } else if((c >= (uint8_t)'A') && (c <= (uint8_t)'F')) {
-        v = (uint32_t)(c - (uint8_t)'A') + 10U;
+        v = ((uint32_t)c - (uint32_t)'A') + 10U;
     } else {
         /* MISRA 15.7: not a hex digit */
     }
@@ -2292,7 +2728,10 @@ static int x509_parse_ipv6_literal(const uint8_t *s, uint32_t len, uint8_t out[1
         if((i < len) && (s[i] == (uint8_t)'.')) {
             /* Embedded IPv4 in the last 32 bits. */
             uint8_t v4[4];
-            if((nbytes > 12U) || (x509_parse_ipv4_literal(&s[start], len - start, v4) == 0)) {
+            if(nbytes > 12U) {
+                return 0;
+            }
+            if(x509_parse_ipv4_literal(&s[start], len - start, v4) == 0) {
                 return 0;
             }
             words[nbytes] = v4[0];
@@ -2387,15 +2826,11 @@ static int x509_host_ip_literal(const uint8_t *host, uint32_t host_len, uint8_t 
 }
 
 /**
- * @brief Check whether the certificate is valid for the given hostname (RFC 6125 style).
- * Prefer SAN dNSName (every dNSName of every subjectAltName extension, read from the DER); if
- * there is none, fall back to the subject commonName attribute(s) of the DER subject Name.
- * Comparison is case-insensitive for DNS. No heap is used.
+ * @brief Check whether the certificate is valid for the given hostname (RFC 6125 style). A certificate with a subjectAltName extension is matched against its dNSName entries only, read from the DER, whatever else the extension holds. Without one the subject commonName attribute(s) are compared (RFC 6125 6.4.4), unless noxtls_x509_set_hostname_cn_fallback() disabled that. Comparison is case-insensitive for DNS. No heap is used.
  *
- * @param cert Parsed certificate.
- * @param hostname Expected hostname (need not be null-terminated).
- * @param hostname_len Length of hostname.
- *
+ * @param[in] cert Parsed certificate.
+ * @param[in] hostname Expected hostname (need not be null-terminated).
+ * @param[in] hostname_len Length of hostname.
  * @return NOXTLS_RETURN_SUCCESS if hostname matches a SAN dNSName or subject CN; NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH otherwise; NOXTLS_RETURN_NULL if cert or hostname is NULL.
  */
 noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_t *cert, const uint8_t *hostname, uint32_t hostname_len)
@@ -2407,7 +2842,9 @@ noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_
     }
 
     if(host_len == 0U) {
-        while((host_len < 256U) && (hostname[host_len] != 0U)) { host_len += 1U; }
+        while((host_len < 256U) && (hostname[host_len] != 0U)) {
+            host_len += 1U;
+        }
     }
 
     if(host_len == 0U) {
@@ -2432,9 +2869,10 @@ noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_
                 uint32_t name_len = 0U;
                 if(noxtls_x509_san_iter_next(&iter, &type, &name, &name_len, &has_entry) != NOXTLS_RETURN_SUCCESS) {
                     has_entry = 0;
-                } else if((has_entry != 0) && (type == NOXTLS_X509_SAN_IP) && (name_len == ip_len) &&
-                          (noxtls_ct_memcmp(name, ip_addr, (size_t)ip_len) == 0)) {
-                    return NOXTLS_RETURN_SUCCESS;
+                } else if((has_entry != 0) && (type == NOXTLS_X509_SAN_IP) && (name_len == ip_len)) {
+                    if(noxtls_ct_memcmp(name, ip_addr, (size_t)ip_len) == 0) {
+                        return NOXTLS_RETURN_SUCCESS;
+                    }
                 } else {
                     /* MISRA 15.7: keep scanning */
                 }
@@ -2444,8 +2882,8 @@ noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_
         }
     }
 
-    /* Prefer SAN dNSName */
-    if(cert->san_dns_count > 0U) {
+    /* RFC 6125 6.4.4: any subjectAltName rules the commonName out. */
+    if((cert->ext_flags & X509_EXT_FLAG_SUBJECT_ALT_NAME) != 0U) {
         noxtls_x509_san_iter_t iter;
         int has_entry = 1;
         if(noxtls_x509_san_iter_init(&iter, cert) != NOXTLS_RETURN_SUCCESS) {
@@ -2469,8 +2907,10 @@ noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_
     }
 
     /* Fallback: subject CN */
-    if(x509_subject_cn_matches(cert, hostname, host_len) != 0) {
-        return NOXTLS_RETURN_SUCCESS;
+    if(s_x509_hostname_cn_fallback != 0) {
+        if(x509_subject_cn_matches(cert, hostname, host_len) != 0) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
     }
 
     cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH, cert, hostname, hostname_len, 0);
@@ -2496,6 +2936,41 @@ noxtls_return_t noxtls_x509_certificate_init(x509_certificate_t *cert)
 
     return NOXTLS_RETURN_SUCCESS;
 }
+
+#if NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY || NOXTLS_FEATURE_TLS12
+static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *spki, uint32_t spki_len);
+
+/**
+ * @brief Fill the public key view of an initialized certificate object from a bare SubjectPublicKeyInfo DER (RFC 7250 raw public keys). The fields borrow @p spki, which must outlive the object; there is no name, validity or extension.
+ *
+ * @param[in,out] cert X.509 certificate structure.
+ * @param[in] spki SubjectPublicKeyInfo.
+ * @param[in] spki_len SubjectPublicKeyInfo length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_certificate_parse_spki(x509_certificate_t *cert, const uint8_t *spki,
+                                                   uint32_t spki_len)
+{
+    const uint8_t *p = spki;
+    const uint8_t *seq = NULL;
+    uint32_t seq_len = 0U;
+    noxtls_return_t rc;
+
+    if((cert == NULL) || (spki == NULL) || (spki_len == 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    (void)noxtls_x509_certificate_init(cert);
+    if((asn1_get_sequence(&p, &spki[spki_len], &seq, &seq_len) != NOXTLS_RETURN_SUCCESS) ||
+       (p != &spki[spki_len])) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
+    rc = x509_parse_spki(cert, seq, seq_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        cert->parsed = 1U;
+    }
+    return rc;
+}
+#endif
 
 /**
  * @brief Free X.509 certificate structure
@@ -2535,7 +3010,6 @@ noxtls_return_t noxtls_x509_certificate_free(x509_certificate_t *cert)
  * @param[in,out] vp Cursor inside the Validity SEQUENCE contents.
  * @param[in] ve End of the Validity SEQUENCE contents.
  * @param[in] is_not_before Nonzero for notBefore, zero for notAfter.
- *
  * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_CERT_PARSE_FAILED for a missing or non-Time element.
  */
 static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const uint8_t **vp, const uint8_t *ve, int is_not_before)
@@ -2569,7 +3043,11 @@ static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const 
             /* MISRA 15.7: unreachable, caller verified tag */
         }
         cert->validity_flags = (uint8_t)(cert->validity_flags | present);
-        if((tag_len_ok != 0) && (x509_asn1_time_to_epoch(p, time_len, &seconds) == NOXTLS_RETURN_SUCCESS)) {
+        noxtls_return_t time_rc = NOXTLS_RETURN_BAD_DATA;
+        if(tag_len_ok != 0) {
+            time_rc = x509_asn1_time_to_epoch(p, time_len, &seconds);
+        }
+        if(time_rc == NOXTLS_RETURN_SUCCESS) {
             if(is_not_before != 0) {
                 cert->not_before_time = seconds;
             } else {
@@ -2583,6 +3061,335 @@ static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+/** RSASSA-PSS-params (RFC 4055 section 3.1). */
+typedef struct
+{
+    noxtls_hash_algos_t hash;
+    noxtls_hash_algos_t mgf_hash;
+    uint32_t salt_len;
+} x509_pss_params_t;
+
+/** Upper bound accepted for saltLength (longer than any digest; an 8192-bit modulus fits less). */
+#define X509_PSS_MAX_SALT_LEN 1024U
+
+/**
+ * @brief Read a hash AlgorithmIdentifier (parameters absent or NULL) from the contents of an AlgorithmIdentifier SEQUENCE. SHA-1 and SHA-224/256/384/512 are recognised.
+ * @internal
+ *
+ * @param[in] alg Algorithm.
+ * @param[in] alg_len Algorithm length.
+ * @param[in,out] hash Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_hash_from_alg(const uint8_t *alg, uint32_t alg_len, noxtls_hash_algos_t *hash)
+{
+    static const uint8_t oid_sha1[] = { 0x2BU, 0x0EU, 0x03U, 0x02U, 0x1AU };
+    static const uint8_t oid_sha2_prefix[] = { 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U };
+    const uint8_t *p = alg;
+    const uint8_t *end = &alg[alg_len];
+    const uint8_t *oid = NULL;
+    const uint8_t *nul = NULL;
+    uint32_t oid_len = 0U;
+    uint32_t nul_len = 0U;
+
+    if(asn1_get_oid_span(&p, end, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if((uintptr_t)p < (uintptr_t)end) {
+        const noxtls_return_t nul_rc = asn1_get_tlv_span(&p, end, 0x05U, &nul, &nul_len);
+        if((nul_rc != NOXTLS_RETURN_SUCCESS) || (nul_len != 0U) || ((uintptr_t)p != (uintptr_t)end)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+    }
+    if(oid_equal(oid, oid_len, oid_sha1, (uint32_t)sizeof(oid_sha1)) != 0) {
+        *hash = NOXTLS_HASH_SHA1;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    int reject = (oid_len != ((uint32_t)sizeof(oid_sha2_prefix) + 1U)) ? 1 : 0;
+    if(reject == 0) {
+        reject = (noxtls_ct_memcmp(oid, oid_sha2_prefix, sizeof(oid_sha2_prefix)) != 0) ? 1 : 0;
+    }
+    if(reject != 0) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    switch(oid[sizeof(oid_sha2_prefix)]) {
+        case 0x01U: *hash = NOXTLS_HASH_SHA_256; break;
+        case 0x02U: *hash = NOXTLS_HASH_SHA_384; break;
+        case 0x03U: *hash = NOXTLS_HASH_SHA_512; break;
+        case 0x04U: *hash = NOXTLS_HASH_SHA_224; break;
+        default: return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Read one EXPLICIT field wrapper [tag] when it is next; *content is NULL when absent.
+ * @internal
+ *
+ * @param[in,out] p P.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @param[in] tag Tag.
+ * @param[out] content Content.
+ * @param[in,out] content_len Content length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_field(const uint8_t **p, const uint8_t *end, uint8_t tag,
+                                      const uint8_t **content, uint32_t *content_len)
+{
+    *content = NULL;
+    *content_len = 0U;
+    if(((uintptr_t)(*p) >= (uintptr_t)end) || (**p != tag)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    return asn1_get_tlv_span(p, end, tag, content, content_len);
+}
+
+/**
+ * @brief Read an INTEGER that must fill @p data and be in 0..X509_PSS_MAX_SALT_LEN.
+ * @internal
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in,out] value Value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_small_int(const uint8_t *data, uint32_t len, uint32_t *value)
+{
+    const uint8_t *p = data;
+    const uint8_t *v = NULL;
+    uint32_t v_len = 0U;
+    uint32_t out = 0U;
+    uint32_t i = 0U;
+
+    if((asn1_get_integer_span(&p, &data[len], &v, &v_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)p != (uintptr_t)(&data[len])) || (v_len > 2U) || ((v[0] & 0x80U) != 0U)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    for(i = 0U; i < v_len; i += 1U) {
+        out = (out << 8U) | (uint32_t)v[i];
+    }
+    if(out > X509_PSS_MAX_SALT_LEN) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    *value = out;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Read a constructed wrapper that holds exactly one SEQUENCE and return its contents.
+ * @internal
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[out] seq Sequence number.
+ * @param[in,out] seq_len Sequence number length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_only_sequence(const uint8_t *data, uint32_t len,
+                                              const uint8_t **seq, uint32_t *seq_len)
+{
+    const uint8_t *p = data;
+
+    if((asn1_get_tlv_span(&p, &data[len], 0x30U, seq, seq_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)p != (uintptr_t)(&data[len]))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Parse the RSASSA-PSS-params TLV at @p der, which must end at or before @p end.
+ * @internal
+ *
+ * Absent fields take their DEFAULT (SHA-1, MGF1 with SHA-1, 20, trailerField 1). Fields out of
+ * order, unknown mask generation functions, other trailer fields and trailing bytes fail.
+ *
+ * @param[in] der Input data buffer.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @param[in,out] params Params.
+ * @param[out] consumed_end One past the SEQUENCE (may be NULL).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_params_parse(const uint8_t *der, const uint8_t *end, x509_pss_params_t *params,
+                                             const uint8_t **consumed_end)
+{
+    static const uint8_t oid_mgf1[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x08U };
+    const uint8_t *p = der;
+    const uint8_t *seq = NULL;
+    const uint8_t *field = NULL;
+    const uint8_t *alg = NULL;
+    const uint8_t *seq_end = NULL;
+    uint32_t seq_len = 0U;
+    uint32_t field_len = 0U;
+    uint32_t alg_len = 0U;
+    uint32_t trailer = 1U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    params->hash = NOXTLS_HASH_SHA1;
+    params->mgf_hash = NOXTLS_HASH_SHA1;
+    params->salt_len = 20U;
+
+    if(asn1_get_tlv_span(&p, end, 0x30U, &seq, &seq_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if(consumed_end != NULL) {
+        *consumed_end = p;
+    }
+    p = seq;
+    seq_end = &seq[seq_len];
+
+    /* [0] hashAlgorithm */
+    rc = x509_pss_field(&p, seq_end, 0xA0U, &field, &field_len);
+    if((rc == NOXTLS_RETURN_SUCCESS) && (field != NULL)) {
+        rc = x509_pss_only_sequence(field, field_len, &alg, &alg_len);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = x509_pss_hash_from_alg(alg, alg_len, &params->hash);
+        }
+    }
+    /* [1] maskGenAlgorithm ::= { id-mgf1, HashAlgorithm } */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = x509_pss_field(&p, seq_end, 0xA1U, &field, &field_len);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (field != NULL)) {
+        const uint8_t *q = NULL;
+        const uint8_t *oid = NULL;
+        const uint8_t *inner = NULL;
+        uint32_t oid_len = 0U;
+        uint32_t inner_len = 0U;
+        rc = x509_pss_only_sequence(field, field_len, &alg, &alg_len);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            q = alg;
+            rc = asn1_get_oid_span(&q, &alg[alg_len], &oid, &oid_len);
+        }
+        int matched = (rc == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+        if(matched != 0) {
+            matched = (oid_equal(oid, oid_len, oid_mgf1, (uint32_t)sizeof(oid_mgf1)) == 0) ? 1 : 0;
+        }
+        if(matched != 0) {
+            rc = NOXTLS_RETURN_INVALID_ALGORITHM;
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = x509_pss_only_sequence(q, (uint32_t)x509_bytes_remaining(q, &alg[alg_len]), &inner, &inner_len);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = x509_pss_hash_from_alg(inner, inner_len, &params->mgf_hash);
+        }
+    }
+    /* [2] saltLength */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = x509_pss_field(&p, seq_end, 0xA2U, &field, &field_len);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (field != NULL)) {
+        rc = x509_pss_small_int(field, field_len, &params->salt_len);
+    }
+    /* [3] trailerField: only trailerFieldBC(1) is defined. */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = x509_pss_field(&p, seq_end, 0xA3U, &field, &field_len);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (field != NULL)) {
+        rc = x509_pss_small_int(field, field_len, &trailer);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (trailer != 1U)) {
+            rc = NOXTLS_RETURN_BAD_DATA;
+        }
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && ((uintptr_t)p != (uintptr_t)seq_end)) {
+        rc = NOXTLS_RETURN_BAD_DATA;
+    }
+    return rc;
+}
+
+/**
+ * @brief Parse the parameters of the outer signatureAlgorithm of a Certificate or CertificateList (RFC 4055 section 3.1: they MUST be present for id-RSASSA-PSS).
+ * @internal
+ *
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @param[in,out] params Params.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_pss_signature_params(const uint8_t *der, uint32_t der_len, x509_pss_params_t *params)
+{
+    const uint8_t *p = der;
+    const uint8_t *body = NULL;
+    const uint8_t *val = NULL;
+    const uint8_t *alg = NULL;
+    const uint8_t *alg_end = NULL;
+    const uint8_t *params_end = NULL;
+    uint32_t body_len = 0U;
+    uint32_t val_len = 0U;
+    uint32_t alg_len = 0U;
+    uint8_t tag = 0U;
+    noxtls_return_t step_rc = NOXTLS_RETURN_BAD_DATA;
+
+    if(der == NULL) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    step_rc = asn1_get_tlv_span(&p, &der[der_len], 0x30U, &body, &body_len);
+    if(step_rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    p = body;
+    /* tbs, then signatureAlgorithm ::= { OID, RSASSA-PSS-params } */
+    step_rc = asn1_get_any_tlv(&p, &body[body_len], &tag, &val, &val_len);
+    if(step_rc == NOXTLS_RETURN_SUCCESS) {
+        step_rc = asn1_get_tlv_span(&p, &body[body_len], 0x30U, &alg, &alg_len);
+    }
+    if(step_rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    alg_end = &alg[alg_len];
+    p = alg;
+    if(asn1_get_oid_span(&p, alg_end, &val, &val_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    {
+        noxtls_return_t rc = x509_pss_params_parse(p, alg_end, params, &params_end);
+        if((rc == NOXTLS_RETURN_SUCCESS) && ((uintptr_t)params_end != (uintptr_t)alg_end)) {
+            rc = NOXTLS_RETURN_BAD_DATA;
+        }
+        return rc;
+    }
+}
+
+/**
+ * @brief 1 when @p oid is id-RSASSA-PSS (1.2.840.113549.1.1.10).
+ * @internal
+ *
+ * @param[in] oid OID.
+ * @param[in] oid_len OID length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_oid_is_rsassa_pss(const uint8_t *oid, uint32_t oid_len)
+{
+    static const uint8_t id_rsassa_pss[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0AU };
+
+    int matched = (oid != NULL) ? 1 : 0;
+    if(matched != 0) {
+        matched = (oid_equal(oid, oid_len, id_rsassa_pss, (uint32_t)sizeof(id_rsassa_pss)) != 0) ? 1 : 0;
+    }
+    return matched;
+}
+
+/**
+ * @brief RFC 5929 hash for an RSASSA-PSS signed certificate; SHA-1 and unparsable parameters keep SHA-256.
+ * @internal
+ *
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @param[in,out] hash_algo Hash algorithm identifier.
+ */
+static void x509_channel_binding_pss(const uint8_t *der, uint32_t der_len, noxtls_hash_algos_t *hash_algo)
+{
+    x509_pss_params_t params;
+
+    if((x509_pss_signature_params(der, der_len, &params) == NOXTLS_RETURN_SUCCESS) &&
+       (params.hash != NOXTLS_HASH_SHA1)) {
+        *hash_algo = params.hash;
+    }
+}
+#endif /* NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS */
+
 /**
  * @brief Decode SubjectPublicKeyInfo into spans of @p cert.
  * @internal
@@ -2590,8 +3397,7 @@ static noxtls_return_t x509_parse_validity_time(x509_certificate_t *cert, const 
  * @param[in,out] cert Certificate being parsed.
  * @param[in] spki SubjectPublicKeyInfo SEQUENCE contents.
  * @param[in] spki_len Length of @p spki.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_PARSE_FAILED, NOXTLS_RETURN_BAD_DATA (invalid
- *         EC point) or NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_PARSE_FAILED, NOXTLS_RETURN_BAD_DATA (invalid EC point) or NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
  */
 static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *spki, uint32_t spki_len)
 {
@@ -2629,14 +3435,30 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     cert->public_key_algorithm_oid_len = (uint8_t)pkalg_len;
     cert->public_key_algorithm_params_present = ((uintptr_t)spki_alg_ptr < (uintptr_t)spki_alg_end) ? 1U : 0U;
 
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+    /* id-RSASSA-PSS key parameters, when present, restrict the signatures the key may make
+     * (RFC 4055 section 3.3): they must be well formed. */
+    if((x509_oid_is_rsassa_pss(pkalg, pkalg_len) != 0) &&
+       ((uintptr_t)spki_alg_ptr < (uintptr_t)spki_alg_end)) {
+        x509_pss_params_t key_params;
+        const uint8_t *params_end = NULL;
+        if((x509_pss_params_parse(spki_alg_ptr, spki_alg_end, &key_params, &params_end) != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)params_end != (uintptr_t)spki_alg_end)) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+    }
+#endif
+
     /* id-ecPublicKey parameters: namedCurve OID (RFC 5480 2.1.1). Fail closed on malformed/trailing params. */
     if((oid_equal(pkalg, pkalg_len, s_oid_ec_public_key, (uint32_t)sizeof(s_oid_ec_public_key)) != 0) &&
        ((uintptr_t)spki_alg_ptr < (uintptr_t)spki_alg_end)) {
         const uint8_t *curve_ptr = spki_alg_ptr;
         const uint8_t *curve = NULL;
         uint32_t curve_len = 0U;
-        if((*spki_alg_ptr != 0x06U) ||
-           (asn1_get_oid_span(&curve_ptr, spki_alg_end, &curve, &curve_len) != NOXTLS_RETURN_SUCCESS) ||
+        if(*spki_alg_ptr != 0x06U) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if((asn1_get_oid_span(&curve_ptr, spki_alg_end, &curve, &curve_len) != NOXTLS_RETURN_SUCCESS) ||
            ((uintptr_t)curve_ptr != (uintptr_t)spki_alg_end)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
@@ -2644,8 +3466,10 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
         cert->ecc_curve_oid_len = (uint8_t)curve_len;
     }
 
-    if((asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_bounded_length(&spki_ptr, spki_end, &public_key_len) != NOXTLS_RETURN_SUCCESS) ||
+    if(asn1_get_tag(&spki_ptr, spki_end, 0x03U) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
+    if((asn1_get_bounded_length(&spki_ptr, spki_end, &public_key_len) != NOXTLS_RETURN_SUCCESS) ||
        (public_key_len < 2U) || (spki_ptr[0] != 0U) ||
        ((uintptr_t)(&spki_ptr[public_key_len]) != (uintptr_t)spki_end)) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -2657,12 +3481,17 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
     cert->public_key_len = public_key_len;
 
 #if NOXTLS_FEATURE_ML_KEM
-    if((pkalg_len == (uint32_t)(sizeof(s_oid_mlkem_prefix) + 1U)) &&
-       (noxtls_ct_memcmp(pkalg, s_oid_mlkem_prefix, sizeof(s_oid_mlkem_prefix)) == 0) &&
+    int is_mlkem = 0;
+    if(pkalg_len == (uint32_t)(sizeof(s_oid_mlkem_prefix) + 1U)) {
+        is_mlkem = (noxtls_ct_memcmp(pkalg, s_oid_mlkem_prefix, sizeof(s_oid_mlkem_prefix)) == 0) ? 1 : 0;
+    }
+    if((is_mlkem != 0) &&
        (pkalg[sizeof(s_oid_mlkem_prefix)] >= 1U) && (pkalg[sizeof(s_oid_mlkem_prefix)] <= 3U)) {
         noxtls_mlkem_param_t mlkem_param = (noxtls_mlkem_param_t)pkalg[sizeof(s_oid_mlkem_prefix)];
-        if((cert->public_key_algorithm_params_present != 0U) ||
-           (public_key_len != noxtls_mlkem_public_key_len(mlkem_param))) {
+        if(cert->public_key_algorithm_params_present != 0U) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(public_key_len != noxtls_mlkem_public_key_len(mlkem_param)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
         cert->has_mlkem = 1U;
@@ -2674,8 +3503,11 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
 #endif
 
     /* Dispatch on the SubjectPublicKeyInfo algorithm OID, never on the key's first byte. */
-    if((oid_equal(pkalg, pkalg_len, s_oid_rsa_encryption, (uint32_t)sizeof(s_oid_rsa_encryption)) != 0) ||
-       (oid_equal(pkalg, pkalg_len, s_oid_rsassa_pss, (uint32_t)sizeof(s_oid_rsassa_pss)) != 0)) {
+    int is_rsa_key = oid_equal(pkalg, pkalg_len, s_oid_rsa_encryption, (uint32_t)sizeof(s_oid_rsa_encryption));
+    if(is_rsa_key == 0) {
+        is_rsa_key = oid_equal(pkalg, pkalg_len, s_oid_rsassa_pss, (uint32_t)sizeof(s_oid_rsassa_pss));
+    }
+    if(is_rsa_key != 0) {
         const uint8_t *pk_ptr = spki_ptr;
         const uint8_t *pk_end = &spki_ptr[public_key_len];
         const uint8_t *seq_data = NULL;
@@ -2782,6 +3614,7 @@ static noxtls_return_t x509_parse_spki(x509_certificate_t *cert, const uint8_t *
 
 /**
  * @brief Parse the certificate DER held in cert->raw_data into spans.
+ * @internal
  *
  * Strict outer structure: the Certificate SEQUENCE must span the whole input and its contents
  * must end exactly with the signature BIT STRING (no slack, no trailing bytes).
@@ -2850,8 +3683,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         {
             const uint8_t *version_end = &tbs_ptr[version_wrapper_len];
             uint32_t ver_len = 0U;
-            if((asn1_get_tag(&tbs_ptr, version_end, 0x02U) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
+            if(asn1_get_tag(&tbs_ptr, version_end, 0x02U) != NOXTLS_RETURN_SUCCESS) {
+                return NOXTLS_RETURN_CERT_PARSE_FAILED;
+            }
+            if((asn1_get_bounded_length(&tbs_ptr, version_end, &ver_len) != NOXTLS_RETURN_SUCCESS) ||
                (ver_len != 1U) || (tbs_ptr[0] > 2U) ||
                ((uintptr_t)(&tbs_ptr[ver_len]) != (uintptr_t)version_end)) {
                 return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -2908,8 +3743,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         /* Validity ::= SEQUENCE { notBefore Time, notAfter Time }: exactly two Time values. */
         const uint8_t *validity_ptr = seq_data;
         const uint8_t *validity_end = &seq_data[seq_len];
-        if((x509_parse_validity_time(cert, &validity_ptr, validity_end, 1) != NOXTLS_RETURN_SUCCESS) ||
-           (x509_parse_validity_time(cert, &validity_ptr, validity_end, 0) != NOXTLS_RETURN_SUCCESS) ||
+        if(x509_parse_validity_time(cert, &validity_ptr, validity_end, 1) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if((x509_parse_validity_time(cert, &validity_ptr, validity_end, 0) != NOXTLS_RETURN_SUCCESS) ||
            ((uintptr_t)validity_ptr != (uintptr_t)validity_end)) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
@@ -2987,8 +3824,10 @@ static noxtls_return_t x509_certificate_parse_der_body(x509_certificate_t *cert)
         if(asn1_get_sequence(&ptr, cert_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
-        if((sig_alg_len != tbs_sig_alg_len) ||
-           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
+        if(sig_alg_len != tbs_sig_alg_len) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
         sig_alg_ptr = sig_alg_data;
@@ -3106,6 +3945,13 @@ noxtls_return_t noxtls_x509_certificate_parse_der_nocopy(x509_certificate_t *cer
 /**
  * @brief Return a span of a parsed certificate after the common argument checks.
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] ptr Ptr.
+ * @param[in] len Length of the input data in bytes.
+ * @param[out] out Output buffer.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_cert_span_out(const x509_certificate_t *cert, const uint8_t *ptr, uint32_t len,
                                           const uint8_t **out, uint32_t *out_len)
@@ -3126,30 +3972,70 @@ static noxtls_return_t x509_cert_span_out(const x509_certificate_t *cert, const 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Complete certificate DER.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] der Input data buffer.
+ * @param[in,out] der_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_der(const x509_certificate_t *cert, const uint8_t **der, uint32_t *der_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->raw_data : NULL,
                               (cert != NULL) ? cert->raw_data_len : 0U, der, der_len);
 }
 
+/**
+ * @brief TBSCertificate TLV (the signed bytes).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] tbs To-be-signed.
+ * @param[in,out] tbs_len To-be-signed length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_tbs(const x509_certificate_t *cert, const uint8_t **tbs, uint32_t *tbs_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->tbs_certificate : NULL,
                               (cert != NULL) ? cert->tbs_certificate_len : 0U, tbs, tbs_len);
 }
 
+/**
+ * @brief Serial number INTEGER contents.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] serial Serial.
+ * @param[in,out] serial_len Serial length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_serial(const x509_certificate_t *cert, const uint8_t **serial, uint32_t *serial_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->serial_number : NULL,
                               (cert != NULL) ? (uint32_t)cert->serial_number_len : 0U, serial, serial_len);
 }
 
+/**
+ * @brief Issuer Name as DER RDNSequence contents (no outer SEQUENCE header).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] name Name.
+ * @param[in,out] name_len Name length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_issuer_der(const x509_certificate_t *cert, const uint8_t **name, uint32_t *name_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->issuer : NULL,
                               (cert != NULL) ? (uint32_t)cert->issuer_len : 0U, name, name_len);
 }
 
+/**
+ * @brief Subject Name as DER RDNSequence contents (no outer SEQUENCE header).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] name Name.
+ * @param[in,out] name_len Name length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_subject_der(const x509_certificate_t *cert, const uint8_t **name, uint32_t *name_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->subject : NULL,
@@ -3159,6 +4045,13 @@ noxtls_return_t noxtls_x509_certificate_get_subject_der(const x509_certificate_t
 /**
  * @brief Render a Name span as text, or "" when the certificate is not parsed.
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @param[out] out Output buffer.
+ * @param[in] out_size Out size.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_cert_render_dn(const x509_certificate_t *cert, const uint8_t *name, uint32_t name_len,
                                            uint8_t *out, uint32_t out_size)
@@ -3176,18 +4069,42 @@ static noxtls_return_t x509_cert_render_dn(const x509_certificate_t *cert, const
     return noxtls_x509_parse_distinguished_name(name, name_len, out, out_size);
 }
 
+/**
+ * @brief Render the issuer / subject Name as text ("CN=..., O=...") into @p out (NUL-terminated, truncated to @p out_size). Formerly the issuer_dn / subject_dn members (256 bytes each).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] out Output buffer.
+ * @param[in] out_size Out size.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_issuer_dn(const x509_certificate_t *cert, uint8_t *out, uint32_t out_size)
 {
     return x509_cert_render_dn(cert, (cert != NULL) ? cert->issuer : NULL,
                                (cert != NULL) ? (uint32_t)cert->issuer_len : 0U, out, out_size);
 }
 
+/**
+ * @brief Handle X.509 certificate get subject Distinguished Name.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] out Output buffer.
+ * @param[in] out_size Out size.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_subject_dn(const x509_certificate_t *cert, uint8_t *out, uint32_t out_size)
 {
     return x509_cert_render_dn(cert, (cert != NULL) ? cert->subject : NULL,
                                (cert != NULL) ? (uint32_t)cert->subject_len : 0U, out, out_size);
 }
 
+/**
+ * @brief notBefore / notAfter in seconds since the Unix epoch. Returns NOXTLS_RETURN_BAD_DATA when a time is present but malformed, NOXTLS_RETURN_FAILED when the certificate has no validity.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in,out] not_before Not before.
+ * @param[in,out] not_after Not after.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_validity(const x509_certificate_t *cert, int64_t *not_before, int64_t *not_after)
 {
     const uint8_t all = (uint8_t)(X509_VALIDITY_NOT_BEFORE_PRESENT | X509_VALIDITY_NOT_AFTER_PRESENT);
@@ -3214,6 +4131,13 @@ noxtls_return_t noxtls_x509_certificate_get_validity(const x509_certificate_t *c
  *
  * Walks version, serialNumber, signature, issuer to the Validity SEQUENCE. Absent or malformed
  * times yield NULL / 0.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] not_before Not before.
+ * @param[in,out] not_before_len Not before length.
+ * @param[out] not_after Not after.
+ * @param[in,out] not_after_len Not after length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_cert_find_validity(const x509_certificate_t *cert,
                                                const uint8_t **not_before, uint32_t *not_before_len,
@@ -3274,6 +4198,16 @@ static noxtls_return_t x509_cert_find_validity(const x509_certificate_t *cert,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief notBefore / notAfter raw ASN.1 time contents (UTCTime / GeneralizedTime, not NUL-terminated), for noxtls_x509_parse_time(). Outputs may be NULL; an absent time yields NULL / 0.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] not_before Not before.
+ * @param[in,out] not_before_len Not before length.
+ * @param[out] not_after Not after.
+ * @param[in,out] not_after_len Not after length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_validity_raw(const x509_certificate_t *cert,
                                                          const uint8_t **not_before, uint32_t *not_before_len,
                                                          const uint8_t **not_after, uint32_t *not_after_len)
@@ -3301,18 +4235,44 @@ noxtls_return_t noxtls_x509_certificate_get_validity_raw(const x509_certificate_
     return rc;
 }
 
+/**
+ * @brief Outer signatureAlgorithm OID contents.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] oid OID.
+ * @param[in,out] oid_len OID length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_signature_algorithm(const x509_certificate_t *cert, const uint8_t **oid, uint32_t *oid_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->signature_algorithm_oid : NULL,
                               (cert != NULL) ? (uint32_t)cert->signature_algorithm_oid_len : 0U, oid, oid_len);
 }
 
+/**
+ * @brief Signature value (BIT STRING contents after the unused-bits octet).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] sig Signature.
+ * @param[in,out] sig_len Signature length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_signature(const x509_certificate_t *cert, const uint8_t **sig, uint32_t *sig_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->signature : NULL,
                               (cert != NULL) ? cert->signature_len : 0U, sig, sig_len);
 }
 
+/**
+ * @brief SubjectPublicKeyInfo: algorithm OID contents and subjectPublicKey bytes (after the unused-bits octet). Either output pair may be NULL.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] alg_oid Algorithm OID.
+ * @param[in,out] alg_oid_len Algorithm OID length.
+ * @param[out] key Key.
+ * @param[in,out] key_len Key length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_public_key_info(const x509_certificate_t *cert,
                                                             const uint8_t **alg_oid, uint32_t *alg_oid_len,
                                                             const uint8_t **key, uint32_t *key_len)
@@ -3334,12 +4294,28 @@ noxtls_return_t noxtls_x509_certificate_get_public_key_info(const x509_certifica
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Authority / Subject Key Identifier octets; NOXTLS_RETURN_FAILED when absent.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] kid Kid.
+ * @param[in,out] kid_len Kid length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_authority_key_id(const x509_certificate_t *cert, const uint8_t **kid, uint32_t *kid_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->authority_key_id : NULL,
                               (cert != NULL) ? (uint32_t)cert->authority_key_id_len : 0U, kid, kid_len);
 }
 
+/**
+ * @brief Handle X.509 certificate get subject key id.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[out] kid Kid.
+ * @param[in,out] kid_len Kid length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_get_subject_key_id(const x509_certificate_t *cert, const uint8_t **kid, uint32_t *kid_len)
 {
     return x509_cert_span_out(cert, (cert != NULL) ? cert->subject_key_id : NULL,
@@ -3375,8 +4351,10 @@ noxtls_return_t noxtls_x509_der_get_spki_algorithm(const uint8_t *der, uint32_t 
     }
     *oid = NULL;
     *oid_len = 0U;
-    if((asn1_get_tlv_span(&p, &der[der_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_tlv_span(&body, &body[body_len], 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(asn1_get_tlv_span(&p, &der[der_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_PARSE_FAILED;
+    }
+    if(asn1_get_tlv_span(&body, &body[body_len], 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
     }
     p = val;
@@ -3392,9 +4370,14 @@ noxtls_return_t noxtls_x509_der_get_spki_algorithm(const uint8_t *der, uint32_t 
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
     }
-    if((asn1_get_tlv_span(&p, tbs_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_tlv_span(&val, &val[val_len], 0x30U, &body, &body_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_oid_span(&body, &body[body_len], oid, oid_len) != NOXTLS_RETURN_SUCCESS)) {
+    noxtls_return_t span_rc = asn1_get_tlv_span(&p, tbs_end, 0x30U, &val, &val_len);
+    if(span_rc == NOXTLS_RETURN_SUCCESS) {
+        span_rc = asn1_get_tlv_span(&val, &val[val_len], 0x30U, &body, &body_len);
+    }
+    if(span_rc == NOXTLS_RETURN_SUCCESS) {
+        span_rc = asn1_get_oid_span(&body, &body[body_len], oid, oid_len);
+    }
+    if(span_rc != NOXTLS_RETURN_SUCCESS) {
         *oid = NULL;
         *oid_len = 0U;
         return NOXTLS_RETURN_CERT_PARSE_FAILED;
@@ -3465,7 +4448,6 @@ noxtls_return_t noxtls_x509_certificate_load_file(x509_certificate_t *cert, cons
     (void)filename;
     return NOXTLS_RETURN_FAILED;
 #else
-    FILE *fp;
     uint8_t *data = NULL;
     uint32_t len = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -3474,50 +4456,10 @@ noxtls_return_t noxtls_x509_certificate_load_file(x509_certificate_t *cert, cons
         return NOXTLS_RETURN_NULL;
     }
 
-    fp = noxtls_x509_fopen(filename, (const uint8_t *)"rb");
-    if(fp == NULL) {
-        return NOXTLS_RETURN_FAILED;
+    rc = x509_load_file_bounded(filename, X509_MAX_CERT_SIZE, 0, &data, &len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
     }
-
-    /* Get file size */
-    errno = 0;
-    if(fseek(fp, 0, SEEK_END) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-    {
-        long ftell_len = 0;
-        errno = 0;
-        ftell_len = ftell(fp);
-        if(errno != 0) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        if((ftell_len <= 0L) || (ftell_len > (long)X509_MAX_CERT_SIZE)) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        len = (uint32_t)ftell_len;
-    }
-    errno = 0;
-    if(fseek(fp, 0, SEEK_SET) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    data = (uint8_t*)NOXTLS_MALLOC(len);
-    if(data == NULL) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-    }
-
-    if(fread(data, 1, len, fp) != len) {
-        (void)noxtls_free(data);
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    (void)fclose(fp);
 
     /* Try DER first, then PEM */
     rc = noxtls_x509_certificate_parse_der(cert, data, len);
@@ -3540,12 +4482,12 @@ noxtls_return_t noxtls_x509_certificate_load_file(x509_certificate_t *cert, cons
 
 /**
  * @brief Map signature algorithm OID to hash algorithm and signature type
+ * @internal
  *
- * @param oid Signature algorithm OID
- * @param oid_len OID length
- * @param hash_algo Output hash algorithm
- * @param is_rsa Output: 1 if RSA, 0 if ECDSA, 2 if ML-DSA, 3 if SLH-DSA
- *
+ * @param[in] sig_oid Signature algorithm OID
+ * @param[in] sig_oid_len OID length
+ * @param[in,out] hash_algo Output hash algorithm
+ * @param[in,out] is_rsa Output: 1 if RSA, 0 if ECDSA, 2 if ML-DSA, 3 if SLH-DSA
  * @return NOXTLS_RETURN_SUCCESS on success
  */
 static noxtls_return_t noxtls_x509_map_signature_algorithm(const uint8_t *sig_oid, uint32_t sig_oid_len,
@@ -3686,19 +4628,14 @@ static noxtls_return_t noxtls_x509_map_signature_algorithm(const uint8_t *sig_oi
 
 /**
  * @brief RFC 5929 tls-server-end-point: return hash algorithm for hashing the server certificate.
+ * @internal
  *
  * This function returns the hash algorithm for hashing the server certificate.
  * RFC 5929 tls-server-end-point: return hash algorithm for hashing the server certificate.
  * If cert's signatureAlgorithm uses MD5 or SHA-1, use SHA-256; else use the cert's hash.
  *
- * @param[in] cert The certificate to get the channel binding hash algorithm for.
- * @param[out] hash_algo The hash algorithm to use for the channel binding.
- *
- * @return The return code of the function.
- *  
- * @param[in] cert The certificate to get the channel binding hash algorithm for.
- * @param[out] hash_algo The hash algorithm to use for the channel binding.
- *
+ * @param[in] sig_oid The certificate to get the channel binding hash algorithm for.
+ * @param[out] sig_oid_len The hash algorithm to use for the channel binding.
  * @return The return code of the function.
  */
 static noxtls_hash_algos_t x509_channel_binding_hash_from_oid(const uint8_t *sig_oid, uint32_t sig_oid_len)
@@ -3719,9 +4656,14 @@ static noxtls_hash_algos_t x509_channel_binding_hash_from_oid(const uint8_t *sig
     /* ecdsa-with-SHA1 1.2.840.10045.4.1 */
     static const uint8_t oid_ecdsa_sha1[] = {0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x01U};
 
-    if((oid_equal(sig_oid, sig_oid_len, oid_md5_rsa, (uint32_t)sizeof(oid_md5_rsa)) != 0) ||
-       (oid_equal(sig_oid, sig_oid_len, oid_sha1_rsa, (uint32_t)sizeof(oid_sha1_rsa)) != 0) ||
-       (oid_equal(sig_oid, sig_oid_len, oid_ecdsa_sha1, (uint32_t)sizeof(oid_ecdsa_sha1)) != 0)) {
+    int weak_hash = oid_equal(sig_oid, sig_oid_len, oid_md5_rsa, (uint32_t)sizeof(oid_md5_rsa));
+    if(weak_hash == 0) {
+        weak_hash = oid_equal(sig_oid, sig_oid_len, oid_sha1_rsa, (uint32_t)sizeof(oid_sha1_rsa));
+    }
+    if(weak_hash == 0) {
+        weak_hash = oid_equal(sig_oid, sig_oid_len, oid_ecdsa_sha1, (uint32_t)sizeof(oid_ecdsa_sha1));
+    }
+    if(weak_hash != 0) {
         return NOXTLS_HASH_SHA_256;
     }
     if(noxtls_x509_map_signature_algorithm(sig_oid, sig_oid_len, &mapped, &is_rsa) == NOXTLS_RETURN_SUCCESS) {
@@ -3730,12 +4672,25 @@ static noxtls_hash_algos_t x509_channel_binding_hash_from_oid(const uint8_t *sig
     return NOXTLS_HASH_SHA_256;
 }
 
+/**
+ * @brief RFC 5929 tls-server-end-point: get hash algorithm for hashing the server certificate. MD5/SHA-1 to SHA-256; else cert's signature hash.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in,out] hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_get_channel_binding_hash_algo(const x509_certificate_t *cert, noxtls_hash_algos_t *hash_algo)
 {
     if((cert == NULL) || (hash_algo == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
     *hash_algo = x509_channel_binding_hash_from_oid(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len);
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+    /* RSASSA-PSS names its hash in the parameters, not in the OID. */
+    if(x509_oid_is_rsassa_pss(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != 0) {
+        x509_channel_binding_pss(cert->raw_data, cert->raw_data_len, hash_algo);
+    }
+#endif
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -3772,23 +4727,33 @@ noxtls_return_t noxtls_x509_der_get_channel_binding_hash_algo(const uint8_t *der
         const uint8_t *body_end = &body[body_len];
         /* Skip the TBSCertificate, then read signatureAlgorithm.algorithm. */
         if((asn1_get_any_tlv(&body, body_end, &tag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-           (tag != 0x30U) ||
-           (asn1_get_tlv_span(&body, body_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_oid_span(&val, &val[val_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS)) {
+           (tag != 0x30U)) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(asn1_get_tlv_span(&body, body_end, 0x30U, &val, &val_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_PARSE_FAILED;
+        }
+        if(asn1_get_oid_span(&val, &val[val_len], &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_PARSE_FAILED;
         }
     }
     *hash_algo = x509_channel_binding_hash_from_oid(oid, oid_len);
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+    if(x509_oid_is_rsassa_pss(oid, oid_len) != 0) {
+        x509_channel_binding_pss(der, der_len, hash_algo);
+    }
+#endif
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
  * @brief Map curve OID to ecc_curve_t (for noxtls_x509 API)
+ * @internal
  *
  * This function maps a curve OID to an ecc_curve_t.
  *
- * @param[in] oid The OID to map.
- * @param[in] oid_len The length of the OID.
+ * @param[in] curve_oid The OID to map.
+ * @param[in] curve_oid_len The length of the OID.
  * @param[out] curve_type The curve type to map to.
  * @return The return code of the function.
  */
@@ -3851,6 +4816,7 @@ static noxtls_return_t noxtls_x509_ecc_curve_from_oid(const uint8_t *curve_oid, 
 
 /**
  * @brief Infer ecc_curve_t from public key length (uncompressed 0x04 || X || Y)
+ * @internal
  *
  * This function infers the ecc_curve_t from the public key length.
  *
@@ -3892,6 +4858,7 @@ static noxtls_return_t noxtls_x509_ecc_curve_from_pubkey_len(uint32_t pubkey_len
 
 /**
  * @brief Validate ECC public key bytes
+ * @internal
  *
  * This function validates the ECC public key bytes.
  *
@@ -3899,7 +4866,6 @@ static noxtls_return_t noxtls_x509_ecc_curve_from_pubkey_len(uint32_t pubkey_len
  * @param[in] pubkey_len The length of the public key.
  * @param[in] curve_oid The OID of the curve.
  * @param[in] curve_oid_len The length of the OID of the curve.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t noxtls_x509_validate_ecc_public_key_bytes(const uint8_t *pubkey,
@@ -3952,6 +4918,274 @@ static noxtls_return_t noxtls_x509_validate_ecc_public_key_bytes(const uint8_t *
     return (rc == NOXTLS_RETURN_SUCCESS) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_INVALID_PARAM;
 }
 
+#if NOXTLS_FEATURE_RSA
+/**
+ * @brief Map a modulus length in bytes to a supported RSA key size (up to RSA_MAX_KEY_SIZE).
+ * @internal
+ *
+ * @param[in] mod_len Mod length.
+ * @param[in,out] key_size Key size.
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_INVALID_PARAM.
+ */
+static noxtls_return_t x509_rsa_key_size(uint32_t mod_len, rsa_key_size_t *key_size)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((mod_len == X509_RSA_MODULUS_BYTES_1024) || (mod_len == X509_RSA_MODULUS_BYTES_2048) ||
+       (mod_len == X509_RSA_MODULUS_BYTES_3072) || (mod_len == X509_RSA_MODULUS_BYTES_4096)) {
+        *key_size = (rsa_key_size_t)(mod_len * 8U);
+#if NOXTLS_RSA_MAX_KEY_SIZE > 4096U
+    } else if(((mod_len == X509_RSA_MODULUS_BYTES_6144) || (mod_len == X509_RSA_MODULUS_BYTES_8192)) &&
+              ((mod_len * 8U) <= RSA_MAX_KEY_SIZE)) {
+        *key_size = (rsa_key_size_t)(mod_len * 8U);
+#endif
+    } else {
+        rc = NOXTLS_RETURN_INVALID_PARAM;
+    }
+    return rc;
+}
+
+/**
+ * @brief 1 when the certificate's public key is restricted to RSASSA-PSS (SPKI id-RSASSA-PSS).
+ * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_key_is_rsassa_pss(const x509_certificate_t *cert)
+{
+    static const uint8_t id_rsassa_pss[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0AU };
+
+    int matched = (cert->public_key_algorithm_oid != NULL) ? 1 : 0;
+    if(matched != 0) {
+        matched = (oid_equal(cert->public_key_algorithm_oid, (uint32_t)cert->public_key_algorithm_oid_len,
+                    id_rsassa_pss, (uint32_t)sizeof(id_rsassa_pss)) != 0) ? 1 : 0;
+    }
+    return matched;
+}
+
+#if NOXTLS_FEATURE_X509_RSASSA_PSS
+/**
+ * @brief Verify an RSASSA-PSS signature of a Certificate or CertificateList with @p issuer's key.
+ * @internal
+ *
+ * @param[in] der Complete signed structure (parameters are read from its signatureAlgorithm).
+ * @param[in] der_len Length in bytes.
+ * @param[in] issuer Issuer X.509 certificate.
+ * @param[in] tbs Signed bytes.
+ * @param[in] tbs_len To-be-signed length.
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_FAILED for a bad signature, a missing RSA key or parameters the issuer key does not permit; NOXTLS_RETURN_INVALID_ALGORITHM for SHA-1 or unsupported parameters; NOXTLS_RETURN_BAD_DATA for malformed parameters.
+ */
+static noxtls_return_t x509_verify_rsassa_pss(const uint8_t *der, uint32_t der_len,
+                                              const x509_certificate_t *issuer,
+                                              const uint8_t *tbs, uint32_t tbs_len,
+                                              const uint8_t *signature, uint32_t signature_len)
+{
+    x509_pss_params_t params;
+    rsa_key_size_t key_size = RSA_2048_BIT;
+    rsa_key_t rsa_key;
+    const uint8_t *mod = NULL;
+    uint32_t mod_len = 0U;
+    noxtls_return_t rc = x509_pss_signature_params(der, der_len, &params);
+
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    /* As for the PKCS#1 v1.5 schemes, SHA-1 (the ASN.1 default) is not accepted. */
+    if((params.hash == NOXTLS_HASH_SHA1) || (params.mgf_hash == NOXTLS_HASH_SHA1)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if((issuer->rsa_modulus == NULL) || (issuer->rsa_exponent == NULL)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    /* Parameter consistency with an id-RSASSA-PSS key that carries parameters. */
+    if((x509_key_is_rsassa_pss(issuer) != 0) && (issuer->public_key_algorithm_params_present != 0U)) {
+        x509_pss_params_t key_params;
+        const uint8_t *p = &issuer->public_key_algorithm_oid[issuer->public_key_algorithm_oid_len];
+        rc = x509_pss_params_parse(p, issuer->public_key, &key_params, NULL);
+        if((rc != NOXTLS_RETURN_SUCCESS) || (key_params.hash != params.hash) ||
+           (key_params.mgf_hash != params.mgf_hash) || (params.salt_len < key_params.salt_len)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    mod = issuer->rsa_modulus;
+    mod_len = issuer->rsa_modulus_len;
+    while((mod_len > 0U) && (mod[0] == 0U)) {
+        mod = &mod[1];
+        mod_len -= 1U;
+    }
+    rc = x509_rsa_key_size(mod_len, &key_size);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_rsa_key_init_public(&rsa_key, key_size, mod, mod_len,
+                                        issuer->rsa_exponent, issuer->rsa_exponent_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_rsa_verify_pss_ex(&rsa_key, tbs, tbs_len, signature, signature_len,
+                                      params.hash, params.mgf_hash, params.salt_len);
+        (void)noxtls_rsa_key_free(&rsa_key);
+    }
+    return rc;
+}
+
+/**
+ * @brief Verify an RSASSA-PSS signature of a signed structure shaped SEQUENCE { toBeSigned, signatureAlgorithm, ... } (Certificate, CertificateList, CertificationRequest, BasicOCSPResponse). The parameters are read from @p der.
+ *
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @param[in] issuer Issuer X.509 certificate.
+ * @param[in] tbs To-be-signed.
+ * @param[in] tbs_len To-be-signed length.
+ * @param[in] signature Signature.
+ * @param[in] signature_len Signature length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_internal_verify_pss(const uint8_t *der, uint32_t der_len,
+                                                const x509_certificate_t *issuer,
+                                                const uint8_t *tbs, uint32_t tbs_len,
+                                                const uint8_t *signature, uint32_t signature_len)
+{
+    if((der == NULL) || (issuer == NULL) || (tbs == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    return x509_verify_rsassa_pss(der, der_len, issuer, tbs, tbs_len, signature, signature_len);
+}
+
+/**
+ * @brief Digest length of a hash RSASSA-PSS signing accepts, or 0.
+ * @internal
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @return Computed length or value, or 0 on error.
+ */
+static uint32_t x509_pss_sign_hash_len(noxtls_hash_algos_t hash_algo)
+{
+    uint32_t len = 0U;
+
+    if(hash_algo == NOXTLS_HASH_SHA_256) {
+        len = 32U;
+#if NOXTLS_FEATURE_SHA384
+    } else if(hash_algo == NOXTLS_HASH_SHA_384) {
+        len = 48U;
+#endif
+#if NOXTLS_FEATURE_SHA512
+    } else if(hash_algo == NOXTLS_HASH_SHA_512) {
+        len = 64U;
+#endif
+    } else {
+        /* MISRA 15.7: not offered for signing */
+    }
+    return len;
+}
+
+/**
+ * @brief Write the id-RSASSA-PSS AlgorithmIdentifier for @p hash_algo (SHA-256/384/512, MGF1 with the same hash, salt length = digest length).
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @return The number of octets written, or 0.
+ */
+uint32_t noxtls_x509_internal_pss_algorithm(noxtls_hash_algos_t hash_algo, uint8_t *out, uint32_t out_max)
+{
+    /* SEQUENCE { id-RSASSA-PSS, { [0] SHA-2, [1] { id-mgf1, SHA-2 }, [2] saltLength } } */
+    static const uint8_t tmpl[NOXTLS_X509_PSS_ALG_ID_LEN] = {
+        0x30U, 0x41U, 0x06U, 0x09U, 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0AU,
+        0x30U, 0x34U,
+        0xA0U, 0x0FU, 0x30U, 0x0DU, 0x06U, 0x09U, 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U, 0x01U,
+        0x05U, 0x00U,
+        0xA1U, 0x1CU, 0x30U, 0x1AU, 0x06U, 0x09U, 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x08U,
+        0x30U, 0x0DU, 0x06U, 0x09U, 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x02U, 0x01U, 0x05U, 0x00U,
+        0xA2U, 0x03U, 0x02U, 0x01U, 0x20U
+    };
+    uint32_t h_len = x509_pss_sign_hash_len(hash_algo);
+    uint8_t arc = 1U;
+
+    if((out == NULL) || (out_max < NOXTLS_X509_PSS_ALG_ID_LEN) || (h_len == 0U)) {
+        return 0U;
+    }
+    if(h_len == 48U) {
+        arc = 2U;
+    } else if(h_len == 64U) {
+        arc = 3U;
+    } else {
+        /* SHA-256 */
+    }
+    noxtls_copy_u8(out, (size_t)out_max, tmpl, sizeof(tmpl));
+    out[29] = arc;
+    out[59] = arc;
+    out[66] = (uint8_t)h_len;
+    return NOXTLS_X509_PSS_ALG_ID_LEN;
+}
+
+/**
+ * @brief RSASSA-PSS sign with a DER or PEM RSA private key (salt length = digest length). A key restricted by id-RSASSA-PSS parameters refuses parameters it does not permit.
+ *
+ * @param[in] key Key.
+ * @param[in] key_len Key length.
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in,out] signature Signature.
+ * @param[in] signature_max Signature max.
+ * @param[in,out] signature_len Signature length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_internal_sign_pss(const uint8_t *key, uint32_t key_len,
+                                              const uint8_t *data, uint32_t data_len,
+                                              noxtls_hash_algos_t hash_algo,
+                                              uint8_t *signature, uint32_t signature_max,
+                                              uint32_t *signature_len)
+{
+    x509_private_key_t pk;
+    rsa_key_t rsa_key;
+    uint32_t h_len = x509_pss_sign_hash_len(hash_algo);
+    uint32_t n = signature_max;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((key == NULL) || (data == NULL) || (signature == NULL) || (signature_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    *signature_len = 0U;
+    if(h_len == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    (void)noxtls_x509_private_key_init(&pk);
+    rc = noxtls_x509_private_key_parse_der(&pk, key, key_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_x509_private_key_free(&pk);
+        (void)noxtls_x509_private_key_init(&pk);
+        rc = noxtls_x509_private_key_parse_pem(&pk, key, key_len);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (pk.key_type != X509_PRIVATE_KEY_RSA)) {
+        rc = NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (pk.rsa_pss_params_present != 0U) &&
+       ((pk.rsa_pss_hash != hash_algo) || (pk.rsa_pss_mgf_hash != hash_algo) || (pk.rsa_pss_salt_len > h_len))) {
+        rc = NOXTLS_RETURN_INVALID_ALGORITHM;  /* RFC 4055 3.3: outside the key's restrictions */
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_x509_private_key_to_rsa_key(&pk, &rsa_key);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(signature_max < rsa_key.key_bytes) {
+                rc = NOXTLS_RETURN_FAILED;
+            } else {
+                rc = noxtls_rsa_sign_pss_ex(&rsa_key, data, data_len, signature, &n, hash_algo, hash_algo,
+                                            h_len);
+            }
+            (void)noxtls_rsa_key_free(&rsa_key);
+        }
+    }
+    (void)noxtls_x509_private_key_free(&pk);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *signature_len = n;
+    }
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_X509_RSASSA_PSS */
+#endif /* NOXTLS_FEATURE_RSA */
+
 /**
  * @brief Verify certificate signature
  *
@@ -3972,7 +5206,7 @@ noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_
         return NOXTLS_RETURN_NULL;
     }
 
-    if((cert->parsed == 0) || (issuer->parsed == 0)) {
+    if((cert->parsed == 0U) || (issuer->parsed == 0U)) {
         CERT_DEBUG_PRINT("x509_certificate_verify_signature: certificate not parsed\n");
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED, cert, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED;
@@ -4042,6 +5276,20 @@ noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_
     }
 #endif
 
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+    if(x509_oid_is_rsassa_pss(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != 0) {
+        rc = x509_verify_rsassa_pss(cert->raw_data, cert->raw_data_len, issuer,
+                                    cert->tbs_certificate, cert->tbs_certificate_len,
+                                    cert->signature, cert->signature_len);
+        if((rc == NOXTLS_RETURN_SUCCESS) || (rc == NOXTLS_RETURN_INVALID_ALGORITHM) ||
+           (rc == NOXTLS_RETURN_NOT_ENOUGH_MEMORY)) {
+            return rc;
+        }
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED, cert, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED;
+    }
+#endif
+
     /* Map signature algorithm OID to hash algorithm and signature type */
     rc = noxtls_x509_map_signature_algorithm(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len,
                                      &hash_algo, &is_rsa);
@@ -4088,7 +5336,12 @@ noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_
     if(is_rsa == 1) {
 #if NOXTLS_FEATURE_RSA
         /* RSA signature verification */
-        if((issuer->rsa_modulus == NULL) || (issuer->rsa_exponent == NULL)) {
+        int reject = ((issuer->rsa_modulus == NULL) ||
+                      (issuer->rsa_exponent == NULL)) ? 1 : 0;
+        if(reject == 0) {
+            reject = (x509_key_is_rsassa_pss(issuer) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {  /* RFC 4055: a PSS key makes only PSS signatures */
             CERT_DEBUG_PRINT("x509_certificate_verify_signature: issuer RSA public key not available\n");
             cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED, cert, NULL, 0, 0);
             return NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED;
@@ -4110,16 +5363,7 @@ noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_
             exp_len -= 1U;
         }
         key_bytes = mod_len;
-        if(key_bytes == X509_RSA_MODULUS_BYTES_1024) {
-            key_size = RSA_1024_BIT;
-        } else if(key_bytes == X509_RSA_MODULUS_BYTES_2048) {
-            key_size = RSA_2048_BIT;
-        } else if(key_bytes == X509_RSA_MODULUS_BYTES_3072) {
-            key_size = RSA_3072_BIT;
-        } else if(key_bytes == X509_RSA_MODULUS_BYTES_4096) {
-            key_size = RSA_4096_BIT;
-        } else {
-            /* MISRA 15.7: final else path */
+        if(x509_rsa_key_size(key_bytes, &key_size) != NOXTLS_RETURN_SUCCESS) {
             CERT_DEBUG_PRINT("x509_certificate_verify_signature: unsupported RSA key size\n");
             return NOXTLS_RETURN_INVALID_PARAM;
         }
@@ -4360,6 +5604,7 @@ noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_
 /* ASN.1 time decoding is always compiled: validity is parsed once at certificate parse time. */
 /**
  * @brief Decode two-digit UTC year (YY) to full year.
+ * @internal
  *
  * This function decodes a two-digit UTC year (YY) to a full year.
  *
@@ -4375,6 +5620,7 @@ static int32_t x509_asn1_utc_year(const uint8_t *time_data)
 
 /**
  * @brief Load month..second from UTCTime digit layout (indices 2..11).
+ * @internal
  *
  * This function loads the month, day, hour, minute, and second from the UTCTime digit layout (indices 2..11).
  *
@@ -4384,7 +5630,6 @@ static int32_t x509_asn1_utc_year(const uint8_t *time_data)
  * @param[out] hour The hour to load
  * @param[out] minute The minute to load
  * @param[out] second The second to load
- * @return void
  */
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): grouped out-params are positional date-time components. */
 static void x509_asn1_utc_load_mdhm(const uint8_t *time_data, int32_t *month, int32_t *day, int32_t *hour, int32_t *minute, int32_t *second)
@@ -4418,6 +5663,7 @@ static void x509_asn1_utc_load_mdhm(const uint8_t *time_data, int32_t *month, in
 
 /**
  * @brief Decode four-digit GeneralizedTime year (YYYY).
+ * @internal
  *
  * This function decodes a four-digit GeneralizedTime year (YYYY).
  *
@@ -4436,6 +5682,7 @@ static int32_t x509_asn1_gt_year(const uint8_t *time_data)
 
 /**
  * @brief Load month..second from GeneralizedTime digit layout (indices 4..13).
+ * @internal
  *
  * This function loads the month, day, hour, minute, and second from the GeneralizedTime digit layout (indices 4..13).
  *
@@ -4445,7 +5692,6 @@ static int32_t x509_asn1_gt_year(const uint8_t *time_data)
  * @param[out] hour The hour to load
  * @param[out] minute The minute to load
  * @param[out] second The second to load
- * @return void
  */
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): grouped out-params are positional date-time components. */
 static void x509_asn1_gt_load_mdhm(const uint8_t *time_data, int32_t *month, int32_t *day, int32_t *hour, int32_t *minute, int32_t *second)
@@ -4479,10 +5725,9 @@ static void x509_asn1_gt_load_mdhm(const uint8_t *time_data, int32_t *month, int
 
 /**
  * @brief Convert ASN.1 time to seconds since the Unix epoch (64-bit, no time_t range check).
+ * @internal
  *
- * @param time_data ASN.1 time data (UTCTime or GeneralizedTime)
- * @param time_len Length of time data
- * @param time_out Output seconds since 1970-01-01T00:00:00Z
+ * @param[in] c C.
  * @return NOXTLS_RETURN_SUCCESS on success, error code otherwise
  */
 static int x509_is_ascii_digit(uint8_t c)
@@ -4490,11 +5735,27 @@ static int x509_is_ascii_digit(uint8_t c)
     return ((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) ? 1 : 0;
 }
 
+/**
+ * @brief Check whether X.509 leap year.
+ * @internal
+ *
+ * @param[in] y Y.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 static int x509_is_leap_year(int32_t y)
 {
     return ((((y % 4) == 0) && ((y % 100) != 0)) || ((y % 400) == 0)) ? 1 : 0;
 }
 
+/**
+ * @brief Handle X.509 ASN.1 time to epoch.
+ * @internal
+ *
+ * @param[in] time_data Time data.
+ * @param[in] time_len Time length.
+ * @param[out] time_out Time out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_t time_len, int64_t *time_out)
 {
     static const int32_t days_per_month[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -4559,6 +5820,7 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
                   ((time_data[pos] == (uint8_t)'+') || (time_data[pos] == (uint8_t)'-'))) {
             tz_pos = pos;
         } else {
+            /* MISRA 15.7: unsupported time zone suffix */
             return NOXTLS_RETURN_BAD_DATA;
         }
         year = x509_asn1_gt_year(time_data);
@@ -4578,10 +5840,13 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
            (x509_is_ascii_digit(time_data[tz_pos + 4U]) == 0)) {
             return NOXTLS_RETURN_BAD_DATA;
         }
-        tz_h = (int32_t)((((uint32_t)time_data[tz_pos + 1U] - (uint32_t)'0') * 10U) +
-                         ((uint32_t)time_data[tz_pos + 2U] - (uint32_t)'0'));
-        tz_m = (int32_t)((((uint32_t)time_data[tz_pos + 3U] - (uint32_t)'0') * 10U) +
-                         ((uint32_t)time_data[tz_pos + 4U] - (uint32_t)'0'));
+        /* MISRA 10.8: form the unsigned value first, then convert the object. */
+        uint32_t tz_hours = (((uint32_t)time_data[tz_pos + 1U] - (uint32_t)'0') * 10U) +
+                            ((uint32_t)time_data[tz_pos + 2U] - (uint32_t)'0');
+        uint32_t tz_minutes = (((uint32_t)time_data[tz_pos + 3U] - (uint32_t)'0') * 10U) +
+                              ((uint32_t)time_data[tz_pos + 4U] - (uint32_t)'0');
+        tz_h = (int32_t)tz_hours;
+        tz_m = (int32_t)tz_minutes;
         if((tz_h > 23) || (tz_m > 59)) {
             return NOXTLS_RETURN_BAD_DATA;
         }
@@ -4622,7 +5887,7 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
         }
     }
 
-    days += (int64_t)(day - 1);
+    days += (int64_t)day - 1LL;
 
     seconds = (days * 86400LL) + ((int64_t)hour * 3600LL) + ((int64_t)minute * 60LL) + (int64_t)second + tz_offset_sec;
 
@@ -4631,14 +5896,12 @@ static noxtls_return_t x509_asn1_time_to_epoch(const uint8_t *time_data, uint32_
     return NOXTLS_RETURN_SUCCESS;
 }
 
-#if NOXTLS_HAVE_TIME
 /**
  * @brief Reject epoch values that do not fit the platform noxtls_unix_time_t.
  * @internal
  *
- * @param seconds Seconds since the Unix epoch.
- * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED when noxtls_unix_time_t is 32-bit and
- *         @p seconds exceeds its range.
+ * @param[in] seconds Seconds since the Unix epoch.
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED when noxtls_unix_time_t is 32-bit and @p seconds exceeds its range.
  */
 static noxtls_return_t x509_epoch_fits_time_t(int64_t seconds)
 {
@@ -4664,17 +5927,19 @@ static noxtls_return_t x509_epoch_fits_time_t(int64_t seconds)
     return NOXTLS_RETURN_SUCCESS;
 }
 
-#endif /* NOXTLS_HAVE_TIME */
-
 /**
  * @brief Check certificate validity (not expired)
+ * @internal
  *
  * This function checks the validity of a certificate.
  *
  * @param[in] cert The certificate to check the validity of.
+ * @param[in] current_time Current time.
+ * @param[in] is_not_before Is not before.
+ * @param[in] check_time Check time.
+ * @param[out] out_bound Out bound.
  * @return The return code of the function.
  */
-#if NOXTLS_HAVE_TIME
 static noxtls_return_t x509_check_time_bound(const x509_certificate_t *cert,
                                               noxtls_unix_time_t current_time,
                                               int is_not_before,
@@ -4718,27 +5983,21 @@ static noxtls_return_t x509_check_time_bound(const x509_certificate_t *cert,
         CERT_DEBUG_PRINT("x509_certificate_check_validity: certificate expired\n");
         cert_fail_set(NOXTLS_RETURN_CERT_EXPIRED, cert, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_EXPIRED;
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
 
     return NOXTLS_RETURN_SUCCESS;
 }
-#endif /* NOXTLS_HAVE_TIME */
 
-#if NOXTLS_HAVE_TIME
 /**
  * @brief Check notBefore/notAfter of a parsed certificate against a given time.
  * @internal
  *
  * @param[in] cert Parsed certificate.
  * @param[in] current_time Reference time.
- * @param[in] check_time Nonzero compares the parsed bounds with UTC; zero only
- *                      validates their encoding and chronological order.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_EXPIRED, NOXTLS_RETURN_CERT_NOT_YET_VALID
- *         or NOXTLS_RETURN_BAD_DATA.
+ * @param[in] check_time Nonzero compares the parsed bounds with UTC; zero only validates their encoding and chronological order.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_EXPIRED, NOXTLS_RETURN_CERT_NOT_YET_VALID or NOXTLS_RETURN_BAD_DATA.
  */
 static noxtls_return_t x509_check_validity_window(const x509_certificate_t *cert,
                                                    noxtls_unix_time_t current_time, int check_time)
@@ -4764,33 +6023,39 @@ static noxtls_return_t x509_check_validity_window(const x509_certificate_t *cert
     CERT_DEBUG_PRINT("x509_certificate_check_validity: certificate is valid\n");
     return NOXTLS_RETURN_SUCCESS;
 }
-#endif /* NOXTLS_HAVE_TIME */
 
+/**
+ * @brief Handle X.509 certificate check validity.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_certificate_check_validity(const x509_certificate_t *cert)
 {
     if(cert == NULL) {
         return NOXTLS_RETURN_NULL;
     }
 
-    if(cert->parsed == 0) {
+    if(cert->parsed == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
 
-#if NOXTLS_HAVE_TIME
+    /* Skipped only when there is no clock at all. A configured clock that cannot tell the
+     * time fails the check. */
+    if(noxtls_time_source_configured() == 0) {
+        CERT_DEBUG_PRINT("x509_certificate_check_validity: no clock, skipping time-based validation\n");
+        return NOXTLS_RETURN_SUCCESS;
+    }
     {
         noxtls_unix_time_t current_time = noxtls_time_unix_seconds();
 
-        if(current_time == (noxtls_unix_time_t)-1) {
+        if(current_time < 0) {
             CERT_DEBUG_PRINT("x509_certificate_check_validity: failed to get current time\n");
             return NOXTLS_RETURN_FAILED;
         }
 
         return x509_check_validity_window(cert, current_time, 1);
     }
-#else
-    CERT_DEBUG_PRINT("x509_certificate_check_validity: time support not available, skipping time-based validation\n");
-    return NOXTLS_RETURN_SUCCESS;
-#endif /* NOXTLS_HAVE_TIME */
 }
 
 /**
@@ -4798,9 +6063,7 @@ noxtls_return_t noxtls_x509_certificate_check_validity(const x509_certificate_t 
  *
  * @param[in] cert Parsed certificate.
  * @param[in] now Seconds since the Unix epoch.
- *
- * @return NOXTLS_RETURN_SUCCESS, a CERT_* validity code, NOXTLS_RETURN_INVALID_PARAM when
- *         @p now is negative, or NOXTLS_RETURN_NOT_SUPPORTED without NOXTLS_HAVE_TIME.
+ * @return NOXTLS_RETURN_SUCCESS, a CERT_* validity code, or NOXTLS_RETURN_INVALID_PARAM when @p now is negative. The caller supplies the time, so no clock is needed.
  */
 noxtls_return_t noxtls_x509_certificate_check_validity_at(const x509_certificate_t *cert, int64_t now)
 {
@@ -4808,24 +6071,15 @@ noxtls_return_t noxtls_x509_certificate_check_validity_at(const x509_certificate
         return NOXTLS_RETURN_NULL;
     }
 
-    if(!cert->parsed) {
+    if(cert->parsed == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
 
-#if NOXTLS_HAVE_TIME
-    {
-        noxtls_unix_time_t reference = (noxtls_unix_time_t)now;
-
-        if(now < 0) {
-            return NOXTLS_RETURN_INVALID_PARAM;
-        }
-
-        return x509_check_validity_window(cert, reference, 1);
+    if(now < 0) {
+        return NOXTLS_RETURN_INVALID_PARAM;
     }
-#else
-    (void)now;
-    return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif /* NOXTLS_HAVE_TIME */
+
+    return x509_check_validity_window(cert, (noxtls_unix_time_t)now, 1);
 }
 
 /**
@@ -4837,7 +6091,6 @@ noxtls_return_t noxtls_x509_certificate_check_validity_at(const x509_certificate
  * @param[in] cert The certificate to get the public key from.
  * @param[out] key The public key.
  * @param[out] key_type The type of the public key.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_certificate_get_public_key(const x509_certificate_t *cert, void **key, uint32_t *key_type)
@@ -4854,7 +6107,7 @@ noxtls_return_t noxtls_x509_certificate_get_public_key(const x509_certificate_t 
     *key = NULL;
     *key_type = 0;
 
-    if(cert->parsed == 0) {
+    if(cert->parsed == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -4922,17 +6175,13 @@ noxtls_return_t x509_certificate_get_public_key(const x509_certificate_t *cert, 
 }
 
 /**
- * @brief Parse Distinguished Name
- * Helper function to get attribute name from OID
- * This function parses a Distinguished Name from a buffer.
+ * @brief Parse Distinguished Name Helper function to get attribute name from OID This function parses a Distinguished Name from a buffer.
+ * @internal
  *
- * @param[in] dn_data The buffer to parse the Distinguished Name from.
- * @param[in] dn_len The length of the buffer.
- * @param[out] output The buffer to store the Distinguished Name.
- * @param[in] output_size The size of the buffer to store the Distinguished Name.
+ * @param[in] attr_oid Attr OID.
+ * @param[in] attr_oid_len Attr OID length.
  * @return The return code of the function.
  */
-
 static const uint8_t * noxtls_x509_get_attr_name_from_oid(const uint8_t *attr_oid, uint32_t attr_oid_len)
 {
     /* Common OIDs for DN attributes */
@@ -4975,7 +6224,7 @@ static const uint8_t * noxtls_x509_get_attr_name_from_oid(const uint8_t *attr_oi
     return NULL;
 }
 
-/**     
+/**
  * @brief Parse Distinguished Name
  *
  * This function parses a Distinguished Name from a buffer.
@@ -5165,6 +6414,16 @@ noxtls_return_t noxtls_x509_parse_distinguished_name(const uint8_t *dn_data, uin
 /** Size of "YYYY-MM-DD HH:MM:SS" plus the NUL terminator. */
 #define X509_FORMATTED_TIME_SIZE 20U
 
+/**
+ * @brief Format X.509 utctime.
+ * @internal
+ *
+ * @param[out] output Output buffer.
+ * @param[in] output_size Maximum capacity of the output buffer in bytes.
+ * @param[in] year Year.
+ * @param[in] time_str Time str.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t x509_format_utctime(uint8_t *output, uint32_t output_size, int year, const uint8_t *time_str)
 {
     uint8_t ydigits[4];
@@ -5211,6 +6470,15 @@ static noxtls_return_t x509_format_utctime(uint8_t *output, uint32_t output_size
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Format X.509 generalized time.
+ * @internal
+ *
+ * @param[out] output Output buffer.
+ * @param[in] output_size Maximum capacity of the output buffer in bytes.
+ * @param[in] time_str Time str.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t x509_format_generalized_time(uint8_t *output, uint32_t output_size, const uint8_t *time_str)
 {
     if((output == NULL) || (output_size == 0U) || (time_str == NULL)) {
@@ -5243,6 +6511,15 @@ static noxtls_return_t x509_format_generalized_time(uint8_t *output, uint32_t ou
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Format an ASN.1 UTCTime/GeneralizedTime as "YYYY-MM-DD HH:MM:SS" (unrecognised forms are copied raw). The output is NUL-terminated whenever output_size > 0. Returns NOXTLS_RETURN_INVALID_PARAM when output_size is smaller than 20 bytes for a recognised time form, NOXTLS_RETURN_BAD_DATA for an unrepresentable year; output is then the empty string.
+ *
+ * @param[in] time_data Time data.
+ * @param[in] time_len Time length.
+ * @param[out] output Output buffer.
+ * @param[in] output_size Maximum capacity of the output buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_parse_time(const uint8_t *time_data, uint32_t time_len, uint8_t *output, uint32_t output_size)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -5329,8 +6606,7 @@ noxtls_return_t noxtls_x509_certificate_chain_init(x509_certificate_chain_t *cha
  *
  * @param[in,out] chain Initialized chain.
  * @param[in] capacity Required number of slots.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or
- *         NOXTLS_RETURN_FAILED on size overflow.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or NOXTLS_RETURN_FAILED on size overflow.
  */
 noxtls_return_t noxtls_x509_certificate_chain_reserve(x509_certificate_chain_t *chain, uint32_t capacity)
 {
@@ -5368,6 +6644,10 @@ noxtls_return_t noxtls_x509_certificate_chain_reserve(x509_certificate_chain_t *
 /**
  * @brief Return the next free slot of @p chain, growing it linearly when full.
  * @internal
+ *
+ * @param[in,out] chain X.509 certificate chain.
+ * @param[out] slot Slot.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_chain_next_slot(x509_certificate_chain_t *chain, x509_certificate_t **slot)
 {
@@ -5375,7 +6655,11 @@ static noxtls_return_t x509_chain_next_slot(x509_certificate_chain_t *chain, x50
 
     if(chain->count >= chain->capacity) {
         /* Linear growth by NOXTLS_X509_CHAIN_INITIAL_CAPACITY slots: no doubling, no reserve. */
-        uint32_t step = (NOXTLS_X509_CHAIN_INITIAL_CAPACITY > 0U) ? (uint32_t)NOXTLS_X509_CHAIN_INITIAL_CAPACITY : 1U;
+#if NOXTLS_X509_CHAIN_INITIAL_CAPACITY > 0U
+        uint32_t step = (uint32_t)NOXTLS_X509_CHAIN_INITIAL_CAPACITY;
+#else
+        uint32_t step = 1U;
+#endif
         if(chain->capacity > (UINT32_MAX - step)) {
             return NOXTLS_RETURN_FAILED;
         }
@@ -5461,6 +6745,12 @@ noxtls_return_t noxtls_x509_certificate_chain_add(x509_certificate_chain_t *chai
 /**
  * @brief Parse a DER certificate directly into a new chain slot.
  * @internal
+ *
+ * @param[in,out] chain X.509 certificate chain.
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @param[in] copy Copy.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_chain_add_der_common(x509_certificate_chain_t *chain, const uint8_t *der, uint32_t der_len,
                                                  int copy)
@@ -5523,8 +6813,7 @@ noxtls_return_t noxtls_x509_certificate_chain_add_der_nocopy(x509_certificate_ch
  * @param[in,out] chain Initialized peer-presented intermediate chain.
  * @param[in] der Certificate DER borrowed until the chain is freed.
  * @param[in] der_len Length of @p der.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED at the count limit,
- *         or the parse / memory error returned by the ordinary borrow-mode append path.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED at the count limit, or the parse / memory error returned by the ordinary borrow-mode append path.
  */
 noxtls_return_t noxtls_x509_certificate_chain_add_presented_der_nocopy(x509_certificate_chain_t *chain,
                                                                        const uint8_t *der, uint32_t der_len)
@@ -5594,6 +6883,7 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
     /* Verify each certificate is issued and signed by the next one, enforcing RFC 5280 constraints. */
     {
         uint32_t non_self_issued = 0U;
+        uint32_t nc_budget = NOXTLS_X509_MAX_NC_COMPARISONS;
         for(i = 0U; i < (chain->count - 1U); i += 1U) {
             const x509_certificate_t *child = &chain->certs[i];
             const x509_certificate_t *issuer = &chain->certs[i + 1U];
@@ -5627,18 +6917,22 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
                 uint32_t k = 0U;
                 for(k = 0U; k <= i; k += 1U) {
                     const x509_certificate_t *below = &chain->certs[k];
-                    if((k > 0U) && (x509_issuer_name_matches(below, below) != 0)) {
-                        continue;
+                    if(k > 0U) {
+                        if(x509_issuer_name_matches(below, below) != 0) {
+                            continue;
+                        }
                     }
-                    if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0) != NOXTLS_RETURN_SUCCESS) {
+                    if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0, &nc_budget) != NOXTLS_RETURN_SUCCESS) {
                         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, below, NULL, 0, k);
                         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                     }
                 }
             }
 
-            if((issuer_is_root == 0) && (x509_issuer_name_matches(issuer, issuer) == 0)) {
-                non_self_issued += 1U;
+            if(issuer_is_root == 0) {
+                if(x509_issuer_name_matches(issuer, issuer) == 0) {
+                    non_self_issued += 1U;
+                }
             }
         }
     }
@@ -5656,6 +6950,7 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
 }
 /**
  * @brief Compare two Distinguished Names
+ * @internal
  *
  * This function compares two Distinguished Names.
  *
@@ -5663,7 +6958,6 @@ noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chai
  * @param[in] lhs_len The length of the left-hand side Distinguished Name.
  * @param[in] rhs The right-hand side Distinguished Name.
  * @param[in] rhs_len The length of the right-hand side Distinguished Name.
- *
  * @return The return code of the function.
  */
 static int x509_dn_equal(const uint8_t *lhs, uint32_t lhs_len, const uint8_t *rhs, uint32_t rhs_len)
@@ -5690,7 +6984,6 @@ static int x509_dn_equal(const uint8_t *lhs, uint32_t lhs_len, const uint8_t *rh
  *
  * @param[in] lhs The left-hand side certificate.
  * @param[in] rhs The right-hand side certificate.
- *
  * @return 1 when both certificates are byte-identical, 0 otherwise.
  */
 static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certificate_t *rhs)
@@ -5705,9 +6998,10 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
     }
     if((lhs->raw_data != NULL) && (rhs->raw_data != NULL) &&
        (lhs->raw_data_len > 0U) && (rhs->raw_data_len > 0U)) {
-        if((lhs->raw_data_len == rhs->raw_data_len) &&
-           (noxtls_ct_memcmp(lhs->raw_data, rhs->raw_data, (size_t)lhs->raw_data_len) == 0)) {
-            same = 1;
+        if(lhs->raw_data_len == rhs->raw_data_len) {
+            if(noxtls_ct_memcmp(lhs->raw_data, rhs->raw_data, (size_t)lhs->raw_data_len) == 0) {
+                same = 1;
+            }
         }
         return same;
     }
@@ -5721,16 +7015,24 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
        (lhs->signature_algorithm_oid == NULL) || (rhs->signature_algorithm_oid == NULL)) {
         return 0;
     }
-    if((noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len) == 0) &&
-       (noxtls_ct_memcmp(lhs->signature_algorithm_oid, rhs->signature_algorithm_oid, (size_t)lhs->signature_algorithm_oid_len) == 0) &&
-       (noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len) == 0)) {
-        same = 1;
+    {
+        int diff = noxtls_ct_memcmp(lhs->tbs_certificate, rhs->tbs_certificate, (size_t)lhs->tbs_certificate_len);
+        if(diff == 0) {
+            diff = noxtls_ct_memcmp(lhs->signature_algorithm_oid, rhs->signature_algorithm_oid, (size_t)lhs->signature_algorithm_oid_len);
+        }
+        if(diff == 0) {
+            diff = noxtls_ct_memcmp(lhs->signature, rhs->signature, (size_t)lhs->signature_len);
+        }
+        if(diff == 0) {
+            same = 1;
+        }
     }
     return same;
 }
 
 /**
  * @brief Check issuer policy
+ * @internal
  *
  * This function checks the policy of an issuer.
  *
@@ -5741,8 +7043,9 @@ static int x509_cert_identical(const x509_certificate_t *lhs, const x509_certifi
  *
  * @param[in] issuer The issuer to check the policy of.
  * @param[in] path_depth_below The path depth below the issuer.
+ * @param[in] non_self_issued_below Non self issued below.
  * @param[in] is_anchor Nonzero when @p issuer is a configured trust anchor.
- *
+ * @param[in] required_eku Required Extended Key Usage.
  * @return The return code of the function.
  */
 static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer, uint32_t path_depth_below,
@@ -5778,13 +7081,13 @@ static noxtls_return_t x509_issuer_policy_check(const x509_certificate_t *issuer
 
 /**
  * @brief Check leaf policy
+ * @internal
  *
  * This function checks the policy of a leaf certificate.
  *
  * @param[in] leaf The leaf certificate to check the policy of.
- * @param[in] required_eku The required Extended Key Usage.
+ * @param[in] required_eku The required Extended Key Usage; 0 = unset, no EKU check.
  * @return The return code of the function.
- *
  */
 static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, uint32_t required_eku)
 {
@@ -5794,13 +7097,14 @@ static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, ui
         return NOXTLS_RETURN_NULL;
     }
     if(leaf->basic_constraints_ca == 1) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
-    if(((leaf->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) &&
+    /* required_eku 0 is "no purpose set": no Extended Key Usage check, as with an explicit policy. */
+    if((required_eku != 0U) && ((leaf->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) &&
        ((leaf->ext_key_usage_bits & (required_eku | X509_EKU_ANY)) == 0U)) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
     if(required_eku == X509_EKU_SERVER_AUTH) {
         required_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE |
@@ -5809,14 +7113,13 @@ static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, ui
     } else if(required_eku == X509_EKU_CLIENT_AUTH) {
         required_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE |
                              X509_KEY_USAGE_KEY_AGREEMENT;
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
     if(((leaf->ext_flags & X509_EXT_FLAG_KEY_USAGE) != 0U) &&
        ((leaf->key_usage_bits & required_key_usage) == 0U)) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
     return NOXTLS_RETURN_SUCCESS;
 }
@@ -5824,6 +7127,9 @@ static noxtls_return_t x509_leaf_policy_check(const x509_certificate_t *leaf, ui
 /**
  * @brief Return 1 for DirectoryString types compared with RFC 4518 caseIgnoreMatch here.
  * @internal
+ *
+ * @param[in] tag Tag.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_name_value_is_string(uint8_t tag)
 {
@@ -5837,6 +7143,10 @@ static int x509_name_value_is_string(uint8_t tag)
  * Leading/trailing spaces are ignored, internal runs of spaces count as one, ASCII letters are
  * compared case-insensitively; every other octet must match exactly (no Unicode folding).
  *
+ * @param[in] a A.
+ * @param[in] a_len A length.
+ * @param[in] b B.
+ * @param[in] b_len B length.
  * @return 1 when the prepared values are equal, 0 otherwise.
  */
 static int x509_name_value_equal_prepared(const uint8_t *a, uint32_t a_len, const uint8_t *b, uint32_t b_len)
@@ -5844,20 +7154,36 @@ static int x509_name_value_equal_prepared(const uint8_t *a, uint32_t a_len, cons
     uint32_t i = 0U;
     uint32_t j = 0U;
 
-    while((i < a_len) && (a[i] == (uint8_t)' ')) { i += 1U; }
-    while((j < b_len) && (b[j] == (uint8_t)' ')) { j += 1U; }
-    while((a_len > i) && (a[a_len - 1U] == (uint8_t)' ')) { a_len -= 1U; }
-    while((b_len > j) && (b[b_len - 1U] == (uint8_t)' ')) { b_len -= 1U; }
+    while((i < a_len) && (a[i] == (uint8_t)' ')) {
+        i += 1U;
+    }
+    while((j < b_len) && (b[j] == (uint8_t)' ')) {
+        j += 1U;
+    }
+    while((a_len > i) && (a[a_len - 1U] == (uint8_t)' ')) {
+        a_len -= 1U;
+    }
+    while((b_len > j) && (b[b_len - 1U] == (uint8_t)' ')) {
+        b_len -= 1U;
+    }
 
     while((i < a_len) && (j < b_len)) {
         uint8_t ca = a[i];
         uint8_t cb = b[j];
         if((ca == (uint8_t)' ') && (cb == (uint8_t)' ')) {
-            while((i < a_len) && (a[i] == (uint8_t)' ')) { i += 1U; }
-            while((j < b_len) && (b[j] == (uint8_t)' ')) { j += 1U; }
+            while((i < a_len) && (a[i] == (uint8_t)' ')) {
+                i += 1U;
+            }
+            while((j < b_len) && (b[j] == (uint8_t)' ')) {
+                j += 1U;
+            }
         } else {
-            if((ca >= (uint8_t)'A') && (ca <= (uint8_t)'Z')) { ca = (uint8_t)(ca + 32U); }
-            if((cb >= (uint8_t)'A') && (cb <= (uint8_t)'Z')) { cb = (uint8_t)(cb + 32U); }
+            if((ca >= (uint8_t)'A') && (ca <= (uint8_t)'Z')) {
+                ca = (uint8_t)(ca + 32U);
+            }
+            if((cb >= (uint8_t)'A') && (cb <= (uint8_t)'Z')) {
+                cb = (uint8_t)(cb + 32U);
+            }
             if(ca != cb) {
                 return 0;
             }
@@ -5876,6 +7202,10 @@ static int x509_name_value_equal_prepared(const uint8_t *a, uint32_t a_len, cons
  * the same order. Values match when their DER is identical or, for PrintableString/UTF8String
  * values, when they are equal after x509_name_value_equal_prepared(). Malformed names never match.
  *
+ * @param[in] a A.
+ * @param[in] a_len A length.
+ * @param[in] b B.
+ * @param[in] b_len B length.
  * @return 1 when the names match, 0 otherwise.
  */
 static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const uint8_t *b, uint32_t b_len)
@@ -5898,8 +7228,10 @@ static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const ui
         const uint8_t *set_a_end = NULL;
         const uint8_t *set_b_end = NULL;
 
-        if((asn1_get_tlv_span(&pa, ea, 0x31U, &set_a, &set_a_len) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_tlv_span(&pb, eb, 0x31U, &set_b, &set_b_len) != NOXTLS_RETURN_SUCCESS) ||
+        if(asn1_get_tlv_span(&pa, ea, 0x31U, &set_a, &set_a_len) != NOXTLS_RETURN_SUCCESS) {
+            return 0;
+        }
+        if((asn1_get_tlv_span(&pb, eb, 0x31U, &set_b, &set_b_len) != NOXTLS_RETURN_SUCCESS) ||
            (set_a_len == 0U) || (set_b_len == 0U)) {
             return 0;
         }
@@ -5921,30 +7253,44 @@ static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const ui
             uint32_t val_a_len = 0U;
             uint32_t val_b_len = 0U;
 
-            if((asn1_get_tlv_span(&set_a, set_a_end, 0x30U, &atv_a, &atv_a_len) != NOXTLS_RETURN_SUCCESS) ||
-               (asn1_get_tlv_span(&set_b, set_b_end, 0x30U, &atv_b, &atv_b_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(asn1_get_tlv_span(&set_a, set_a_end, 0x30U, &atv_a, &atv_a_len) != NOXTLS_RETURN_SUCCESS) {
+                return 0;
+            }
+            if(asn1_get_tlv_span(&set_b, set_b_end, 0x30U, &atv_b, &atv_b_len) != NOXTLS_RETURN_SUCCESS) {
                 return 0;
             }
             {
                 const uint8_t *atv_a_end = &atv_a[atv_a_len];
                 const uint8_t *atv_b_end = &atv_b[atv_b_len];
-                if((asn1_get_oid_span(&atv_a, atv_a_end, &oid_a, &oid_a_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_oid_span(&atv_b, atv_b_end, &oid_b, &oid_b_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (oid_equal(oid_a, oid_a_len, oid_b, oid_b_len) == 0) ||
-                   (asn1_get_any_tlv(&atv_a, atv_a_end, &tag_a, &val_a, &val_a_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_any_tlv(&atv_b, atv_b_end, &tag_b, &val_b, &val_b_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(asn1_get_oid_span(&atv_a, atv_a_end, &oid_a, &oid_a_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if(asn1_get_oid_span(&atv_b, atv_b_end, &oid_b, &oid_b_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if(oid_equal(oid_a, oid_a_len, oid_b, oid_b_len) == 0) {
+                    return 0;
+                }
+                if(asn1_get_any_tlv(&atv_a, atv_a_end, &tag_a, &val_a, &val_a_len) != NOXTLS_RETURN_SUCCESS) {
+                    return 0;
+                }
+                if((asn1_get_any_tlv(&atv_b, atv_b_end, &tag_b, &val_b, &val_b_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)atv_a != (uintptr_t)atv_a_end) ||
                    ((uintptr_t)atv_b != (uintptr_t)atv_b_end)) {
                     return 0;
                 }
             }
-            if((tag_a == tag_b) && (val_a_len == val_b_len) &&
-               (noxtls_ct_memcmp(val_a, val_b, (size_t)val_a_len) == 0)) {
+            int identical = 0;
+            if((tag_a == tag_b) && (val_a_len == val_b_len)) {
+                identical = (noxtls_ct_memcmp(val_a, val_b, (size_t)val_a_len) == 0) ? 1 : 0;
+            }
+            if(identical != 0) {
                 /* identical encoding */
             } else if((x509_name_value_is_string(tag_a) != 0) && (x509_name_value_is_string(tag_b) != 0) &&
                       (x509_name_value_equal_prepared(val_a, val_a_len, val_b, val_b_len) != 0)) {
                 /* equal after string preparation */
             } else {
+                /* MISRA 15.7: attribute values differ */
                 return 0;
             }
         }
@@ -5963,7 +7309,6 @@ static int x509_name_equal_normalized(const uint8_t *a, uint32_t a_len, const ui
  *
  * @param[in] subject_cert Certificate whose issuer is being looked up.
  * @param[in] candidate Candidate issuer certificate.
- *
  * @return 1 when the names match, 0 otherwise.
  */
 static int x509_issuer_name_matches(const x509_certificate_t *subject_cert, const x509_certificate_t *candidate)
@@ -5987,7 +7332,6 @@ static int x509_issuer_name_matches(const x509_certificate_t *subject_cert, cons
  *
  * @param[in] subject_cert Certificate whose issuer is being looked up.
  * @param[in] candidate Candidate issuer certificate.
- *
  * @return 1 when either identifier is absent or both are equal, 0 when they differ.
  */
 static int x509_key_id_matches(const x509_certificate_t *subject_cert, const x509_certificate_t *candidate)
@@ -6011,13 +7355,27 @@ static int x509_key_id_matches(const x509_certificate_t *subject_cert, const x50
 /* Name constraints (RFC 5280 4.2.1.10, 6.1.3 (b)/(c))                         */
 /* -------------------------------------------------------------------------- */
 
-/** Lower-case one ASCII octet. */
+/**
+ * @brief Lower-case one ASCII octet.
+ * @internal
+ *
+ * @param[in] c C.
+ * @return Computed value.
+ */
 static uint8_t x509_ascii_lower(uint8_t c)
 {
     return ((c >= (uint8_t)'A') && (c <= (uint8_t)'Z')) ? (uint8_t)(c + 32U) : c;
 }
 
-/** Case-insensitive ASCII comparison of two equal-length spans; 1 when equal. */
+/**
+ * @brief Case-insensitive ASCII comparison of two equal-length spans; 1 when equal.
+ * @internal
+ *
+ * @param[in] a A.
+ * @param[in] b B.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 static int x509_ascii_ieq(const uint8_t *a, const uint8_t *b, uint32_t len)
 {
     uint32_t i = 0U;
@@ -6036,6 +7394,12 @@ static int x509_ascii_ieq(const uint8_t *a, const uint8_t *b, uint32_t len)
  *
  * A base with a leading '.' matches subdomains only; an empty base matches every name.
  * Comparison is ASCII case-insensitive.
+ *
+ * @param[in] base Base.
+ * @param[in] base_len Base length.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_nc_dns_match(const uint8_t *base, uint32_t base_len, const uint8_t *name, uint32_t name_len)
 {
@@ -6065,6 +7429,12 @@ static int x509_nc_dns_match(const uint8_t *base, uint32_t base_len, const uint8
  * "*.suffix" matches every single-label subdomain "<label>.suffix" and therefore intersects any
  * excluded subtree whose parent domain is "suffix" (e.g. excluded "admin.example.com" must reject
  * "*.example.com").
+ *
+ * @param[in] base Base.
+ * @param[in] base_len Base length.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_nc_dns_excluded_match(const uint8_t *base, uint32_t base_len, const uint8_t *name, uint32_t name_len)
 {
@@ -6092,6 +7462,12 @@ static int x509_nc_dns_excluded_match(const uint8_t *base, uint32_t base_len, co
 /**
  * @brief rfc822Name subtree match (mailbox, host, or ".domain" constraint).
  * @internal
+ *
+ * @param[in] base Base.
+ * @param[in] base_len Base length.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_nc_email_match(const uint8_t *base, uint32_t base_len, const uint8_t *name, uint32_t name_len)
 {
@@ -6118,10 +7494,11 @@ static int x509_nc_email_match(const uint8_t *base, uint32_t base_len, const uin
     }
     if(base_at < base_len) {
         /* Exact mailbox: local part case-sensitive, domain case-insensitive. */
-        if((name_len == base_len) && (at == base_at) &&
-           (noxtls_ct_memcmp(name, base, (size_t)at) == 0) &&
-           (x509_ascii_ieq(&name[at], &base[at], name_len - at) != 0)) {
-            match = 1;
+        if((name_len == base_len) && (at == base_at)) {
+            if((noxtls_ct_memcmp(name, base, (size_t)at) == 0) &&
+               (x509_ascii_ieq(&name[at], &base[at], name_len - at) != 0)) {
+                match = 1;
+            }
         }
     } else if((base_len > 0U) && (base[0] == (uint8_t)'.')) {
         uint32_t dom_len = name_len - at - 1U;
@@ -6137,6 +7514,12 @@ static int x509_nc_email_match(const uint8_t *base, uint32_t base_len, const uin
 /**
  * @brief iPAddress subtree match: @p base is address || mask (8 or 32 octets).
  * @internal
+ *
+ * @param[in] base Base.
+ * @param[in] base_len Base length.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_nc_ip_match(const uint8_t *base, uint32_t base_len, const uint8_t *name, uint32_t name_len)
 {
@@ -6177,12 +7560,18 @@ static int x509_nc_dn_match(const uint8_t *base_name, uint32_t base_len, const u
     const uint8_t *n = rdns;
     const uint8_t *ne = &rdns[rdns_len];
 
-    if((base_name == NULL) || (rdns == NULL) ||
-       (asn1_get_tlv_span(&bp, &base_name[base_len], 0x30U, &base_rdns, &base_rdns_len) != NOXTLS_RETURN_SUCCESS) ||
-       ((uintptr_t)bp != (uintptr_t)(&base_name[base_len])) ||
-       (x509_validate_dn_rdns(base_rdns, base_rdns_len) == 0) ||
-       (x509_validate_dn_rdns(rdns, rdns_len) == 0)) {
-        return -1;  /* malformed Name or RDN: fail closed */
+    if((base_name == NULL) || (rdns == NULL)) {
+        return -1;  /* missing Name or RDN: fail closed */
+    }
+    if((asn1_get_tlv_span(&bp, &base_name[base_len], 0x30U, &base_rdns, &base_rdns_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)bp != (uintptr_t)(&base_name[base_len]))) {
+        return -1;  /* malformed base Name: fail closed */
+    }
+    if(x509_validate_dn_rdns(base_rdns, base_rdns_len) == 0) {
+        return -1;  /* malformed base RDN: fail closed */
+    }
+    if(x509_validate_dn_rdns(rdns, rdns_len) == 0) {
+        return -1;  /* malformed RDN: fail closed */
     }
     b = base_rdns;
     be = &base_rdns[base_rdns_len];
@@ -6221,13 +7610,20 @@ static int x509_nc_dn_match(const uint8_t *base_name, uint32_t base_len, const u
  * x400Address, ediPartyName, URI, registeredID) fail closed when the constraint names them
  * (RFC 5280 4.2.1.10: process the constraint or reject).
  *
- * @param[in] tag GeneralName tag of the name (0x81 rfc822Name, 0x82 dNSName, 0xA4 directoryName,
- *                0x87 iPAddress, others unsupported). For 0xA4 @p name is RDNSequence contents.
+ * @param[in] tag GeneralName tag of the name (0x81 rfc822Name, 0x82 dNSName, 0xA4 directoryName, 0x87 iPAddress, others unsupported). For 0xA4 @p name is RDNSequence contents.
+ * @param[in] name Name.
+ * @param[in] name_len Name length.
+ * @param[in] permitted Permitted.
+ * @param[in] permitted_len Permitted length.
+ * @param[in] excluded Excluded.
+ * @param[in] excluded_len Excluded length.
+ * @param[in,out] budget Budget.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED.
  */
 static noxtls_return_t x509_nc_check_name(uint8_t tag, const uint8_t *name, uint32_t name_len,
                                           const uint8_t *permitted, uint32_t permitted_len,
-                                          const uint8_t *excluded, uint32_t excluded_len)
+                                          const uint8_t *excluded, uint32_t excluded_len,
+                                          uint32_t *budget)
 {
     uint32_t li = 0U;
     int permitted_has_form = 0;
@@ -6249,8 +7645,25 @@ static noxtls_return_t x509_nc_check_name(uint8_t tag, const uint8_t *name, uint
             if(x509_nc_next_subtree(&sp, se, &btag, &base, &base_len) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             }
+            {
+                /* One unit per comparison plus one per 64 octets examined. */
+                uint32_t cost = 1U;
+                if(btag == tag) {
+                    cost += (base_len >> 6U) + (name_len >> 6U);
+                }
+                if(cost > *budget) {
+                    *budget = 0U;
+                    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                }
+                *budget -= cost;
+            }
             if(btag != tag) {
                 continue;
+            }
+            /* "host.example." names the same host as "host.example" but would not match a
+             * subtree, so it cannot be judged. */
+            if(((tag == 0x81U) || (tag == 0x82U)) && (name_len != 0U) && (name[name_len - 1U] == (uint8_t)'.')) {
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             }
             if(tag == 0x82U) {
                 match = (li == 0U) ? x509_nc_dns_excluded_match(base, base_len, name, name_len)
@@ -6287,9 +7700,12 @@ static noxtls_return_t x509_nc_check_name(uint8_t tag, const uint8_t *name, uint
 }
 
 /**
- * @brief Return 1 when a commonName value looks like a DNS host name (letters, digits, '-', '.',
- *        '*', with at least one '.'), so that it is subject to dNSName constraints.
+ * @brief Return 1 when a commonName value looks like a DNS host name (letters, digits, '-', '.', '*', with at least one '.'), so that it is subject to dNSName constraints.
  * @internal
+ *
+ * @param[in] v V.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_nc_cn_is_hostname(const uint8_t *v, uint32_t len)
 {
@@ -6303,6 +7719,7 @@ static int x509_nc_cn_is_hostname(const uint8_t *v, uint32_t len)
                   (c == (uint8_t)'-') || (c == (uint8_t)'*')) {
             /* host name character */
         } else {
+            /* MISRA 15.7: not a host name character */
             return 0;
         }
     }
@@ -6310,14 +7727,22 @@ static int x509_nc_cn_is_hostname(const uint8_t *v, uint32_t len)
 }
 
 /**
- * @brief Check the subject attributes of @p cert that carry names subject to constraints:
- *        emailAddress (as rfc822Name) and, when @p check_cn is set, host-name-like commonName
- *        values (as dNSName).
+ * @brief Check the subject attributes of @p cert that carry names subject to constraints: emailAddress (as rfc822Name) and, when @p check_cn is set, host-name-like commonName values (as dNSName).
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] check_cn Check cn.
+ * @param[in] permitted Permitted.
+ * @param[in] permitted_len Permitted length.
+ * @param[in] excluded Excluded.
+ * @param[in] excluded_len Excluded length.
+ * @param[in,out] budget Budget.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cert, int check_cn,
                                                    const uint8_t *permitted, uint32_t permitted_len,
-                                                   const uint8_t *excluded, uint32_t excluded_len)
+                                                   const uint8_t *excluded, uint32_t excluded_len,
+                                                   uint32_t *budget)
 {
     static const uint8_t oid_cn[] = { 0x55U, 0x04U, 0x03U };
     static const uint8_t oid_email[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x09U, 0x01U };
@@ -6349,30 +7774,38 @@ static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cer
             }
             {
                 const uint8_t *atv_end = &atv[atv_len];
-                if((asn1_get_oid_span(&atv, atv_end, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) ||
-                   (asn1_get_any_tlv(&atv, atv_end, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
+                if(asn1_get_oid_span(&atv, atv_end, &oid, &oid_len) != NOXTLS_RETURN_SUCCESS) {
+                    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                }
+                if((asn1_get_any_tlv(&atv, atv_end, &vtag, &val, &val_len) != NOXTLS_RETURN_SUCCESS) ||
                    ((uintptr_t)atv != (uintptr_t)atv_end)) {
                     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                 }
             }
             if(oid_equal(oid, oid_len, oid_email, (uint32_t)sizeof(oid_email)) != 0) {
-                if(x509_nc_check_name(0x81U, val, val_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+                if(x509_nc_check_name(0x81U, val, val_len, permitted, permitted_len, excluded, excluded_len,
+                                      budget) != NOXTLS_RETURN_SUCCESS) {
                     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                 }
-            } else if((check_cn != 0) && (oid_equal(oid, oid_len, oid_cn, (uint32_t)sizeof(oid_cn)) != 0) &&
-                      (x509_cn_value_tag_ok(vtag) != 0)) {
-                const uint8_t *cn_val = val;
-                uint32_t cn_len = val_len;
-                x509_trim_cn_spaces(&cn_val, &cn_len);
-                if((cn_len > 0U) && (cn_len <= X509_CN_HOSTNAME_MAX) &&
-                   (x509_bytes_have_nul(cn_val, cn_len) == 0) &&
-                   (x509_nc_cn_is_hostname(cn_val, cn_len) != 0)) {
-                    if(x509_nc_check_name(0x82U, cn_val, cn_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
-                        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            } else if(check_cn != 0) {
+                if((oid_equal(oid, oid_len, oid_cn, (uint32_t)sizeof(oid_cn)) != 0) &&
+                   (x509_cn_value_tag_ok(vtag) != 0)) {
+                    const uint8_t *cn_val = val;
+                    uint32_t cn_len = val_len;
+                    x509_trim_cn_spaces(&cn_val, &cn_len);
+                    if((cn_len > 0U) && (cn_len <= X509_CN_HOSTNAME_MAX) &&
+                       (x509_bytes_have_nul(cn_val, cn_len) == 0) &&
+                       (x509_nc_cn_is_hostname(cn_val, cn_len) != 0)) {
+                        if(x509_nc_check_name(0x82U, cn_val, cn_len, permitted, permitted_len, excluded, excluded_len,
+                                              budget) != NOXTLS_RETURN_SUCCESS) {
+                            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+                        }
                     }
+                } else {
+                    /* MISRA 15.7: attribute not subject to name constraints */
                 }
             } else {
-                /* MISRA 15.7: attribute not subject to name constraints */
+                /* MISRA 15.7: commonName checking not requested */
             }
         }
     }
@@ -6383,6 +7816,11 @@ static noxtls_return_t x509_nc_check_subject_attrs(const x509_certificate_t *cer
  * @brief Find the extnValue of the extension @p oid in a parsed certificate.
  * @internal
  *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] oid OID.
+ * @param[in] oid_len OID length.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
  * @return 1 when found (value / value_len set), 0 otherwise.
  */
 static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_t *oid, uint32_t oid_len,
@@ -6395,8 +7833,10 @@ static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_
     const uint8_t *le = NULL;
     uint8_t step = X509_EXT_STEP_SKIP;
 
-    if((p == NULL) || (cert->extensions_len < 2U) ||
-       (asn1_get_tlv_span(&p, &cert->extensions[cert->extensions_len], 0x30U, &list, &list_len) != NOXTLS_RETURN_SUCCESS)) {
+    if((p == NULL) || (cert->extensions_len < 2U)) {
+        return 0;
+    }
+    if(asn1_get_tlv_span(&p, &cert->extensions[cert->extensions_len], 0x30U, &list, &list_len) != NOXTLS_RETURN_SUCCESS) {
         return 0;
     }
     lp = list;
@@ -6408,8 +7848,10 @@ static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_
         if(x509_ext_list_next(&lp, le, &eoid, &eoid_len, &crit, value, value_len, &step) != NOXTLS_RETURN_SUCCESS) {
             return 0;
         }
-        if((step == X509_EXT_STEP_ITEM) && (oid_equal(eoid, eoid_len, oid, oid_len) != 0)) {
-            return 1;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(oid_equal(eoid, eoid_len, oid, oid_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
@@ -6427,9 +7869,11 @@ static int x509_cert_find_extension(const x509_certificate_t *cert, const uint8_
  * @param[in] ca Certificate carrying the constraints (X509_EXT_FLAG_NAME_CONSTRAINTS set).
  * @param[in] cert Certificate below @p ca in the path.
  * @param[in] is_leaf Nonzero for the end-entity certificate.
+ * @param[in,out] budget Comparison units left for this validation.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED.
  */
-static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x509_certificate_t *cert, int is_leaf)
+static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x509_certificate_t *cert, int is_leaf,
+                                          uint32_t *budget)
 {
     const uint8_t *nc_val = NULL;
     uint32_t nc_len = 0U;
@@ -6439,21 +7883,45 @@ static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x5
     uint32_t excluded_len = 0U;
     noxtls_x509_san_iter_t iter;
     int has_entry = 1;
+    uint32_t subtrees = 0U;
+    uint32_t san_entries = 0U;
+    uint32_t li = 0U;
 
-    if((x509_cert_find_extension(ca, s_x509_oid_name_constraints, (uint32_t)sizeof(s_x509_oid_name_constraints),
-                                 &nc_val, &nc_len) == 0) ||
-       (x509_nc_split(nc_val, nc_len, &permitted, &permitted_len, &excluded, &excluded_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(x509_cert_find_extension(ca, s_x509_oid_name_constraints, (uint32_t)sizeof(s_x509_oid_name_constraints),
+                                &nc_val, &nc_len) == 0) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;  /* flagged at parse but unreadable now: fail closed */
+    }
+    if(x509_nc_split(nc_val, nc_len, &permitted, &permitted_len, &excluded, &excluded_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;  /* flagged at parse but unreadable now: fail closed */
+    }
+    for(li = 0U; li < 2U; li += 1U) {
+        const uint8_t *sp = (li == 0U) ? excluded : permitted;
+        const uint8_t *se = NULL;
+        if(sp == NULL) {
+            continue;
+        }
+        se = &sp[(li == 0U) ? excluded_len : permitted_len];
+        while((uintptr_t)sp < (uintptr_t)se) {
+            uint8_t btag = 0U;
+            const uint8_t *base = NULL;
+            uint32_t base_len = 0U;
+            if((x509_nc_next_subtree(&sp, se, &btag, &base, &base_len) != NOXTLS_RETURN_SUCCESS) ||
+               (subtrees >= NOXTLS_X509_MAX_NC_SUBTREES)) {
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
+            subtrees += 1U;
+        }
     }
 
     if((cert->subject != NULL) && (cert->subject_len > 0U)) {
         if(x509_nc_check_name(0xA4U, cert->subject, cert->subject_len,
-                              permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+                              permitted, permitted_len, excluded, excluded_len, budget) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
     }
     if(x509_nc_check_subject_attrs(cert, ((is_leaf != 0) && (cert->san_dns_count == 0U)) ? 1 : 0,
-                                   permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+                                   permitted, permitted_len, excluded, excluded_len,
+                                   budget) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
 
@@ -6471,6 +7939,10 @@ static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x5
             uint8_t gtag = 0U;
             const uint8_t *nv = v;
             uint32_t nv_len = v_len;
+            if(san_entries >= NOXTLS_X509_MAX_NC_SAN_ENTRIES) {
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
+            san_entries += 1U;
             if(type == NOXTLS_X509_SAN_EMAIL) {
                 gtag = 0x81U;
             } else if(type == NOXTLS_X509_SAN_DNS) {
@@ -6490,7 +7962,8 @@ static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x5
                  * URI [6] 86, registeredID [8] 88 (primitive). */
                 gtag = ((type == 0U) || (type == 3U) || (type == 5U)) ? (uint8_t)(0xA0U | type) : (uint8_t)(0x80U | type);
             }
-            if(x509_nc_check_name(gtag, nv, nv_len, permitted, permitted_len, excluded, excluded_len) != NOXTLS_RETURN_SUCCESS) {
+            if(x509_nc_check_name(gtag, nv, nv_len, permitted, permitted_len, excluded, excluded_len,
+                                  budget) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             }
         }
@@ -6499,8 +7972,41 @@ static noxtls_return_t x509_nc_check_cert(const x509_certificate_t *ca, const x5
 }
 
 /**
+ * @brief Apply the nameConstraints of @p ca (when present) to @p cert.
+ *
+ * @param[in] ca Ca.
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] is_leaf Is leaf.
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED.
+ */
+noxtls_return_t noxtls_x509_internal_check_name_constraints(const x509_certificate_t *ca,
+                                                            const x509_certificate_t *cert, int is_leaf)
+{
+    uint32_t budget = NOXTLS_X509_MAX_NC_COMPARISONS;
+
+    if((ca == NULL) || (cert == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((ca->ext_flags & X509_EXT_FLAG_NAME_CONSTRAINTS) == 0U) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    /* RFC 5280 6.1.3 (b)/(c): a self-issued CA certificate is exempt. */
+    if(is_leaf == 0) {
+        if(x509_issuer_name_matches(cert, cert) != 0) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    }
+    return x509_nc_check_cert(ca, cert, is_leaf, &budget);
+}
+
+/**
  * @brief Return 1 when @p candidate is already in the active path @p path[0..depth].
  * @internal
+ *
+ * @param[in,out] path Path.
+ * @param[in] depth Depth.
+ * @param[in] candidate Candidate.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_path_contains_cert(const x509_certificate_t * const *path, uint32_t depth,
                                    const x509_certificate_t *candidate)
@@ -6517,6 +8023,9 @@ static int x509_path_contains_cert(const x509_certificate_t * const *path, uint3
 /**
  * @brief Priority for reporting the most informative failure when all DFS paths fail.
  * @internal
+ *
+ * @param[in] rc Rc.
+ * @return Computed length or value, or 0 on error.
  */
 static uint32_t x509_verify_rc_priority(noxtls_return_t rc)
 {
@@ -6535,12 +8044,12 @@ static uint32_t x509_verify_rc_priority(noxtls_return_t rc)
 
 /**
  * @brief Check if a certificate chain contains a certificate
+ * @internal
  *
  * Membership requires a byte-identical certificate (see x509_cert_identical()).
  *
  * @param[in] chain The certificate chain to check.
  * @param[in] cert The certificate to check for.
- *
  * @return 1 when @p chain contains @p cert, 0 otherwise.
  */
 static int x509_chain_contains_cert(const x509_certificate_chain_t *chain, const x509_certificate_t *cert)
@@ -6563,6 +8072,7 @@ static int x509_chain_contains_cert(const x509_certificate_chain_t *chain, const
 
 /**
  * @brief Check if two serial numbers are equal
+ * @internal
  *
  * This function checks if two serial numbers are equal.
  *
@@ -6617,14 +8127,15 @@ static int x509_serial_equal_normalized(const uint8_t *a, uint32_t alen, const u
 
 /**
  * @brief Convert PEM CRL to DER
+ * @internal
  *
  * This function converts a PEM CRL to DER.
  *
  * @param[in] data The PEM CRL data.
  * @param[in] length The length of the PEM CRL data.
  * @param[out] output The DER CRL data.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
  * @param[out] out_len The length of the DER CRL data.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t noxtls_x509_crl_pem_to_der(const uint8_t *data, uint32_t length,
@@ -6683,7 +8194,6 @@ static noxtls_return_t noxtls_x509_crl_pem_to_der(const uint8_t *data, uint32_t 
  * This function initializes a CRL.
  *
  * @param[in] crl The CRL to initialize.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_crl_init(noxtls_x509_crl_t *crl)
@@ -6701,7 +8211,6 @@ noxtls_return_t noxtls_x509_crl_init(noxtls_x509_crl_t *crl)
  * This function frees a CRL.
  *
  * @param[in] crl The CRL to free.
- * @return The return code of the function.
  */
 void noxtls_x509_crl_free(noxtls_x509_crl_t *crl)
 {
@@ -6746,7 +8255,10 @@ static noxtls_return_t x509_crl_parse_time(const uint8_t **p, const uint8_t *end
     } else {
         /* MISRA 15.7: unreachable, caller checked tag */
     }
-    *bad = ((tag_len_ok != 0) && (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS)) ? 0U : 1U;
+    *bad = 1U;
+    if(tag_len_ok != 0) {
+        *bad = (x509_asn1_time_to_epoch(t, t_len, seconds) == NOXTLS_RETURN_SUCCESS) ? 0U : 1U;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -6787,8 +8299,10 @@ static noxtls_return_t x509_crl_check_entry_extensions(const uint8_t *p, const u
            (critical != 0)) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
-        if((step == X509_EXT_STEP_ITEM) && (x509_ext_oid_seen_before(list, item_start, oid, oid_len) != 0)) {
-            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        if(step == X509_EXT_STEP_ITEM) {
+            if(x509_ext_oid_seen_before(list, item_start, oid, oid_len) != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
         }
     }
     return NOXTLS_RETURN_SUCCESS;
@@ -6802,6 +8316,9 @@ static noxtls_return_t x509_crl_check_entry_extensions(const uint8_t *p, const u
  * Refused (the CRL is not a complete CRL for the issuer's certificates, or cannot be scoped):
  * nameRelativeToCRLIssuer, onlySomeReasons, indirectCRL, onlyContainsAttributeCerts.
  *
+ * @param[in,out] crl X.509 Certificate Revocation List.
+ * @param[in] val Val.
+ * @param[in] val_len Val length.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CRL_PARSE_FAILED.
  */
 static noxtls_return_t x509_crl_parse_idp(noxtls_x509_crl_t *crl, const uint8_t *val, uint32_t val_len)
@@ -6872,6 +8389,9 @@ static noxtls_return_t x509_crl_parse_idp(noxtls_x509_crl_t *crl, const uint8_t 
  * non-critical extensions (authorityKeyIdentifier, cRLNumber, issuerAltName, freshestCRL,
  * authorityInfoAccess, ...) are informational.
  *
+ * @param[in,out] crl X.509 Certificate Revocation List.
+ * @param[in] ext Extension.
+ * @param[in] ext_len Extension length.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CRL_PARSE_FAILED.
  */
 static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const uint8_t *ext, uint32_t ext_len)
@@ -6913,7 +8433,10 @@ static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const u
         if(oid_equal(oid, oid_len, oid_delta_crl, (uint32_t)sizeof(oid_delta_crl)) != 0) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;  /* delta CRL: not a complete CRL */
         } else if(oid_equal(oid, oid_len, oid_idp, (uint32_t)sizeof(oid_idp)) != 0) {
-            if((seen_idp != 0) || (x509_crl_parse_idp(crl, val, val_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(seen_idp != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
+            if(x509_crl_parse_idp(crl, val, val_len) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
             }
             seen_idp = 1;
@@ -6921,7 +8444,10 @@ static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const u
             /* RFC 5280 Section 5.2.1: CRL AKI MUST be non-critical and well-formed. */
             const uint8_t *kid = NULL;
             uint8_t kid_len = 0U;
-            if((critical != 0) || (x509_parse_aki_value(val, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS)) {
+            if(critical != 0) {
+                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+            }
+            if(x509_parse_aki_value(val, val_len, &kid, &kid_len) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
             }
             crl->authority_key_id = kid;
@@ -6937,6 +8463,7 @@ static noxtls_return_t x509_crl_parse_extensions(noxtls_x509_crl_t *crl, const u
 
 /**
  * @brief Parse the CRL DER held in crl->raw_data into spans (no further allocation).
+ * @internal
  *
  * revokedCertificates is validated here (every entry is a SEQUENCE starting with an INTEGER
  * serial of at most X509_MAX_SERIAL_SIZE octets, at most NOXTLS_X509_CRL_MAX_REVOKED entries);
@@ -7084,8 +8611,10 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
                         }
                         if((uintptr_t)ep < (uintptr_t)(&entry[entry_len])) {
                             /* RFC 5280 Section 5.1.2.1: crlEntryExtensions require v2 (version == 1). */
-                            if((crl->version != 1U) ||
-                               (x509_crl_check_entry_extensions(ep, &entry[entry_len]) != NOXTLS_RETURN_SUCCESS)) {
+                            if(crl->version != 1U) {
+                                return NOXTLS_RETURN_CRL_PARSE_FAILED;
+                            }
+                            if(x509_crl_check_entry_extensions(ep, &entry[entry_len]) != NOXTLS_RETURN_SUCCESS) {
                                 return NOXTLS_RETURN_CRL_PARSE_FAILED;
                             }
                         }
@@ -7112,9 +8641,13 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         /* crlExtensions [0] EXPLICIT Extensions: require v2 (version == 1), walked, never skipped unread. */
         const uint8_t *ext = NULL;
         uint32_t ext_len = 0U;
-        if((crl->version != 1U) ||
-           (asn1_get_tlv_span(&tbs_ptr, tbs_end, 0xA0U, &ext, &ext_len) != NOXTLS_RETURN_SUCCESS) ||
-           (x509_crl_parse_extensions(crl, ext, ext_len) != NOXTLS_RETURN_SUCCESS)) {
+        if(crl->version != 1U) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(asn1_get_tlv_span(&tbs_ptr, tbs_end, 0xA0U, &ext, &ext_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(x509_crl_parse_extensions(crl, ext, ext_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -7130,8 +8663,10 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
         if(asn1_get_sequence(&ptr, cert_list_end, &sig_alg_data, &sig_alg_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
-        if((sig_alg_len != tbs_sig_alg_len) ||
-           (noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0)) {
+        if(sig_alg_len != tbs_sig_alg_len) {
+            return NOXTLS_RETURN_CRL_PARSE_FAILED;
+        }
+        if(noxtls_ct_memcmp(sig_alg_data, tbs_sig_alg_data, (size_t)sig_alg_len) != 0) {
             return NOXTLS_RETURN_CRL_PARSE_FAILED;
         }
     }
@@ -7158,6 +8693,12 @@ static noxtls_return_t x509_crl_parse_der_body(noxtls_x509_crl_t *crl)
 /**
  * @brief Shared implementation of the copying and borrowing CRL parsers.
  * @internal
+ *
+ * @param[in,out] crl X.509 Certificate Revocation List.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] copy Copy.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_crl_parse_der_common(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len, int copy)
 {
@@ -7194,11 +8735,27 @@ static noxtls_return_t x509_crl_parse_der_common(noxtls_x509_crl_t *crl, const u
     return rc;
 }
 
+/**
+ * @brief Parse a DER CRL (one heap copy of the DER, at most X509_MAX_CRL_SIZE bytes; no other allocation).
+ *
+ * @param[in,out] crl X.509 Certificate Revocation List.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_crl_parse_der(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len)
 {
     return x509_crl_parse_der_common(crl, data, len, 1);
 }
 
+/**
+ * @brief Parse a DER CRL without copying it: @p data must outlive the CRL (no heap).
+ *
+ * @param[in,out] crl X.509 Certificate Revocation List.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_crl_parse_der_nocopy(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len)
 {
     return x509_crl_parse_der_common(crl, data, len, 0);
@@ -7212,7 +8769,6 @@ noxtls_return_t noxtls_x509_crl_parse_der_nocopy(noxtls_x509_crl_t *crl, const u
  * @param[in] crl The CRL to parse.
  * @param[in] data The PEM data to parse.
  * @param[in] len The length of the PEM data.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_crl_parse_pem(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len)
@@ -7263,7 +8819,6 @@ noxtls_return_t noxtls_x509_crl_load_file(noxtls_x509_crl_t *crl, const uint8_t 
     (void)filename;
     return NOXTLS_RETURN_FAILED;
 #else
-    FILE *fp;
     uint8_t *data = NULL;
     uint32_t file_len = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -7272,48 +8827,10 @@ noxtls_return_t noxtls_x509_crl_load_file(noxtls_x509_crl_t *crl, const uint8_t 
         return NOXTLS_RETURN_NULL;
     }
 
-    fp = noxtls_x509_fopen(filename, (const uint8_t *)"rb");
-    if(fp == NULL) {
-        return NOXTLS_RETURN_FAILED;
+    rc = x509_load_file_bounded(filename, X509_MAX_CRL_SIZE, 0, &data, &file_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
     }
-
-    errno = 0;
-    if(fseek(fp, 0, SEEK_END) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-    {
-        long ftell_len = 0;
-        errno = 0;
-        ftell_len = ftell(fp);
-        if(errno != 0) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        if((ftell_len <= 0L) || (ftell_len > (long)X509_MAX_CRL_SIZE)) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        file_len = (uint32_t)ftell_len;
-    }
-    errno = 0;
-    if(fseek(fp, 0, SEEK_SET) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    data = (uint8_t*)NOXTLS_MALLOC(file_len);
-    if(data == NULL) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-    }
-
-    if(fread(data, 1, file_len, fp) != file_len) {
-        (void)noxtls_free(data);
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-    (void)fclose(fp);
 
     rc = noxtls_x509_crl_parse_der(crl, data, file_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -7330,11 +8847,12 @@ noxtls_return_t noxtls_x509_crl_load_file(noxtls_x509_crl_t *crl, const uint8_t 
  * This function checks if a certificate is revoked.
  *
  * @param[in] crl The CRL to check.
- * @param[in] cert The certificate to check.
- *
+ * @param[in] entry_index Entry index.
+ * @param[out] serial Serial.
+ * @param[in,out] serial_len Serial length.
  * @return The return code of the function.
  */
-noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl, uint32_t index,
+noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl, uint32_t entry_index,
                                                    const uint8_t **serial, uint32_t *serial_len)
 {
     const uint8_t *walk = NULL;
@@ -7346,7 +8864,7 @@ noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl,
     }
     *serial = NULL;
     *serial_len = 0U;
-    if((crl->parsed == 0) || (crl->revoked_list == NULL) || (index >= crl->revoked_count)) {
+    if((crl->parsed == 0) || (crl->revoked_list == NULL) || (entry_index >= crl->revoked_count)) {
         return NOXTLS_RETURN_FAILED;
     }
     walk = crl->revoked_list;
@@ -7360,7 +8878,7 @@ noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl,
             return NOXTLS_RETURN_FAILED;
         }
         ep = entry;
-        if(i == index) {
+        if(i == entry_index) {
             return (asn1_get_integer_span(&ep, &entry[entry_len], serial, serial_len) == NOXTLS_RETURN_SUCCESS) ?
                    NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
         }
@@ -7369,6 +8887,13 @@ noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl,
     return NOXTLS_RETURN_FAILED;
 }
 
+/**
+ * @brief Returns 1 if \p cert serial appears on \p crl (requires parsed CRL).
+ *
+ * @param[in] crl X.509 Certificate Revocation List.
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 int noxtls_x509_crl_serial_is_revoked(const noxtls_x509_crl_t *crl, const x509_certificate_t *cert)
 {
     const uint8_t *walk = NULL;
@@ -7389,24 +8914,24 @@ int noxtls_x509_crl_serial_is_revoked(const noxtls_x509_crl_t *crl, const x509_c
             return 0;
         }
         ep = entry;
-        if((asn1_get_integer_span(&ep, &entry[entry_len], &s, &slen) == NOXTLS_RETURN_SUCCESS) &&
-           (x509_serial_equal_normalized(s, slen, cert->serial_number, cert->serial_number_len) != 0)) {
-            return 1;
+        if(asn1_get_integer_span(&ep, &entry[entry_len], &s, &slen) == NOXTLS_RETURN_SUCCESS) {
+            if(x509_serial_equal_normalized(s, slen, cert->serial_number, cert->serial_number_len) != 0) {
+                return 1;
+            }
         }
     }
     return 0;
 }
 
-#if NOXTLS_HAVE_TIME
-
 /**
  * @brief Check the times of a CRL
+ * @internal
  *
  * This function checks the times of a CRL.
  *
  * @param[in] crl The CRL to check.
+ * @param[in] policy X.509 certificate verification policy.
  * @param[in] flags_out The flags to check.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t noxtls_x509_crl_check_times(const noxtls_x509_crl_t *crl,
@@ -7429,6 +8954,10 @@ static noxtls_return_t noxtls_x509_crl_check_times(const noxtls_x509_crl_t *crl,
         }
         now = (noxtls_unix_time_t)policy->verify_time;
     } else {
+        if(noxtls_time_source_configured() == 0) {
+            /* No clock: freshness is not judged, as for certificate validity. */
+            return NOXTLS_RETURN_SUCCESS;
+        }
         now = noxtls_time_unix_seconds();
     }
 
@@ -7466,28 +8995,6 @@ static noxtls_return_t noxtls_x509_crl_check_times(const noxtls_x509_crl_t *crl,
 
     return NOXTLS_RETURN_SUCCESS;
 }
-#else
-
-/**
- * @brief Check the times of a CRL
- *
- * This function checks the times of a CRL.
- *
- * @param[in] crl The CRL to check.
- * @param[in] flags_out The flags to check.
- *
- * @return The return code of the function.
- */
-static noxtls_return_t noxtls_x509_crl_check_times(const noxtls_x509_crl_t *crl,
-                                                   const noxtls_x509_verify_policy_t *policy,
-                                                   const noxtls_x509_verify_flags_t *flags_out)
-{
-    (void)crl;
-    (void)policy;
-    (void)flags_out;
-    return NOXTLS_RETURN_SUCCESS;
-}
-#endif
 
 /**
  * @brief Verify the signature of a CRL
@@ -7497,17 +9004,16 @@ static noxtls_return_t noxtls_x509_crl_check_times(const noxtls_x509_crl_t *crl,
  * @param[in] crl The CRL to verify.
  * @param[in] issuer The issuer of the CRL.
  * @param[in] flags_out The flags to verify.
- *
  * @return The return code of the function.
  */
-static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t *crl, const x509_certificate_t *issuer,
-                                                        noxtls_x509_verify_flags_t *flags_out)
+noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t *crl, const x509_certificate_t *issuer,
+                                                 noxtls_x509_verify_flags_t *flags_out)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     noxtls_hash_algos_t hash_algo = NOXTLS_HASH_SHA_256;
     int is_rsa = 0;
 
-    if((crl == NULL) || (issuer == NULL) || (crl->parsed == 0) || (issuer->parsed == 0)) {
+    if((crl == NULL) || (issuer == NULL) || (crl->parsed == 0) || (issuer->parsed == 0U)) {
         return NOXTLS_RETURN_NULL;
     }
     if((crl->tbs_crl == NULL) || (crl->tbs_crl_len == 0U) || (crl->signature == NULL) || (crl->signature_len == 0U)) {
@@ -7580,6 +9086,21 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
     }
 #endif
 
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+    if(x509_oid_is_rsassa_pss(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != 0) {
+        rc = x509_verify_rsassa_pss(crl->raw_data, crl->raw_data_len, issuer, crl->tbs_crl, crl->tbs_crl_len,
+                                    crl->signature, crl->signature_len);
+        if((rc == NOXTLS_RETURN_SUCCESS) || (rc == NOXTLS_RETURN_INVALID_ALGORITHM) ||
+           (rc == NOXTLS_RETURN_NOT_ENOUGH_MEMORY)) {
+            return rc;
+        }
+        if(flags_out != NULL) {
+            *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+        }
+        return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+    }
+#endif
+
     rc = noxtls_x509_map_signature_algorithm(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len, &hash_algo, &is_rsa);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
@@ -7592,7 +9113,12 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
 
     if(is_rsa == 1) {
 #if NOXTLS_FEATURE_RSA
-        if((issuer->rsa_modulus == NULL) || (issuer->rsa_exponent == NULL)) {
+        int reject = ((issuer->rsa_modulus == NULL) ||
+                      (issuer->rsa_exponent == NULL)) ? 1 : 0;
+        if(reject == 0) {
+            reject = (x509_key_is_rsassa_pss(issuer) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {
             if(flags_out != NULL) {
                 *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
             }
@@ -7615,16 +9141,7 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
                 exp_len -= 1U;
             }
             key_bytes = mod_len;
-            if(key_bytes == X509_RSA_MODULUS_BYTES_1024) {
-                key_size = RSA_1024_BIT;
-            } else if(key_bytes == X509_RSA_MODULUS_BYTES_2048) {
-                key_size = RSA_2048_BIT;
-            } else if(key_bytes == X509_RSA_MODULUS_BYTES_3072) {
-                key_size = RSA_3072_BIT;
-            } else if(key_bytes == X509_RSA_MODULUS_BYTES_4096) {
-                key_size = RSA_4096_BIT;
-            } else {
-                /* MISRA 15.7: final else path */
+            if(x509_rsa_key_size(key_bytes, &key_size) != NOXTLS_RETURN_SUCCESS) {
                 return NOXTLS_RETURN_INVALID_PARAM;
             }
             rc = noxtls_rsa_key_init_public(&rsa_key, key_size, mod_ptr, mod_len, exp_ptr, exp_len);
@@ -7807,6 +9324,10 @@ static noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t 
  *
  * Uses the RFC 5280 Section 7.1 comparison of x509_issuer_name_matches(); the CRL signature
  * check that follows decides whether the CRL is trusted.
+ *
+ * @param[in] crl X.509 Certificate Revocation List.
+ * @param[in] issuer Issuer X.509 certificate.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_crl_issuer_matches(const noxtls_x509_crl_t *crl, const x509_certificate_t *issuer)
 {
@@ -7820,6 +9341,12 @@ static int x509_crl_issuer_matches(const noxtls_x509_crl_t *crl, const x509_cert
 /**
  * @brief Check whether a GeneralNames list contains a GeneralName byte-identical to @p gn.
  * @internal
+ *
+ * @param[in] names Names.
+ * @param[in] names_len Names length.
+ * @param[in] gn Gn.
+ * @param[in] gn_len Gn length.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_general_names_contain(const uint8_t *names, uint32_t names_len, const uint8_t *gn, uint32_t gn_len)
 {
@@ -7837,8 +9364,10 @@ static int x509_general_names_contain(const uint8_t *names, uint32_t names_len, 
         }
         {
             uintptr_t tlv_len = (uintptr_t)p - (uintptr_t)start;
-            if((tlv_len == (uintptr_t)gn_len) && (noxtls_ct_memcmp(start, gn, (size_t)gn_len) == 0)) {
-                found = 1;
+            if(tlv_len == (uintptr_t)gn_len) {
+                if(noxtls_ct_memcmp(start, gn, (size_t)gn_len) == 0) {
+                    found = 1;
+                }
             }
         }
     }
@@ -7853,6 +9382,8 @@ static int x509_general_names_contain(const uint8_t *names, uint32_t names_len, 
  * names a distribution point, the certificate must carry a cRLDistributionPoints fullName that
  * contains one of the same GeneralNames (compared byte for byte); otherwise the CRL is out of scope.
  *
+ * @param[in] crl X.509 Certificate Revocation List.
+ * @param[in] cert X.509 certificate structure.
  * @return 1 when the CRL applies to @p cert, 0 otherwise.
  */
 static int x509_crl_in_scope(const noxtls_x509_crl_t *crl, const x509_certificate_t *cert)
@@ -7933,22 +9464,23 @@ static int x509_crl_in_scope(const noxtls_x509_crl_t *crl, const x509_certificat
 
 /**
  * @brief Apply the CRL list to one certificate of the path.
+ * @internal
  *
  * Every CRL in the list whose issuer name designates @p issuer (RFC 5280 7.1 comparison) and whose
  * issuingDistributionPoint scope covers @p cert is considered; list order never hides a later CRL.
  * The certificate is revoked when any of those CRLs (with a valid signature) lists its serial.
- * A CRL with a bad signature fails verification. A CRL outside its thisUpdate / nextUpdate window
+ * A CRL with a bad signature fails verification, except that one whose AKI names a key other than
+ * the issuer's is ignored. A CRL outside its thisUpdate / nextUpdate window
  * does not establish status; when no considered CRL is current, NOXTLS_RETURN_CRL_EXPIRED is returned.
  *
  * @param[in] cert The certificate whose status is checked.
  * @param[in] issuer The issuer of @p cert (the CRL signer).
  * @param[in] crl_chain The CRL list.
  * @param[in] policy Explicit policy (time source), or NULL.
+ * @param[in] cnsa2_tls_profile Cnsa2 TLS profile.
  * @param[out] flags_out Optional NOXTLS_X509_VERIFY_FLAG_* bits.
  * @param[out] covered 1 when at least one current, in-scope CRL from @p issuer was applied.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_REVOKED, NOXTLS_RETURN_CRL_VERIFY_FAILED or
- *         NOXTLS_RETURN_CRL_EXPIRED.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_REVOKED, NOXTLS_RETURN_CRL_VERIFY_FAILED or NOXTLS_RETURN_CRL_EXPIRED.
  */
 static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, const x509_certificate_t *issuer,
                                                const noxtls_x509_crl_t *crl_chain,
@@ -7973,23 +9505,35 @@ static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, c
         if(x509_crl_issuer_matches(c, issuer) == 0) {
             continue;
         }
-        /* During CA key rollover, skip CRLs whose AKI names a different issuer key. */
-        if((c->authority_key_id_len > 0U) && (issuer->subject_key_id_len > 0U)) {
-            if((c->authority_key_id_len != issuer->subject_key_id_len) ||
-               (noxtls_ct_memcmp(c->authority_key_id, issuer->subject_key_id, (size_t)c->authority_key_id_len) != 0)) {
-                continue;
-            }
-        }
         if(x509_crl_in_scope(c, cert) == 0) {
             continue;
         }
-
-        if((cnsa2_tls_profile != 0) && (x509_cnsa2_tls_crl_is_compliant(c) == 0)) {
-            if(flags_out != NULL) {
-                *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+        /*
+         * Key identifiers are hints only: a CRL whose signature verifies under the issuer key
+         * applies whatever its AKI says. A CRL that names another key and does not verify was
+         * issued with a different key (CA key rollover); it is skipped, and the level stays
+         * uncovered unless another CRL applies.
+         */
+        if((c->authority_key_id_len > 0U) && (issuer->subject_key_id_len > 0U)) {
+            int aki_differs = (c->authority_key_id_len != issuer->subject_key_id_len) ? 1 : 0;
+            if(aki_differs == 0) {
+                aki_differs = (noxtls_ct_memcmp(c->authority_key_id, issuer->subject_key_id, (size_t)c->authority_key_id_len) != 0) ? 1 : 0;
             }
-            cert_fail_set(NOXTLS_RETURN_CRL_VERIFY_FAILED, cert, NULL, 0, 0);
-            return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            if(aki_differs != 0) {
+                if(noxtls_x509_crl_verify_signature(c, issuer, NULL) != NOXTLS_RETURN_SUCCESS) {
+                    continue;
+                }
+            }
+        }
+
+        if(cnsa2_tls_profile != 0) {
+            if(x509_cnsa2_tls_crl_is_compliant(c) == 0) {
+                if(flags_out != NULL) {
+                    *flags_out |= NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE;
+                }
+                cert_fail_set(NOXTLS_RETURN_CRL_VERIFY_FAILED, cert, NULL, 0, 0);
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
         }
 
         if(flags_out != NULL) {
@@ -8027,18 +9571,27 @@ static noxtls_return_t x509_apply_crl_for_cert(const x509_certificate_t *cert, c
 
 /**
  * @brief Clear the trust store
+ * @internal
  *
  * This function clears the trust store.
- *
- * @return The return code of the function.
  */
-void noxtls_x509_trust_store_clear(void)
+static void x509_trust_store_clear_unlocked(void)
 {
     /* Unpublish first, then release the anchors this store owns (see ownership note above);
      * a borrowed application chain is left untouched. */
     s_x509_trust_anchors = NULL;
     s_x509_trust_anchors_initialized = 0;
     (void)noxtls_x509_certificate_chain_free(&s_x509_trust_store_owned);
+}
+
+/**
+ * @brief Clear global trust store used by noxtls_x509_verify_server_cert_trust and free its snapshot (see noxtls_x509_trust_store_set()).
+ */
+void noxtls_x509_trust_store_clear(void)
+{
+    x509_trust_write_lock();
+    x509_trust_store_clear_unlocked();
+    x509_trust_write_unlock();
 }
 
 /**
@@ -8050,22 +9603,28 @@ void noxtls_x509_trust_store_clear(void)
  */
 int noxtls_x509_trust_store_has_anchors(void)
 {
+    const uint32_t slot = x509_trust_read_lock();
     const x509_certificate_chain_t *trust_anchors = s_x509_trust_anchors;
-    return (((s_x509_trust_anchors_initialized != 0) && (trust_anchors != NULL) && (trust_anchors->count > 0U)) ? 1 : 0);
+    const int has = (((s_x509_trust_anchors_initialized != 0) && (trust_anchors != NULL) &&
+                      (trust_anchors->count > 0U)) ? 1 : 0);
+
+    NOXTLS_GLOBAL_UNLOCK(slot);
+    (void)slot;
+    return has;
 }
 
 /**
  * @brief Set the trust store
+ * @internal
  *
  * This function sets the trust store.
  *
  * @param[in] trust_anchors The trust store to set.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t x509_trust_store_set_body(const x509_certificate_chain_t *trust_anchors)
 {
-    noxtls_x509_trust_store_clear();
+    x509_trust_store_clear_unlocked();
 
     if((trust_anchors == NULL) || (trust_anchors->count == 0U)) {
         return NOXTLS_RETURN_SUCCESS;
@@ -8088,6 +9647,12 @@ static noxtls_return_t x509_trust_store_set_body(const x509_certificate_chain_t 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Replace global trust store with a deep copy of provided trust anchors. Pass NULL or empty chain to clear. The caller keeps ownership of @p trust_anchors and may free it right after the call. The copy has exactly trust_anchors->count slots (one allocation of count * sizeof(x509_certificate_t)) plus one owned DER copy per anchor. To avoid the copy see noxtls_x509_trust_store_set_borrowed(), noxtls_x509_trust_store_set_move() and noxtls_x509_trust_store_set_der_nocopy(). @note Snapshot lifetime: the store owns exactly one copy of the anchors. Each call (and noxtls_x509_trust_store_clear()) frees the previous copy before installing the new one, so repeated calls do not grow the heap. Verification functions that use the global store read it only for the duration of the call (TLS contexts do not cache it); the library has no internal locking, so do not call set/clear while another thread is inside noxtls_x509_verify_server_cert_trust*() / noxtls_x509_verify_client_cert_trust*() or a TLS handshake that verifies against the global store. Per-call anchors can instead be passed through noxtls_x509_verify_cert_with_policy(), whose lifetime the caller controls. On allocation failure the store is left empty (fail closed).
+ *
+ * @param[in] trust_anchors Trust anchors.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trust_anchors)
 {
     noxtls_return_t rc;
@@ -8096,7 +9661,9 @@ noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trus
      * arena, also when this runs inside a connection's call (a callback). */
     noxtls_mem_scope_t *previous = noxtls_mem_scope_enter(NULL);
 #endif
+    x509_trust_write_lock();
     rc = x509_trust_store_set_body(trust_anchors);
+    x509_trust_write_unlock();
 #if NOXTLS_CONFIG_STATIC_MEMORY
     noxtls_mem_scope_exit(previous);
 #endif
@@ -8106,24 +9673,24 @@ noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trus
 /**
  * @brief Use an application chain as the global trust store without copying it.
  *
- * @param[in] trust_anchors Anchors; must stay valid and unchanged until the next
- *            set / set_borrowed / set_move / set_der_nocopy / clear call. NULL or empty clears.
+ * @param[in] trust_anchors Anchors; must stay valid and unchanged until the next set / set_borrowed / set_move / set_der_nocopy / clear call. NULL or empty clears.
  * @return NOXTLS_RETURN_SUCCESS.
  */
 noxtls_return_t noxtls_x509_trust_store_set_borrowed(const x509_certificate_chain_t *trust_anchors)
 {
-    noxtls_x509_trust_store_clear();
-
-    if((trust_anchors == NULL) || (trust_anchors->count == 0U)) {
-        return NOXTLS_RETURN_SUCCESS;
+    x509_trust_write_lock();
+    x509_trust_store_clear_unlocked();
+    if((trust_anchors != NULL) && (trust_anchors->count != 0U)) {
+        s_x509_trust_anchors = trust_anchors;
+        s_x509_trust_anchors_initialized = 1;
     }
-    s_x509_trust_anchors = trust_anchors;
-    s_x509_trust_anchors_initialized = 1;
+    x509_trust_write_unlock();
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
  * @brief Move an application chain into the global trust store (no copy, no allocation).
+ * @internal
  *
  * On return @p trust_anchors is empty (as after noxtls_x509_certificate_chain_init()) and the
  * store owns its certificates; the caller must not free them.
@@ -8131,12 +9698,12 @@ noxtls_return_t noxtls_x509_trust_store_set_borrowed(const x509_certificate_chai
  * @param[in,out] trust_anchors Chain to move; NULL or empty clears the store.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_INVALID_PARAM.
  */
-noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust_anchors)
+static noxtls_return_t x509_trust_store_set_move_body(x509_certificate_chain_t *trust_anchors)
 {
     if(trust_anchors == &s_x509_trust_store_owned) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    noxtls_x509_trust_store_clear();
+    x509_trust_store_clear_unlocked();
 
     if((trust_anchors == NULL) || (trust_anchors->count == 0U)) {
         if(trust_anchors != NULL) {
@@ -8158,7 +9725,24 @@ noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust
 }
 
 /**
+ * @brief Move @p trust_anchors into the global trust store (no copy, no allocation). On return the caller's chain is empty; the store frees the certificates on clear/replace.
+ *
+ * @param[in,out] trust_anchors Trust anchors.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust_anchors)
+{
+    noxtls_return_t rc;
+
+    x509_trust_write_lock();
+    rc = x509_trust_store_set_move_body(trust_anchors);
+    x509_trust_write_unlock();
+    return rc;
+}
+
+/**
  * @brief Install trust anchors parsed in borrow mode from caller DER (e.g. flash-resident CAs).
+ * @internal
  *
  * Uses one allocation of @p count * sizeof(x509_certificate_t); the DER buffers are referenced,
  * not copied, and must stay valid until the store is cleared or replaced.
@@ -8173,7 +9757,7 @@ static noxtls_return_t x509_trust_store_set_der_nocopy_body(const uint8_t *const
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
-    noxtls_x509_trust_store_clear();
+    x509_trust_store_clear_unlocked();
     if(count == 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
@@ -8198,6 +9782,14 @@ static noxtls_return_t x509_trust_store_set_der_nocopy_body(const uint8_t *const
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Lightweight trust anchors over const DER (e.g. flash): parses @p count certificates in borrow mode into one allocation of count * sizeof(x509_certificate_t); the DER is not copied and must outlive the store.
+ *
+ * @param[in,out] ders Ders.
+ * @param[in] lens Lens.
+ * @param[in] count Count.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *ders, const uint32_t *lens, uint32_t count)
 {
     noxtls_return_t rc;
@@ -8206,7 +9798,9 @@ noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *der
      * arena, also when this runs inside a connection's call (a callback). */
     noxtls_mem_scope_t *previous = noxtls_mem_scope_enter(NULL);
 #endif
+    x509_trust_write_lock();
     rc = x509_trust_store_set_der_nocopy_body(ders, lens, count);
+    x509_trust_write_unlock();
 #if NOXTLS_CONFIG_STATIC_MEMORY
     noxtls_mem_scope_exit(previous);
 #endif
@@ -8215,12 +9809,12 @@ noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *der
 
 /**
  * @brief Note if a CRL does not match
+ * @internal
  *
  * This function notes if a CRL does not match.
  *
  * @param[in] crl The CRL to note.
  * @param[in] flags_out The flags to note.
- * @return The return code of the function.
  */
 static void x509_verify_crl_note_no_match_if_needed(const noxtls_x509_crl_t *crl, noxtls_x509_verify_flags_t *flags_out)
 {
@@ -8247,7 +9841,6 @@ static const x509_certificate_chain_t *x509_global_trust_anchors(void)
  *
  * @param[in] cert Parsed certificate.
  * @param[in] policy Explicit policy, or NULL for the system clock.
- *
  * @return NOXTLS_RETURN_SUCCESS or the validity failure code.
  */
 static noxtls_return_t x509_policy_check_validity(const x509_certificate_t *cert,
@@ -8256,11 +9849,7 @@ static noxtls_return_t x509_policy_check_validity(const x509_certificate_t *cert
     noxtls_return_t rc;
 
     if((policy != NULL) && (policy->time_mode == NOXTLS_X509_TIME_DEFERRED)) {
-#if NOXTLS_HAVE_TIME
         return x509_check_validity_window(cert, 0, 0);
-#else
-        return NOXTLS_RETURN_NOT_SUPPORTED;
-#endif
     }
 
     if((policy != NULL) && (policy->time_mode == NOXTLS_X509_TIME_EXPLICIT)) {
@@ -8284,8 +9873,7 @@ static noxtls_return_t x509_policy_check_validity(const x509_certificate_t *cert
  *
  * @param[in] leaf Parsed leaf certificate.
  * @param[in] policy Explicit policy.
- *
- * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED.
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_CERT_VERIFY_PURPOSE.
  */
 static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t *leaf,
                                                        const noxtls_x509_verify_policy_t *policy)
@@ -8293,20 +9881,20 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
     uint32_t any_of_key_usage = X509_KEY_USAGE_DIGITAL_SIGNATURE;
 
     if(leaf->basic_constraints_ca == 1) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
 
     if((policy->required_eku != 0U) && ((leaf->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) != 0U) &&
        ((leaf->ext_key_usage_bits & (policy->required_eku | X509_EKU_ANY)) == 0U)) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
 
     if((leaf->ext_flags & X509_EXT_FLAG_KEY_USAGE) == 0U) {
         if(policy->require_key_usage_extension != 0U) {
-            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
         }
 
         return NOXTLS_RETURN_SUCCESS;
@@ -8314,8 +9902,8 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
 
     if(policy->required_key_usage != 0U) {
         if((leaf->key_usage_bits & policy->required_key_usage) != policy->required_key_usage) {
-            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
         }
 
         return NOXTLS_RETURN_SUCCESS;
@@ -8325,11 +9913,13 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
         any_of_key_usage |= X509_KEY_USAGE_KEY_ENCIPHERMENT | X509_KEY_USAGE_KEY_AGREEMENT;
     } else if(policy->required_eku == X509_EKU_CLIENT_AUTH) {
         any_of_key_usage |= X509_KEY_USAGE_KEY_AGREEMENT;
+    } else {
+        /* MISRA 15.7: no additional key usage for other purposes */
     }
 
     if((leaf->key_usage_bits & any_of_key_usage) == 0U) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_PURPOSE, leaf, NULL, 0, 0);
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
     }
 
     return NOXTLS_RETURN_SUCCESS;
@@ -8338,6 +9928,9 @@ static noxtls_return_t x509_leaf_explicit_policy_check(const x509_certificate_t 
 /**
  * @brief Check one certificate against the CNSA 2.0 TLS authentication profile.
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *cert)
 {
@@ -8352,8 +9945,10 @@ static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *
     const uint8_t *q_end = NULL;
     int found_full_name = 0;
 
-    if((cert == NULL) ||
-       (x509_cert_find_extension(cert, oid_crldp, (uint32_t)sizeof(oid_crldp), &value, &value_len) == 0) ||
+    if(cert == NULL) {
+        return 0;
+    }
+    if((x509_cert_find_extension(cert, oid_crldp, (uint32_t)sizeof(oid_crldp), &value, &value_len) == 0) ||
        (value == NULL) || (value_len == 0U)) {
         return 0;
     }
@@ -8423,11 +10018,16 @@ static int x509_cnsa2_cert_has_crl_distribution_point(const x509_certificate_t *
 /**
  * @brief Return whether a certificate is actually self-signed, not merely self-issued.
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_cnsa2_cert_is_self_signed(const x509_certificate_t *cert)
 {
-    if((cert == NULL) ||
-       (x509_dn_equal(cert->issuer, cert->issuer_len, cert->subject, cert->subject_len) == 0)) {
+    if(cert == NULL) {
+        return 0;
+    }
+    if(x509_dn_equal(cert->issuer, cert->issuer_len, cert->subject, cert->subject_len) == 0) {
         return 0;
     }
     return (noxtls_x509_certificate_verify_signature(cert, cert) == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
@@ -8437,6 +10037,9 @@ static int x509_cnsa2_cert_is_self_signed(const x509_certificate_t *cert)
 /**
  * @brief Detect CA policy processing extensions unsupported by the path policy engine.
  * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_cnsa2_cert_has_unsupported_policy_extensions(const x509_certificate_t *cert)
 {
@@ -8451,16 +10054,29 @@ static int x509_cnsa2_cert_has_unsupported_policy_extensions(const x509_certific
     const uint8_t *value = NULL;
     uint32_t value_len = 0U;
 
-    if((x509_cert_find_extension(cert, oid_certificate_policies, (uint32_t)sizeof(oid_certificate_policies), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_policy_mappings, (uint32_t)sizeof(oid_policy_mappings), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_policy_constraints, (uint32_t)sizeof(oid_policy_constraints), &value, &value_len) != 0) ||
-       (x509_cert_find_extension(cert, oid_inhibit_any_policy, (uint32_t)sizeof(oid_inhibit_any_policy), &value, &value_len) != 0)) {
-        return 1;
+    int found = x509_cert_find_extension(cert, oid_certificate_policies, (uint32_t)sizeof(oid_certificate_policies), &value, &value_len);
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_policy_mappings, (uint32_t)sizeof(oid_policy_mappings), &value, &value_len);
     }
-    return 0;
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_policy_constraints, (uint32_t)sizeof(oid_policy_constraints), &value, &value_len);
+    }
+    if(found == 0) {
+        found = x509_cert_find_extension(cert, oid_inhibit_any_policy, (uint32_t)sizeof(oid_inhibit_any_policy), &value, &value_len);
+    }
+    return (found != 0) ? 1 : 0;
 }
 #endif
 
+/**
+ * @brief Handle X.509 cnsa2 TLS certificate check.
+ * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] is_ca Is ca.
+ * @param[in] required_eku Required Extended Key Usage.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t *cert,
                                                         int is_ca,
                                                         uint32_t required_eku)
@@ -8471,16 +10087,31 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
     uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
     int self_signed = 0;
 
+    /* MISRA 13.5: evaluated in steps; each step runs only while the certificate is still acceptable. */
+    int reject = 0;
     if((cert == NULL) || (cert->parsed == 0U) || (cert->raw_data == NULL) || (cert->raw_data_len == 0U) ||
        (cert->version != 2U) || (cert->signature_algorithm_params_present != 0U) ||
        (cert->public_key_algorithm_params_present != 0U) || (cert->signature == NULL) ||
        (cert->signature_len != expected_signature_len) || (cert->signature[-1] != 0U) ||
-       (cert->public_key == NULL) || (cert->public_key[-1] != 0U) ||
-       (x509_oid_is_mldsa(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (x509_oid_is_mldsa(cert->public_key_algorithm_oid, cert->public_key_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (cert->has_mldsa == 0U) || (cert->mldsa_param != NOXTLS_MLDSA_87) ||
-       (cert->mldsa_public_key == NULL) ||
-       (cert->public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87))) {
+       (cert->public_key == NULL) || (cert->public_key[-1] != 0U)) {
+        reject = 1;
+    }
+    if(reject == 0) {
+        reject = (x509_oid_is_mldsa(cert->signature_algorithm_oid, cert->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ? 1 : 0;
+    }
+    if(reject == 0) {
+        reject = (x509_oid_is_mldsa(cert->public_key_algorithm_oid, cert->public_key_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ? 1 : 0;
+    }
+    if(reject == 0) {
+        if((cert->has_mldsa == 0U) || (cert->mldsa_param != NOXTLS_MLDSA_87) ||
+           (cert->mldsa_public_key == NULL)) {
+            reject = 1;
+        }
+    }
+    if(reject == 0) {
+        reject = (cert->public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87)) ? 1 : 0;
+    }
+    if(reject != 0) {
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
@@ -8493,8 +10124,13 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
            ((cert->ext_flags & X509_EXT_FLAG_KEY_USAGE) == 0U) || (cert->key_usage_critical == 0U) ||
            ((cert->key_usage_bits & required_key_usage) != required_key_usage) ||
            ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
-           (cert->subject_key_id_len == 0U) ||
-           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+           (cert->subject_key_id_len == 0U)) {
+            reject = 1;
+        }
+        if(reject == 0) {
+            reject = (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {
             cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
@@ -8516,8 +10152,13 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
            ((cert->key_usage_bits & (uint16_t)(~allowed_key_usage)) != 0U) ||
            ((cert->ext_flags & X509_EXT_FLAG_EXT_KEY_USAGE) == 0U) ||
            ((cert->ext_key_usage_bits & X509_EKU_ANY) != 0U) ||
-           ((cert->ext_key_usage_bits & required_eku) == 0U) ||
-           (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0)) {
+           ((cert->ext_key_usage_bits & required_eku) == 0U)) {
+            reject = 1;
+        }
+        if(reject == 0) {
+            reject = (x509_cnsa2_cert_has_unsupported_policy_extensions(cert) != 0) ? 1 : 0;
+        }
+        if(reject != 0) {
             cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, cert, NULL, 0, 0);
             return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
         }
@@ -8534,6 +10175,9 @@ static noxtls_return_t x509_cnsa2_tls_certificate_check(const x509_certificate_t
 /**
  * @brief Check one CRL's CNSA 2.0 profile fields before its signature is consumed.
  * @internal
+ *
+ * @param[in] crl X.509 Certificate Revocation List.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl)
 {
@@ -8541,9 +10185,13 @@ static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl)
     uint32_t expected_signature_len = noxtls_mldsa_signature_len(NOXTLS_MLDSA_87);
     if((crl == NULL) || (crl->parsed == 0) || (crl->version != 1U) ||
        (crl->signature_algorithm_params_present != 0U) || (crl->signature_unused_bits != 0U) ||
-       (crl->signature_algorithm_oid == NULL) ||
-       (x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) ||
-       (crl->signature == NULL) || (crl->signature_len != expected_signature_len) ||
+       (crl->signature_algorithm_oid == NULL)) {
+        return 0;
+    }
+    if(x509_oid_is_mldsa(crl->signature_algorithm_oid, crl->signature_algorithm_oid_len) != (int)NOXTLS_MLDSA_87) {
+        return 0;
+    }
+    if((crl->signature == NULL) || (crl->signature_len != expected_signature_len) ||
        (crl->signature[-1] != 0U) || (crl->tbs_crl == NULL) || (crl->raw_data == NULL) ||
        (crl->has_next_update == 0U)) {
         return 0;
@@ -8555,6 +10203,13 @@ static int x509_cnsa2_tls_crl_is_compliant(const noxtls_x509_crl_t *crl)
 #endif
 }
 
+/**
+ * @brief Check the CNSA 2.0 TLS authentication leaf profile for a local identity certificate. The profile needs a purpose: required_eku is X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH, and 0 (unset elsewhere) is NOXTLS_RETURN_INVALID_PARAM.
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] required_eku Required Extended Key Usage.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(const x509_certificate_t *cert,
                                                                     uint32_t required_eku)
 {
@@ -8565,6 +10220,14 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(const x509_c
     return x509_cnsa2_tls_certificate_check(cert, 0, required_eku);
 }
 
+/**
+ * @brief Validate a configured local TLS authentication chain (intermediates ordered leaf issuer first). required_eku as for noxtls_x509_cnsa2_tls_auth_certificate_is_compliant().
+ *
+ * @param[in] leaf Leaf X.509 certificate.
+ * @param[in] presented_chain Presented chain.
+ * @param[in] required_eku Required Extended Key Usage.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certificate_t *leaf,
                                                                const x509_certificate_chain_t *presented_chain,
                                                                uint32_t required_eku)
@@ -8581,9 +10244,10 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certifi
     if(chain_count > NOXTLS_X509_MAX_PRESENTED_CERTS) {
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
-    if((chain_count > 0U) &&
-       (noxtls_x509_certificate_verify_signature(leaf, &presented_chain->certs[0]) != NOXTLS_RETURN_SUCCESS)) {
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    if(chain_count > 0U) {
+        if(noxtls_x509_certificate_verify_signature(leaf, &presented_chain->certs[0]) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
     }
     for(i = 0U; i < chain_count; i += 1U) {
         const x509_certificate_t *ca = &presented_chain->certs[i];
@@ -8610,13 +10274,63 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certifi
                 cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, ca, NULL, 0, i + 1U);
                 return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
             }
+        } else {
+            /* MISRA 15.7: last presented certificate is not self-signed; nothing further to verify here */
         }
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @brief 1 when @p cert is identical to an anchor of either set.
+ * @internal
+ *
+ * @param[in] extra Extra.
+ * @param[in] anchors Anchors.
+ * @param[in] cert X.509 certificate structure.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_anchor_sets_contain(const x509_certificate_chain_t *extra, const x509_certificate_chain_t *anchors,
+                                    const x509_certificate_t *cert)
+{
+    int found = x509_chain_contains_cert(extra, cert);
+
+    if(found == 0) {
+        found = x509_chain_contains_cert(anchors, cert);
+    }
+    return found;
+}
+
+/**
+ * @brief Record a validated path for the caller: path[0..count-1], then @p anchor when given.
+ * @internal
+ *
+ * @param[out] out Output buffer.
+ * @param[in,out] path Path.
+ * @param[in] count Count.
+ * @param[in] anchor Anchor.
+ */
+static void x509_path_publish(noxtls_x509_path_t *out, const x509_certificate_t *const *path, uint32_t count,
+                              const x509_certificate_t *anchor)
+{
+    uint32_t i = 0U;
+
+    if(out != NULL) {
+        out->count = 0U;
+        for(i = 0U; (i < count) && (i < NOXTLS_X509_PATH_MAX); i += 1U) {
+            out->certs[i] = path[i];
+            out->count += 1U;
+        }
+        if((anchor != NULL) && (out->count < NOXTLS_X509_PATH_MAX)) {
+            out->certs[out->count] = anchor;
+            out->count += 1U;
+        }
+    }
+}
+
+/**
  * @brief Verify the trust of a certificate
+ * @internal
  *
  * Walks from the leaf to a trust anchor (RFC 5280 Section 6.1 subset).
  *
@@ -8624,10 +10338,13 @@ noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certifi
  * @param[in] presented_chain The presented chain to verify.
  * @param[in] trust_anchors Anchors that terminate the path; NULL or empty fails closed.
  * @param[in] policy Explicit leaf/time policy, or NULL for the purpose defaults.
- * @param[in] required_eku The required Extended Key Usage (used when @p policy is NULL).
+ * @param[in] required_eku The required Extended Key Usage (used when @p policy is NULL); 0 = unset, no EKU check.
  * @param[in] crl The CRL to verify.
+ * @param[in] cnsa2_tls_profile Cnsa2 TLS profile.
  * @param[in] flags_out The flags to verify.
- *
+ * @param[in] extra_anchors Trust anchors consulted before @p trust_anchors, or NULL.
+ * @param[in] ignore_validity 1 to skip the notBefore / notAfter checks.
+ * @param[out] path_out Receives the validated path on success, or NULL.
  * @return The return code of the function.
  */
 static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t *leaf,
@@ -8637,8 +10354,33 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
                                                        uint32_t required_eku,
                                                        const noxtls_x509_crl_t *crl,
                                                        int cnsa2_tls_profile,
-                                                       noxtls_x509_verify_flags_t *flags_out)
+                                                       noxtls_x509_verify_flags_t *flags_out,
+                                                       const x509_certificate_chain_t *extra_anchors,
+                                                       int ignore_validity,
+                                                       noxtls_x509_path_t *path_out)
 {
+#if NOXTLS_MAX_CERT_CHAIN_DEPTH == 0
+    (void)presented_chain;
+    (void)trust_anchors;
+    (void)required_eku;
+    (void)crl;
+    (void)cnsa2_tls_profile;
+    (void)extra_anchors;
+    (void)ignore_validity;
+    (void)path_out;
+    if(flags_out != NULL) {
+        *flags_out = 0;
+        if(((policy == NULL) || (policy->time_mode == NOXTLS_X509_TIME_SYSTEM)) &&
+           (noxtls_time_source_configured() == 0)) {
+            *flags_out = NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED;
+        }
+    }
+    if(leaf == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
+    return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+#else
     typedef struct {
         uint8_t phase;            /* 0: anchors KID, 1: anchors non-KID, 2: presented KID, 3: presented non-KID */
         uint32_t next_idx;        /* next candidate index within the active phase's chain */
@@ -8649,9 +10391,10 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
 
     const uint32_t max_depth = NOXTLS_MAX_CERT_CHAIN_DEPTH;
     /* path[k] is the certificate at depth k (path[0] = leaf), for name constraint & cycle checks. */
-    const x509_certificate_t *path[NOXTLS_MAX_CERT_CHAIN_DEPTH + 1U];
-    x509_dfs_frame_t frames[NOXTLS_MAX_CERT_CHAIN_DEPTH + 1U];
+    const x509_certificate_t *path[(uint32_t)NOXTLS_MAX_CERT_CHAIN_DEPTH + 1U];
+    x509_dfs_frame_t frames[(uint32_t)NOXTLS_MAX_CERT_CHAIN_DEPTH + 1U];
     uint32_t sig_budget = NOXTLS_X509_MAX_PATH_SIGNATURE_CHECKS;
+    uint32_t nc_budget = NOXTLS_X509_MAX_NC_COMPARISONS;
     int require_crl_coverage = s_x509_crl_require_coverage;
     uint32_t depth = 0U;
     int have_best_err = 0;
@@ -8664,6 +10407,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
 
     if(flags_out != NULL) {
         *flags_out = 0;
+        /* Current-clock mode without any clock: say that no validity period was judged.
+         * Set before the path search, so that its saved and reported flags keep the bit. */
+        if(((policy == NULL) || (policy->time_mode == NOXTLS_X509_TIME_SYSTEM)) &&
+           (noxtls_time_source_configured() == 0)) {
+            *flags_out = NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED;
+        }
     }
     if((policy != NULL) && (policy->require_crl_coverage != 0U)) {
         require_crl_coverage = 1;
@@ -8672,20 +10421,19 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
     if(leaf == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    if(max_depth == 0U) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
-    }
 
-    if((trust_anchors == NULL) || (trust_anchors->count == 0U)) {
+    if(((trust_anchors == NULL) || (trust_anchors->count == 0U)) &&
+       ((extra_anchors == NULL) || (extra_anchors->count == 0U))) {
         cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
     /* A CNSA TLS authentication leaf is never itself a trust anchor: that shortcut would skip
      * issuer CA profile checks and the required leaf CRL coverage. */
-    if((cnsa2_tls_profile != 0) && (x509_chain_contains_cert(trust_anchors, leaf) != 0)) {
-        cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    if(cnsa2_tls_profile != 0) {
+        if(x509_chain_contains_cert(trust_anchors, leaf) != 0) {
+            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, 0);
+            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        }
     }
 
     /* Bound the peer-supplied work before any signature is verified. */
@@ -8694,7 +10442,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
     }
 
-    {
+    if(ignore_validity == 0) {
         noxtls_return_t rc = x509_policy_check_validity(leaf, policy);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
@@ -8702,10 +10450,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
     }
     if(policy != NULL) {
         if(x509_leaf_explicit_policy_check(leaf, policy) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
         }
     } else if(x509_leaf_policy_check(leaf, required_eku) != NOXTLS_RETURN_SUCCESS) {
-        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
+    } else {
+        /* MISRA 15.7: leaf satisfies the default purpose policy */
     }
     if(cnsa2_tls_profile != 0) {
         noxtls_return_t profile_rc = x509_cnsa2_tls_certificate_check(leaf, 0, required_eku);
@@ -8720,8 +10470,9 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
      * terminates the path by itself only when it is byte-identical (TBSCertificate and
      * signature) to a configured anchor; names and serial numbers are never sufficient.
      */
-    if(x509_chain_contains_cert(trust_anchors, leaf) != 0) {
+    if(x509_anchor_sets_contain(extra_anchors, trust_anchors, leaf) != 0) {
         x509_verify_crl_note_no_match_if_needed(crl, flags_out);
+        x509_path_publish(path_out, &leaf, 1U, NULL);
         return NOXTLS_RETURN_SUCCESS;
     }
 
@@ -8731,7 +10482,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
     frames[0].next_idx = 0U;
     frames[0].visited_mask = 0ULL;
     frames[0].non_self_issued = 0U;
-    frames[0].saved_flags = 0U;
+    frames[0].saved_flags = (flags_out != NULL) ? *flags_out : 0U;
 
     for(;;) {
         const x509_certificate_t *current = path[depth];
@@ -8741,15 +10492,19 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
         uint32_t issuer_pres_idx = 0U;
         noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
-        if((cnsa2_tls_profile != 0) && (x509_cnsa2_cert_has_crl_distribution_point(current) == 0)) {
-            cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, current, NULL, 0, depth);
-            return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+        if(cnsa2_tls_profile != 0) {
+            if(x509_cnsa2_cert_has_crl_distribution_point(current) == 0) {
+                cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, current, NULL, 0, depth);
+                return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+            }
         }
 
-        /* Find the next signature-verified issuer candidate for current across phases 0..3. */
-        while((fr->phase < 4U) && (issuer == NULL)) {
-            const x509_certificate_chain_t *cand_chain = (fr->phase < 2U) ? trust_anchors : presented_chain;
-            int cand_is_anchor = (fr->phase < 2U) ? 1 : 0;
+        /* Find the next signature-verified issuer candidate for current across phases 0..5:
+         * on-demand anchors, configured anchors, presented certificates. */
+        while((fr->phase < 6U) && (issuer == NULL)) {
+            const x509_certificate_chain_t *cand_chain =
+                (fr->phase < 2U) ? extra_anchors : ((fr->phase < 4U) ? trust_anchors : presented_chain);
+            int cand_is_anchor = (fr->phase < 4U) ? 1 : 0;
             int want_kid = ((fr->phase & 1U) == 0U) ? 1 : 0;
 
             if((cand_chain == NULL) || (cand_chain->certs == NULL) || (fr->next_idx >= cand_chain->count)) {
@@ -8776,7 +10531,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
                 }
                 if(sig_budget == 0U) {
                     /* Budget exhausted: terminate search without further signature verifications. */
-                    fr->phase = 4U;
+                    fr->phase = 6U;
                     break;
                 }
                 sig_budget -= 1U;
@@ -8815,7 +10570,7 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             }
         }
 
-        if(rc == NOXTLS_RETURN_SUCCESS) {
+        if((rc == NOXTLS_RETURN_SUCCESS) && (ignore_validity == 0)) {
             rc = x509_policy_check_validity(issuer, policy);
             if(rc != NOXTLS_RETURN_SUCCESS) {
                 s_cert_fail_info.cert_index = depth + 1U;
@@ -8841,10 +10596,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             for(k = 0U; k <= depth; k += 1U) {
                 const x509_certificate_t *below = path[k];
                 /* RFC 5280 6.1.3 (b)/(c): self-issued intermediates are exempt, the leaf never is. */
-                if((k > 0U) && (x509_issuer_name_matches(below, below) != 0)) {
-                    continue;
+                if(k > 0U) {
+                    if(x509_issuer_name_matches(below, below) != 0) {
+                        continue;
+                    }
                 }
-                if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0) != NOXTLS_RETURN_SUCCESS) {
+                if(x509_nc_check_cert(issuer, below, (k == 0U) ? 1 : 0, &nc_budget) != NOXTLS_RETURN_SUCCESS) {
                     cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, below, NULL, 0, k);
                     rc = NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
                     break;
@@ -8869,9 +10626,16 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
             continue;  /* backtrack: try next candidate issuer at this depth */
         }
 
-        if((issuer_is_anchor != 0) || (x509_chain_contains_cert(trust_anchors, issuer) != 0)) {
-            x509_verify_crl_note_no_match_if_needed(crl, flags_out);
-            return NOXTLS_RETURN_SUCCESS;
+        {
+            int anchored = (issuer_is_anchor != 0) ? 1 : 0;
+            if(anchored == 0) {
+                anchored = x509_anchor_sets_contain(extra_anchors, trust_anchors, issuer);
+            }
+            if(anchored != 0) {
+                x509_verify_crl_note_no_match_if_needed(crl, flags_out);
+                x509_path_publish(path_out, path, depth + 1U, issuer);
+                return NOXTLS_RETURN_SUCCESS;
+            }
         }
 
         /* Valid intermediate: push onto DFS stack if within max_depth. */
@@ -8918,6 +10682,33 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
 
     cert_fail_set(NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, leaf, NULL, 0, depth);
     return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+#endif /* NOXTLS_MAX_CERT_CHAIN_DEPTH == 0 */
+}
+
+/**
+ * @brief Verify against the global trust store while holding a reader slot.
+ * @internal
+ *
+ * @param[in] leaf Leaf X.509 certificate.
+ * @param[in] presented_chain Presented chain.
+ * @param[in] eku Extended Key Usage.
+ * @param[in] crl X.509 Certificate Revocation List.
+ * @param[out] flags_out Flags out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_verify_global_trust(const x509_certificate_t *leaf,
+                                                const x509_certificate_chain_t *presented_chain,
+                                                uint32_t eku,
+                                                const noxtls_x509_crl_t *crl,
+                                                noxtls_x509_verify_flags_t *flags_out)
+{
+    const uint32_t slot = x509_trust_read_lock();
+    const noxtls_return_t rc = x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(),
+                                                               NULL, eku, crl, 0, flags_out, NULL, 0, NULL);
+
+    NOXTLS_GLOBAL_UNLOCK(slot);
+    (void)slot;
+    return rc;
 }
 
 /**
@@ -8927,14 +10718,12 @@ static noxtls_return_t x509_verify_cert_trust_internal(const x509_certificate_t 
  *
  * @param[in] leaf The leaf certificate to verify.
  * @param[in] presented_chain The presented chain to verify.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_verify_server_cert_trust(const x509_certificate_t *leaf,
                                                      const x509_certificate_chain_t *presented_chain)
 {
-    return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_SERVER_AUTH, NULL, 0, NULL);
+    return x509_verify_global_trust(leaf, presented_chain, X509_EKU_SERVER_AUTH, NULL, NULL);
 }
 
 /**
@@ -8946,7 +10735,6 @@ noxtls_return_t noxtls_x509_verify_server_cert_trust(const x509_certificate_t *l
  * @param[in] presented_chain The presented chain to verify.
  * @param[in] crl The CRL to verify.
  * @param[in] flags_out The flags to verify.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_verify_server_cert_trust_ex(const x509_certificate_t *leaf,
@@ -8954,8 +10742,7 @@ noxtls_return_t noxtls_x509_verify_server_cert_trust_ex(const x509_certificate_t
                                                         const noxtls_x509_crl_t *crl,
                                                         noxtls_x509_verify_flags_t *flags_out)
 {
-    return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_SERVER_AUTH, crl, 0, flags_out);
+    return x509_verify_global_trust(leaf, presented_chain, X509_EKU_SERVER_AUTH, crl, flags_out);
 }
 
 /**
@@ -8965,14 +10752,12 @@ noxtls_return_t noxtls_x509_verify_server_cert_trust_ex(const x509_certificate_t
  *
  * @param[in] leaf The leaf certificate to verify.
  * @param[in] presented_chain The presented chain to verify.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_verify_client_cert_trust(const x509_certificate_t *leaf,
                                                      const x509_certificate_chain_t *presented_chain)
 {
-    return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_CLIENT_AUTH, NULL, 0, NULL);
+    return x509_verify_global_trust(leaf, presented_chain, X509_EKU_CLIENT_AUTH, NULL, NULL);
 }
 
 /**
@@ -8984,7 +10769,6 @@ noxtls_return_t noxtls_x509_verify_client_cert_trust(const x509_certificate_t *l
  * @param[in] presented_chain The presented chain to verify.
  * @param[in] crl The CRL to verify.
  * @param[in] flags_out The flags to verify.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_verify_client_cert_trust_ex(const x509_certificate_t *leaf,
@@ -8992,8 +10776,7 @@ noxtls_return_t noxtls_x509_verify_client_cert_trust_ex(const x509_certificate_t
                                                          const noxtls_x509_crl_t *crl,
                                                          noxtls_x509_verify_flags_t *flags_out)
 {
-    return x509_verify_cert_trust_internal(leaf, presented_chain, x509_global_trust_anchors(), NULL,
-                                           X509_EKU_CLIENT_AUTH, crl, 0, flags_out);
+    return x509_verify_global_trust(leaf, presented_chain, X509_EKU_CLIENT_AUTH, crl, flags_out);
 }
 
 /**
@@ -9003,9 +10786,7 @@ noxtls_return_t noxtls_x509_verify_client_cert_trust_ex(const x509_certificate_t
  * @param[in] presented_chain Peer-presented intermediates (leaf excluded), or NULL.
  * @param[in] policy Trust anchors and leaf constraints; anchors are required.
  * @param[out] flags_out Optional NOXTLS_X509_VERIFY_FLAG_* bits.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM for an
- *         unknown time mode, or a CERT_* verification failure.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM for an unknown time mode, or a CERT_* verification failure.
  */
 noxtls_return_t noxtls_x509_verify_cert_with_policy(const x509_certificate_t *leaf,
                                                     const x509_certificate_chain_t *presented_chain,
@@ -9031,9 +10812,419 @@ noxtls_return_t noxtls_x509_verify_cert_with_policy(const x509_certificate_t *le
     }
 
     return x509_verify_cert_trust_internal(leaf, presented_chain, policy->trust_anchors, policy,
-                                           policy->required_eku, policy->crl, 0, flags_out);
+                                           policy->required_eku, policy->crl, 0, flags_out, NULL, 0, NULL);
 }
 
+/**
+ * @brief Ask the application for issuer candidates of @p subject and add them to @p anchors.
+ * @internal
+ *
+ * @param[in] lookup CA lookup callback.
+ * @param[in] subject Certificate whose issuer is wanted.
+ * @param[in,out] anchors Borrow-mode chain of candidates collected so far.
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
+ */
+static noxtls_return_t x509_ca_lookup_collect(const noxtls_x509_ca_lookup_t *lookup,
+                                              const x509_certificate_t *subject,
+                                              x509_certificate_chain_t *anchors)
+{
+    uint32_t candidate = 0U;
+
+    for(candidate = 0U; (candidate < NOXTLS_X509_CA_LOOKUP_MAX_CANDIDATES) &&
+                        (anchors->count < NOXTLS_X509_CA_LOOKUP_MAX_ANCHORS); candidate += 1U) {
+        const uint8_t *der = NULL;
+        uint32_t der_len = 0U;
+        uint32_t k = 0U;
+        int known = 0;
+
+        if(lookup->callback(lookup->user_data, subject, candidate, &der, &der_len) != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
+        if((der == NULL) || (der_len == 0U)) {
+            break;
+        }
+        for(k = 0U; k < anchors->count; k += 1U) {
+            if(anchors->certs[k].raw_data_len == der_len) {
+                if(noxtls_ct_memcmp(anchors->certs[k].raw_data, der, (size_t)der_len) == 0) {
+                    known = 1;
+                    break;
+                }
+            }
+        }
+        if(known == 0) {
+            /* A candidate that does not parse is no anchor; path building fails without it. */
+            (void)noxtls_x509_certificate_chain_add_der_nocopy(anchors, der, der_len);
+        }
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Release the anchors held by @p path and clear it. NULL is ignored.
+ *
+ * @param[in,out] path Path.
+ */
+void noxtls_x509_path_free(noxtls_x509_path_t *path)
+{
+    if(path != NULL) {
+        (void)noxtls_x509_certificate_chain_free(&path->lookup_anchors);
+        path->count = 0U;
+    }
+}
+
+/**
+ * @brief Copy the DER of the leaf's issuer on a validated path. @internal
+ * @internal
+ *
+ * @param[in] path Path.
+ * @param[out] issuer_der Issuer DER.
+ * @param[in,out] issuer_len Issuer length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_path_copy_issuer(const noxtls_x509_path_t *path, uint8_t **issuer_der,
+                                             uint32_t *issuer_len)
+{
+    const x509_certificate_t *issuer;
+
+    if((path->count < 2U) || (path->certs[1] == NULL) || (path->certs[1]->raw_data == NULL) ||
+       (path->certs[1]->raw_data_len == 0U)) {
+        return NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED;
+    }
+    issuer = path->certs[1];
+    *issuer_der = (uint8_t *)NOXTLS_MALLOC(issuer->raw_data_len);
+    if(*issuer_der == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    noxtls_copy_u8(*issuer_der, (size_t)issuer->raw_data_len, issuer->raw_data, (size_t)issuer->raw_data_len);
+    *issuer_len = issuer->raw_data_len;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Body of noxtls_x509_verify_cert_path(); @p issuer_der (optional) receives the leaf's issuer while the global trust store is still locked.
+ * @internal
+ *
+ * @param[in] leaf Leaf X.509 certificate.
+ * @param[in] presented_chain Presented chain.
+ * @param[in] params Params.
+ * @param[out] flags_out Flags out.
+ * @param[out] issuer_der Issuer DER.
+ * @param[in,out] issuer_len Issuer length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_verify_cert_path_body(const x509_certificate_t *leaf,
+                                                  const x509_certificate_chain_t *presented_chain,
+                                                  const noxtls_x509_verify_params_t *params,
+                                                  noxtls_x509_verify_flags_t *flags_out,
+                                                  uint8_t **issuer_der, uint32_t *issuer_len)
+{
+    const noxtls_x509_verify_policy_t *policy;
+    const x509_certificate_chain_t *anchors;
+    const noxtls_x509_crl_t *crl;
+    uint32_t eku;
+    uint32_t i = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if(flags_out != NULL) {
+        *flags_out = 0;
+    }
+    if((leaf == NULL) || (params == NULL) || (params->path == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    noxtls_x509_path_free(params->path);
+    policy = params->policy;
+    if(policy != NULL) {
+        if((policy->time_mode != NOXTLS_X509_TIME_SYSTEM) &&
+           (policy->time_mode != NOXTLS_X509_TIME_EXPLICIT) &&
+           (policy->time_mode != NOXTLS_X509_TIME_DEFERRED)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        if((policy->time_mode == NOXTLS_X509_TIME_DEFERRED) && (policy->crl != NULL)) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        anchors = policy->trust_anchors;
+        eku = policy->required_eku;
+        crl = policy->crl;
+    } else {
+        anchors = x509_global_trust_anchors();
+        eku = params->required_eku;
+        crl = params->crl;
+    }
+
+    if((params->ca_lookup != NULL) && (params->ca_lookup->callback != NULL)) {
+        /* Only the leaf and presented certificates can be issued by an anchor on any path. */
+        rc = x509_ca_lookup_collect(params->ca_lookup, leaf, &params->path->lookup_anchors);
+        if((presented_chain != NULL) && (presented_chain->count <= NOXTLS_X509_MAX_PRESENTED_CERTS)) {
+            for(i = 0U; (rc == NOXTLS_RETURN_SUCCESS) && (i < presented_chain->count); i += 1U) {
+                rc = x509_ca_lookup_collect(params->ca_lookup, &presented_chain->certs[i],
+                                            &params->path->lookup_anchors);
+            }
+        }
+        if(params->ca_lookup->exclusive != 0U) {
+            anchors = NULL;
+        }
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+
+    if((policy == NULL) && (anchors != NULL)) {
+        /* Global trust store: hold the reader slot as the other global-store entry points do.
+         * The returned path may point into the store, so the caller must not clear or replace
+         * the store while it still reads params->path. */
+        const uint32_t slot = x509_trust_read_lock();
+        rc = x509_verify_cert_trust_internal(leaf, presented_chain, anchors, policy, eku, crl, 0, flags_out,
+                                             &params->path->lookup_anchors,
+                                             (params->ignore_validity_period != 0U) ? 1 : 0, params->path);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (issuer_der != NULL)) {
+            rc = x509_path_copy_issuer(params->path, issuer_der, issuer_len);
+        }
+        NOXTLS_GLOBAL_UNLOCK(slot);
+        (void)slot;
+    } else {
+        rc = x509_verify_cert_trust_internal(leaf, presented_chain, anchors, policy, eku, crl, 0, flags_out,
+                                             &params->path->lookup_anchors,
+                                             (params->ignore_validity_period != 0U) ? 1 : 0, params->path);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (issuer_der != NULL)) {
+            rc = x509_path_copy_issuer(params->path, issuer_der, issuer_len);
+        }
+    }
+    return rc;
+}
+
+/**
+ * @brief Path validation as noxtls_x509_verify_cert_with_policy() / *_trust_ex(), with on-demand trust anchors and the validated path returned to the caller.
+ *
+ * @param[in] leaf Parsed leaf certificate.
+ * @param[in] presented_chain Peer-presented intermediates (leaf excluded), or NULL.
+ * @param[in] params Inputs; params->path must be released with noxtls_x509_path_free().
+ * @param[out] flags_out Optional NOXTLS_X509_VERIFY_FLAG_* bits.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM or a CERT_* / CRL verification failure. A leaf that may not be used for the purpose (basic constraints, extended key usage or key usage) is NOXTLS_RETURN_CERT_VERIFY_PURPOSE, here and in the other chain verification functions. A required_eku of 0 (params->required_eku, or the policy's) is unset: no EKU check, and the leaf may carry any Extended Key Usage or none.
+ */
+noxtls_return_t noxtls_x509_verify_cert_path(const x509_certificate_t *leaf,
+                                             const x509_certificate_chain_t *presented_chain,
+                                             const noxtls_x509_verify_params_t *params,
+                                             noxtls_x509_verify_flags_t *flags_out)
+{
+    return x509_verify_cert_path_body(leaf, presented_chain, params, flags_out, NULL, NULL);
+}
+
+/**
+ * @brief 1 when a CRL of @p crl_chain issued under @p cert's issuer name lists its serial.
+ * @internal
+ *
+ * Without a trusted path there may be no issuer key to check the CRL with. The CRLs are the
+ * application's own configuration, so a listed serial refuses the certificate (fail closed).
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] crl_chain X.509 Certificate Revocation List.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_listed_as_revoked(const x509_certificate_t *cert, const noxtls_x509_crl_t *crl_chain)
+{
+    const noxtls_x509_crl_t *c;
+
+    for(c = crl_chain; c != NULL; c = c->next) {
+        int same_name;
+
+        if(c->parsed == 0) {
+            continue;
+        }
+        same_name = x509_dn_equal(c->issuer, c->issuer_len, cert->issuer, cert->issuer_len);
+        if(same_name == 0) {
+            same_name = x509_name_equal_normalized(c->issuer, c->issuer_len, cert->issuer, cert->issuer_len);
+        }
+        if(same_name != 0) {
+            if(noxtls_x509_crl_serial_is_revoked(c, cert) != 0) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief 1 when an applicable CRL of @p crls covers @p cert, checked with an issuer found in @p issuers that signed it.
+ * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in] issuers Issuers.
+ * @param[in,out] crls Crls.
+ * @param[in] policy X.509 certificate verification policy.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+static int x509_crl_covers_with(const x509_certificate_t *cert, const x509_certificate_chain_t *issuers,
+                                const noxtls_x509_crl_t *const *crls, const noxtls_x509_verify_policy_t *policy)
+{
+    uint32_t i;
+    uint32_t k;
+
+    if(issuers == NULL) {
+        return 0;
+    }
+    for(i = 0U; i < issuers->count; i += 1U) {
+        const x509_certificate_t *issuer = &issuers->certs[i];
+
+        if(x509_issuer_name_matches(cert, issuer) == 0) {
+            continue;
+        }
+        if(noxtls_x509_certificate_verify_signature(cert, issuer) != NOXTLS_RETURN_SUCCESS) {
+            continue;
+        }
+        for(k = 0U; k < 2U; k += 1U) {
+            int covered = 0;
+
+            if(x509_apply_crl_for_cert(cert, issuer, crls[k], policy, 0, NULL, &covered) ==
+               NOXTLS_RETURN_SUCCESS) {
+                if(covered != 0) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief Required CRL coverage of an untrusted chain: the leaf and every presented certificate that is not a self-signed root.
+ * @internal
+ *
+ * @param[in] leaf Leaf X.509 certificate.
+ * @param[in] presented Presented.
+ * @param[in] anchors Anchors.
+ * @param[in,out] crls Crls.
+ * @param[in] policy X.509 certificate verification policy.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_untrusted_chain_covered(const x509_certificate_t *leaf,
+                                                    const x509_certificate_chain_t *presented,
+                                                    const x509_certificate_chain_t *anchors,
+                                                    const noxtls_x509_crl_t *const *crls,
+                                                    const noxtls_x509_verify_policy_t *policy)
+{
+    const uint32_t count = (presented != NULL) ? presented->count : 0U;
+    uint32_t i;
+
+    if(count > NOXTLS_X509_MAX_PRESENTED_CERTS) {
+        return NOXTLS_RETURN_CRL_VERIFY_FAILED; /* bounds the signature checks */
+    }
+    for(i = 0U; i <= count; i += 1U) {
+        const x509_certificate_t *cert = (i == 0U) ? leaf : &presented->certs[i - 1U];
+
+        if(i != 0U) {
+            if(x509_issuer_name_matches(cert, cert) != 0) {
+                if(noxtls_x509_certificate_verify_signature(cert, cert) == NOXTLS_RETURN_SUCCESS) {
+                    continue; /* a root: path validation asks no CRL for an anchor either */
+                }
+            }
+        }
+        if(x509_crl_covers_with(cert, presented, crls, policy) == 0) {
+            if(x509_crl_covers_with(cert, anchors, crls, policy) == 0) {
+                return NOXTLS_RETURN_CRL_VERIFY_FAILED;
+            }
+        }
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief The checks that still apply when an application accepts a chain that did not validate (no trusted path), since path validation may have stopped before making them.
+ *
+ * @param[in] leaf Parsed leaf certificate.
+ * @param[in] presented_chain Peer-presented intermediates (leaf excluded), or NULL.
+ * @param[in] params Inputs as for noxtls_x509_verify_cert_path(); ca_lookup and path are not used. A required_eku of 0 is unset: no EKU check.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_CERT_REVOKED when any of the certificates is listed by a configured CRL (params->crl or the policy's) of its issuer name; NOXTLS_RETURN_CERT_VERIFY_PURPOSE when the leaf may not be used for the purpose (basic constraints, extended key usage or key usage); NOXTLS_RETURN_NULL. When CRL coverage is required (the policy, or noxtls_x509_set_crl_require_coverage()), NOXTLS_RETURN_CRL_VERIFY_FAILED unless the leaf and each presented certificate other than a self-signed root is covered by an applicable CRL, checked with an issuer that is presented or among the trust anchors.
+ */
+noxtls_return_t noxtls_x509_check_untrusted_chain(const x509_certificate_t *leaf,
+                                                  const x509_certificate_chain_t *presented_chain,
+                                                  const noxtls_x509_verify_params_t *params)
+{
+    const noxtls_x509_verify_policy_t *policy;
+    const noxtls_x509_crl_t *crls[2];
+    uint32_t count = 0U;
+    uint32_t i = 0U;
+    uint32_t k = 0U;
+
+    if((leaf == NULL) || (params == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    policy = params->policy;
+    crls[0] = params->crl;
+    crls[1] = (policy != NULL) ? policy->crl : NULL;
+    count = (presented_chain != NULL) ? presented_chain->count : 0U;
+    for(k = 0U; k < 2U; k += 1U) {
+        if(x509_listed_as_revoked(leaf, crls[k]) != 0) {
+            return NOXTLS_RETURN_CERT_REVOKED;
+        }
+        for(i = 0U; i < count; i += 1U) {
+            if(x509_listed_as_revoked(&presented_chain->certs[i], crls[k]) != 0) {
+                return NOXTLS_RETURN_CERT_REVOKED;
+            }
+        }
+    }
+    if(((policy != NULL) ? x509_leaf_explicit_policy_check(leaf, policy) :
+                           x509_leaf_policy_check(leaf, params->required_eku)) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_CERT_VERIFY_PURPOSE;
+    }
+    if((s_x509_crl_require_coverage != 0) || ((policy != NULL) && (policy->require_crl_coverage != 0U))) {
+        noxtls_return_t rc;
+
+        if(policy != NULL) {
+            rc = x509_untrusted_chain_covered(leaf, presented_chain, policy->trust_anchors, crls, policy);
+        } else {
+            const uint32_t slot = x509_trust_read_lock();
+
+            rc = x509_untrusted_chain_covered(leaf, presented_chain, x509_global_trust_anchors(), crls, policy);
+            NOXTLS_GLOBAL_UNLOCK(slot);
+            (void)slot;
+        }
+        return rc;
+    }
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Validate the path as noxtls_x509_verify_cert_path() and return a copy of the certificate that issued @p leaf on it (the trust anchor itself for a directly issued leaf). The copy is taken before the global trust store is unlocked, so a concurrent store update cannot invalidate it.
+ *
+ * @param[in] leaf Parsed leaf certificate.
+ * @param[in] presented_chain Peer-presented intermediates (leaf excluded), or NULL.
+ * @param[in] params Inputs as for noxtls_x509_verify_cert_path().
+ * @param[out] issuer_der Receives an allocated DER copy; release it with noxtls_free().
+ * @param[out] issuer_len Receives its length.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or the path validation failure. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the path has no issuer.
+ */
+noxtls_return_t noxtls_x509_verify_cert_path_issuer(const x509_certificate_t *leaf,
+                                                    const x509_certificate_chain_t *presented_chain,
+                                                    const noxtls_x509_verify_params_t *params,
+                                                    uint8_t **issuer_der, uint32_t *issuer_len)
+{
+    if((issuer_der == NULL) || (issuer_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    *issuer_der = NULL;
+    *issuer_len = 0U;
+    return x509_verify_cert_path_body(leaf, presented_chain, params, NULL, issuer_der, issuer_len);
+}
+
+/**
+ * @brief Verify a CNSA 2.0 TLS authentication peer certificate with the caller's explicit PKIX policy.
+ *
+ * This is a TLS-specific profile gate layered on the normal RFC 5280 path builder. The required
+ * EKU must be exactly X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH. It requires explicit time,
+ * non-empty caller-supplied trust anchors and a CRL list with current, applicable coverage for
+ * every non-anchor path certificate. The selected path and applicable CRL signatures must use
+ * ML-DSA-87 and conform to the CNSA 2.0 / RFC 9881 algorithm identifier rules. Generic PKIX
+ * verification remains unchanged and may process other supported subject public key algorithms.
+ * The existing path builder selects a signature-valid issuer path before these strict checks;
+ * if that selected path fails the profile or CRL gate, this API fails closed without exploring
+ * alternate cross-signed paths.
+ *
+ * @param[in] leaf Leaf X.509 certificate.
+ * @param[in] presented_chain Presented chain.
+ * @param[in] policy X.509 certificate verification policy.
+ * @param[out] flags_out Flags out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(const x509_certificate_t *leaf,
                                                                   const x509_certificate_chain_t *presented_chain,
                                                                   const noxtls_x509_verify_policy_t *policy,
@@ -9065,7 +11256,7 @@ noxtls_return_t noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(const x509_ce
     strict_policy.require_key_usage_extension = 1U;
     strict_policy.require_crl_coverage = 1U;
     return x509_verify_cert_trust_internal(leaf, presented_chain, strict_policy.trust_anchors, &strict_policy,
-                                           strict_policy.required_eku, strict_policy.crl, 1, flags_out);
+                                           strict_policy.required_eku, strict_policy.crl, 1, flags_out, NULL, 0, NULL);
 #endif
 }
 
@@ -9091,16 +11282,13 @@ noxtls_return_t noxtls_x509_private_key_init(x509_private_key_t *key)
 }
 
 /**
- * @brief Free X.509 private key structure
- *
- * This function frees a X.509 private key structure.
- *
- * @param[in] key The X.509 private key structure to free.
- * @return The return code of the function.
- */
-/**
  * @brief 1 when [p, p + n) lies inside the key's raw_data (a span, not a separate allocation).
  * @internal
+ *
+ * @param[in] key Key.
+ * @param[in] p P.
+ * @param[in] n N.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 static int x509_key_span_in_raw(const x509_private_key_t *key, const uint8_t *p, uint32_t n)
 {
@@ -9114,9 +11302,12 @@ static int x509_key_span_in_raw(const x509_private_key_t *key, const uint8_t *p,
 }
 
 /**
- * @brief Wipe and release one private-key component: separately allocated components are freed,
- *        spans into raw_data are only dropped (raw_data is wiped and freed last).
+ * @brief Wipe and release one private-key component: separately allocated components are freed, spans into raw_data are only dropped (raw_data is wiped and freed last).
  * @internal
+ *
+ * @param[in] key Key.
+ * @param[out] buf Output buffer.
+ * @param[in,out] len Length of the buffer in bytes.
  */
 static void x509_key_release_component(const x509_private_key_t *key, uint8_t **buf, uint32_t *len)
 {
@@ -9130,6 +11321,12 @@ static void x509_key_release_component(const x509_private_key_t *key, uint8_t **
     *len = 0U;
 }
 
+/**
+ * @brief Handle X.509 private key Release.
+ *
+ * @param[in,out] key Key.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_x509_private_key_free(x509_private_key_t *key)
 {
     if(key == NULL) {
@@ -9212,10 +11409,11 @@ static void x509_pkcs1_release_components(x509_private_key_t *key)
  *
  * @param[in,out] cursor Parse cursor; advanced past the INTEGER only on success.
  * @param[in] end End of the RSAPrivateKey SEQUENCE content.
+ * @param[in,out] span_base Span base.
+ * @param[in] span_src Span src.
  * @param[out] out Allocated component (owned by the caller on success).
  * @param[out] out_len Component length.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_FAILED when the next element is not a valid
- *         INTEGER, or NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the allocation fails.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_FAILED when the next element is not a valid INTEGER, or NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the allocation fails.
  */
 static noxtls_return_t x509_pkcs1_read_component(const uint8_t **cursor, const uint8_t *end,
                                                  uint8_t *span_base, const uint8_t *span_src,
@@ -9258,6 +11456,7 @@ static noxtls_return_t x509_pkcs1_read_component(const uint8_t **cursor, const u
 
 /**
  * @brief Parse PKCS#1 RSA Private Key (DER format)
+ * @internal
  *
  * This function parses a PKCS#1 RSA private key (DER format). It either succeeds with every
  * mandatory component (n, e, d) allocated, or fails with no RSA component left allocated and
@@ -9273,8 +11472,7 @@ static noxtls_return_t noxtls_x509_parse_pkcs1_rsa_private_key(x509_private_key_
 {
     /* When @p data is the DER held in key->raw_data (top-level PKCS#1), the components are spans
      * into raw_data instead of separate heap copies. */
-    uint8_t *span_base = ((key->raw_data != NULL) && (key->raw_data_len == len) &&
-                          (noxtls_ct_memcmp(key->raw_data, data, (size_t)len) == 0)) ? key->raw_data : NULL;
+    uint8_t *span_base = NULL;
     const uint8_t *ptr = data;
     const uint8_t *end = &data[len];
     const uint8_t *seq_data = NULL;
@@ -9285,6 +11483,12 @@ static noxtls_return_t noxtls_x509_parse_pkcs1_rsa_private_key(x509_private_key_
     uint32_t *lens[X509_PKCS1_COMPONENT_COUNT];
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((key->raw_data != NULL) && (key->raw_data_len == len)) {
+        if(noxtls_ct_memcmp(key->raw_data, data, (size_t)len) == 0) {
+            span_base = key->raw_data;
+        }
+    }
 
     if((asn1_get_sequence(&ptr, end, &seq_data, &seq_len) != NOXTLS_RETURN_SUCCESS) ||
        ((uintptr_t)ptr != (uintptr_t)end)) {
@@ -9340,9 +11544,9 @@ static noxtls_return_t noxtls_x509_parse_pkcs1_rsa_private_key(x509_private_key_
 static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t *key, const uint8_t *data, uint32_t len);
 
 #if NOXTLS_FEATURE_ED25519 || (NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3)
-/** PKCS#8 PrivateKey OCTET STRING: raw seed or OCTET STRING-wrapped seed (RFC 8410). */
 /**
  * @brief Parse PKCS#8 PrivateKey OCTET STRING: raw seed or OCTET STRING-wrapped seed (RFC 8410)
+ * @internal
  *
  * This function parses a PKCS#8 PrivateKey OCTET STRING: raw seed or OCTET STRING-wrapped seed (RFC 8410).
  *
@@ -9351,7 +11555,6 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
  * @param[in] want_len The length of the seed to want.
  * @param[out] seed_out The seed out.
  * @param[out] seed_len_out The length of the seed out.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t x509_pkcs8_ed_seed_from_octet(const uint8_t *content, uint32_t content_len,
@@ -9384,44 +11587,55 @@ static noxtls_return_t x509_pkcs8_ed_seed_from_octet(const uint8_t *content, uin
 #if NOXTLS_FEATURE_ED25519
 /**
  * @brief Check if an OID is Ed25519
+ * @internal
  *
  * This function checks if an OID is Ed25519.
  *
  * @param[in] o The OID to check.
  * @param[in] l The length of the OID.
- *
  * @return The return code of the function.
  */
 static int x509_oid_is_ed25519(const uint8_t *o, uint32_t l)
 {
     static const uint8_t id_ed25519[] = { 0x2BU, 0x65U, 0x70U };
-    { int oid_eq = 0; if(l == (uint32_t)(sizeof(id_ed25519))) { oid_eq = (noxtls_ct_memcmp(o, id_ed25519, (size_t)(sizeof(id_ed25519))) == 0) ? 1 : 0; } return oid_eq; }
+    { int oid_eq = 0; if(l == (uint32_t)(sizeof(id_ed25519))) {
+    oid_eq = (noxtls_ct_memcmp(o, id_ed25519, (size_t)(sizeof(id_ed25519))) == 0) ? 1 : 0;
+    } return oid_eq;
+}
 }
 #endif
 #if NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3
 /**
  * @brief Check if an OID is Ed448
+ * @internal
  *
  * This function checks if an OID is Ed448.
  *
  * @param[in] o The OID to check.
  * @param[in] l The length of the OID.
- *
  * @return The return code of the function.
  */
 static int x509_oid_is_ed448(const uint8_t *o, uint32_t l)
 {
     static const uint8_t id_ed448[] = { 0x2BU, 0x65U, 0x71U };
-    { int oid_eq = 0; if(l == (uint32_t)(sizeof(id_ed448))) { oid_eq = (noxtls_ct_memcmp(o, id_ed448, (size_t)(sizeof(id_ed448))) == 0) ? 1 : 0; } return oid_eq; }
+    { int oid_eq = 0; if(l == (uint32_t)(sizeof(id_ed448))) {
+    oid_eq = (noxtls_ct_memcmp(o, id_ed448, (size_t)(sizeof(id_ed448))) == 0) ? 1 : 0;
+    } return oid_eq;
+}
 }
 #endif
 
 #if NOXTLS_FEATURE_ML_DSA
 /**
- * Decode the RFC 9881 ML-DSA-PrivateKey CHOICE and return its expanded secret key.
- * The OneAsymmetricKey privateKey OCTET STRING contains one of:
- *   [0] IMPLICIT OCTET STRING (32-byte seed), OCTET STRING (expanded key), or
- *   SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }.
+ * @brief Decode the RFC 9881 ML-DSA-PrivateKey CHOICE and return its expanded secret key. The OneAsymmetricKey privateKey OCTET STRING contains one of: [0] IMPLICIT OCTET STRING (32-byte seed), OCTET STRING (expanded key), or SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }.
+ * @internal
+ *
+ * @param[in] encoded Encoded.
+ * @param[in] encoded_len Encoded length.
+ * @param[in] param Param.
+ * @param[out] secret_out Secret out.
+ * @param[out] secret_len_out Secret length out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
                                                        uint32_t encoded_len,
@@ -9485,12 +11699,15 @@ static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
         q = sequence;
         q_end = &sequence[sequence_len];
         if((asn1_get_tlv_span(&q, q_end, 0x04U, &seed, &seed_len) != NOXTLS_RETURN_SUCCESS) ||
-           (seed_len != 32U) ||
-           (asn1_get_tlv_span(&q, q_end, 0x04U, &expanded, &value_len) != NOXTLS_RETURN_SUCCESS) ||
+           (seed_len != 32U)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        if((asn1_get_tlv_span(&q, q_end, 0x04U, &expanded, &value_len) != NOXTLS_RETURN_SUCCESS) ||
            (value_len != expanded_len) || ((uintptr_t)q != (uintptr_t)q_end)) {
             return NOXTLS_RETURN_FAILED;
         }
     } else {
+        /* MISRA 15.7: unsupported ML-DSA private key CHOICE */
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -9506,9 +11723,11 @@ static noxtls_return_t x509_mldsa_pkcs8_expanded_secret(const uint8_t *encoded,
     if(rc != NOXTLS_RETURN_SUCCESS) {
         goto cleanup;
     }
-    if((choice == 0x30U) && (noxtls_ct_memcmp(secret, expanded, (size_t)expanded_len) != 0)) {
-        rc = NOXTLS_RETURN_FAILED;
-        goto cleanup;
+    if(choice == 0x30U) {
+        if(noxtls_ct_memcmp(secret, expanded, (size_t)expanded_len) != 0) {
+            rc = NOXTLS_RETURN_FAILED;
+            goto cleanup;
+        }
     }
     *secret_out = secret;
     *secret_len_out = expanded_len;
@@ -9529,16 +11748,13 @@ cleanup:
 
 /**
  * @brief Check if an OID is ML-DSA
+ * @internal
  *
  * This function checks if an OID is ML-DSA.
  *
  * @param[in] o The OID to check.
  * @param[in] l The length of the OID.
- *
- * @return The return code of the function.
- *
- * Detect id-ml-dsa-* OIDs (NIST CSOR 2.16.840.1.101.3.4.3.{17,18,19}).
- * Returns 0 on no match, else the noxtls_mldsa_param_t value (1, 2 or 3).
+ * @return The return code of the function. Detect id-ml-dsa-* OIDs (NIST CSOR 2.16.840.1.101.3.4.3.{17,18,19}). Returns 0 on no match, else the noxtls_mldsa_param_t value (1, 2 or 3).
  */
 static int x509_oid_is_mldsa(const uint8_t *o, uint32_t l)
 {
@@ -9565,12 +11781,11 @@ static int x509_oid_is_mldsa(const uint8_t *o, uint32_t l)
 
 #if NOXTLS_FEATURE_SLH_DSA
 /**
- * Detect id-slh-dsa-* OIDs (NIST CSOR 2.16.840.1.101.3.4.3.{20..31}).
- * Returns 0 on no match, else the noxtls_slhdsa_param_t value (1..12).
+ * @brief Detect id-slh-dsa-* OIDs (NIST CSOR 2.16.840.1.101.3.4.3.{20..31}). Returns 0 on no match, else the noxtls_slhdsa_param_t value (1..12).
+ * @internal
  *
  * @param[in] o The OID to check.
  * @param[in] l The length of the OID.
- *
  * @return The return code of the function.
  */
 static int x509_oid_is_slhdsa(const uint8_t *o, uint32_t l)
@@ -9588,7 +11803,7 @@ static int x509_oid_is_slhdsa(const uint8_t *o, uint32_t l)
         return 0;
     }
     /* 0x14 → SHA2-128S (1), 0x15 → SHA2-128F (2), ... matches noxtls_slhdsa_param_t numbering. */
-    return (int)(arc - 0x13U);
+    return (int)arc - 0x13;
 }
 #endif
 
@@ -9602,10 +11817,10 @@ static int x509_oid_is_slhdsa(const uint8_t *o, uint32_t l)
 
 /**
  * @brief Check if an OID is Falcon
- * 
+ * @internal
+ *
  * @param[in] o The OID to check.
  * @param[in] l The length of the OID.
- * 
  * @return The return code of the function.
  */
 static int x509_oid_is_falcon(const uint8_t *o, uint32_t l)
@@ -9631,13 +11846,13 @@ static int x509_oid_is_falcon(const uint8_t *o, uint32_t l)
 
 /**
  * @brief Parse PKCS#8 Private Key (DER format)
+ * @internal
  *
  * This function parses a PKCS#8 Private Key (DER format).
  *
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The DER data to parse.
  * @param[in] len The length of the DER data.
- *
  * @return The return code of the function.
  */
 static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *key, const uint8_t *data, uint32_t len)
@@ -9757,9 +11972,36 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
     CERT_DEBUG_PRINT("x509_parse_pkcs8: privateKey len=%u first_byte=0x%02x\n", private_key_len, info_ptr[0]);
 
     /* Dispatch strictly by privateKeyAlgorithm OID (never guess by parsing inner bytes). */
-    if((oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsa_encryption, (uint32_t)sizeof(oid_rsa_encryption)) != 0) ||
-       (oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsassa_pss, (uint32_t)sizeof(oid_rsassa_pss)) != 0)) {
+    int is_rsa_alg = oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsa_encryption, (uint32_t)sizeof(oid_rsa_encryption));
+    if(is_rsa_alg == 0) {
+        is_rsa_alg = oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsassa_pss, (uint32_t)sizeof(oid_rsassa_pss));
+    }
+    if(is_rsa_alg != 0) {
         noxtls_return_t rc = noxtls_x509_parse_pkcs1_rsa_private_key(key, info_ptr, private_key_len);
+        int matched = (rc == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+        if(matched != 0) {
+            matched = (oid_equal(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len, oid_rsassa_pss,
+                        (uint32_t)sizeof(oid_rsassa_pss)) != 0) ? 1 : 0;
+        }
+        if(matched != 0) {
+            /* RFC 4055 section 1.2: the key is restricted to RSASSA-PSS. */
+            key->rsa_pss_restricted = 1U;
+#if NOXTLS_FEATURE_RSA && NOXTLS_FEATURE_X509_RSASSA_PSS
+            if((uintptr_t)alg_ptr < (uintptr_t)alg_end) {
+                x509_pss_params_t key_params;
+                const uint8_t *params_end = NULL;
+                if((x509_pss_params_parse(alg_ptr, alg_end, &key_params, &params_end) != NOXTLS_RETURN_SUCCESS) ||
+                   ((uintptr_t)params_end != (uintptr_t)alg_end)) {
+                    (void)noxtls_x509_private_key_free(key);
+                    return NOXTLS_RETURN_FAILED;
+                }
+                key->rsa_pss_params_present = 1U;
+                key->rsa_pss_hash = key_params.hash;
+                key->rsa_pss_mgf_hash = key_params.mgf_hash;
+                key->rsa_pss_salt_len = key_params.salt_len;
+            }
+#endif
+        }
         if(rc == NOXTLS_RETURN_SUCCESS) {
             key->format = X509_PRIVATE_KEY_FORMAT_PKCS8;
             CERT_DEBUG_PRINT("x509_parse_pkcs8: parsed as PKCS#1 RSA\n");
@@ -9822,6 +12064,36 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
         return NOXTLS_RETURN_SUCCESS;
     }
 #endif
+    /* X25519 (1.3.101.110) and X448 (1.3.101.111): CurvePrivateKey ::= OCTET STRING (RFC 8410). */
+    if((pkcs8_algorithm_oid_len == 3U) && (pkcs8_algorithm_oid[0] == 0x2BU) && (pkcs8_algorithm_oid[1] == 0x65U) &&
+       ((pkcs8_algorithm_oid[2] == 0x6EU) || (pkcs8_algorithm_oid[2] == 0x6FU))) {
+        const uint32_t want = (pkcs8_algorithm_oid[2] == 0x6EU) ? 32U : 56U;
+        const uint8_t *p = info_ptr;
+        const uint8_t *raw = NULL;
+        uint32_t raw_len = 0U;
+        if((asn1_get_tlv_span(&p, &info_ptr[private_key_len], 0x04U, &raw, &raw_len) != NOXTLS_RETURN_SUCCESS) ||
+           (raw_len != want) || ((uintptr_t)p != (uintptr_t)(&info_ptr[private_key_len]))) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        (void)noxtls_x509_private_key_free(key);
+        key->raw_data = (uint8_t*)NOXTLS_MALLOC(len);
+        key->eddsa_seed = (uint8_t*)NOXTLS_MALLOC(want);
+        if((key->raw_data == NULL) || (key->eddsa_seed == NULL)) {
+            (void)noxtls_free(key->raw_data);
+            (void)noxtls_free(key->eddsa_seed);
+            key->raw_data = NULL;
+            key->eddsa_seed = NULL;
+            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        }
+        noxtls_copy_u8(key->raw_data, (size_t)len, data, (size_t)len);
+        key->raw_data_len = len;
+        noxtls_copy_u8(key->eddsa_seed, (size_t)want, raw, (size_t)want);
+        key->eddsa_seed_len = want;
+        key->key_type = (want == 32U) ? X509_PRIVATE_KEY_X25519 : X509_PRIVATE_KEY_X448;
+        key->format = X509_PRIVATE_KEY_FORMAT_PKCS8;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+
 #if NOXTLS_FEATURE_ML_DSA
     {
         int mldsa_param = x509_oid_is_mldsa(pkcs8_algorithm_oid, pkcs8_algorithm_oid_len);
@@ -9877,8 +12149,11 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                 const uint8_t *p = info_ptr;
                 const uint8_t *pend = &info_ptr[private_key_len];
                 uint32_t inner = 0U;
-                if((asn1_get_tag(&p, pend, 0x04U) == NOXTLS_RETURN_SUCCESS) &&
-                   (asn1_get_bounded_length(&p, pend, &inner) == NOXTLS_RETURN_SUCCESS) &&
+                noxtls_return_t inner_rc = asn1_get_tag(&p, pend, 0x04U);
+                if(inner_rc == NOXTLS_RETURN_SUCCESS) {
+                    inner_rc = asn1_get_bounded_length(&p, pend, &inner);
+                }
+                if((inner_rc == NOXTLS_RETURN_SUCCESS) &&
                    (inner == expected_sk) && ((uintptr_t)(&p[inner]) == (uintptr_t)pend)) {
                     sk_ptr = p;
                     sk_len = inner;
@@ -9924,8 +12199,11 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                 const uint8_t *p = info_ptr;
                 const uint8_t *pend = &info_ptr[private_key_len];
                 uint32_t inner = 0U;
-                if((asn1_get_tag(&p, pend, 0x04U) == NOXTLS_RETURN_SUCCESS) &&
-                   (asn1_get_bounded_length(&p, pend, &inner) == NOXTLS_RETURN_SUCCESS) &&
+                noxtls_return_t inner_rc = asn1_get_tag(&p, pend, 0x04U);
+                if(inner_rc == NOXTLS_RETURN_SUCCESS) {
+                    inner_rc = asn1_get_bounded_length(&p, pend, &inner);
+                }
+                if((inner_rc == NOXTLS_RETURN_SUCCESS) &&
                    (inner == expected_sk) && ((uintptr_t)(&p[inner]) == (uintptr_t)pend)) {
                     sk_ptr = p;
                     sk_len = inner;
@@ -9976,12 +12254,15 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
                     if(key->ecc_curve_oid_len == 0U) {
                         noxtls_copy_u8(key->ecc_curve_oid, sizeof(key->ecc_curve_oid), alg_curve_oid, (size_t)alg_curve_oid_len);
                         key->ecc_curve_oid_len = alg_curve_oid_len;
-                    } else if((key->ecc_curve_oid_len != alg_curve_oid_len) ||
-                              (noxtls_ct_memcmp(key->ecc_curve_oid, alg_curve_oid, (size_t)alg_curve_oid_len) != 0)) {
-                        (void)noxtls_x509_private_key_free(key);
-                        return NOXTLS_RETURN_FAILED;
                     } else {
-                        /* matching inner and outer curve OID */
+                        int curve_differs = (key->ecc_curve_oid_len != alg_curve_oid_len) ? 1 : 0;
+                        if(curve_differs == 0) {
+                            curve_differs = (noxtls_ct_memcmp(key->ecc_curve_oid, alg_curve_oid, (size_t)alg_curve_oid_len) != 0) ? 1 : 0;
+                        }
+                        if(curve_differs != 0) {
+                            (void)noxtls_x509_private_key_free(key);
+                            return NOXTLS_RETURN_FAILED;
+                        }
                     }
                 }
                 if(key->ecc_curve_oid_len == 0U) {
@@ -10002,6 +12283,7 @@ static noxtls_return_t noxtls_x509_parse_pkcs8_private_key(x509_private_key_t *k
 
 /**
  * @brief Parse SEC1 ECC Private Key (DER format)
+ * @internal
  *
  * This function parses a SEC1 ECC Private Key (DER format).
  *
@@ -10047,8 +12329,10 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
     }
 
     /* Parse private key (OCTET STRING) */
-    if((asn1_get_tag(&seq_ptr, seq_end, 0x04U) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_bounded_length(&seq_ptr, seq_end, &private_key_len) != NOXTLS_RETURN_SUCCESS) ||
+    if(asn1_get_tag(&seq_ptr, seq_end, 0x04U) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((asn1_get_bounded_length(&seq_ptr, seq_end, &private_key_len) != NOXTLS_RETURN_SUCCESS) ||
        (private_key_len == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -10098,8 +12382,11 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
         }
         bs_ptr = seq_ptr;
         bs_end = &seq_ptr[wrap_len];
-        if((asn1_get_tag(&bs_ptr, bs_end, 0x03U) != NOXTLS_RETURN_SUCCESS) ||
-           (asn1_get_bounded_length(&bs_ptr, bs_end, &bs_len) != NOXTLS_RETURN_SUCCESS) ||
+        noxtls_return_t bs_rc = asn1_get_tag(&bs_ptr, bs_end, 0x03U);
+        if(bs_rc == NOXTLS_RETURN_SUCCESS) {
+            bs_rc = asn1_get_bounded_length(&bs_ptr, bs_end, &bs_len);
+        }
+        if((bs_rc != NOXTLS_RETURN_SUCCESS) ||
            (bs_len < 2U) || (bs_ptr[0] != 0x00U) ||
            ((uintptr_t)(&bs_ptr[bs_len]) != (uintptr_t)bs_end)) {
             x509_key_release_component(key, &key->ecc_private_key, &key->ecc_private_key_len);
@@ -10126,8 +12413,6 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
 }
 
 #if NOXTLS_FEATURE_AES_CBC
-/** Upper bound accepted for the PBKDF2 iteration count (limits CPU spent on hostile input). */
-#define X509_PBES2_MAX_ITERATIONS 10000000U
 /** AES-CBC IV length (RFC 3565 Section 4.1 AES-IV). */
 #define X509_PBES2_AES_IV_LEN 16U
 
@@ -10138,7 +12423,6 @@ static noxtls_return_t noxtls_x509_parse_sec1_ecc_private_key(x509_private_key_t
  * @param[in] oid DER OID body.
  * @param[in] oid_len OID length.
  * @param[out] hash_algo Hash for HMAC.
- *
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_INVALID_ALGORITHM.
  */
 static noxtls_return_t x509_pbkdf2_prf_from_oid(const uint8_t *oid, uint32_t oid_len, noxtls_hash_algos_t *hash_algo)
@@ -10147,8 +12431,10 @@ static noxtls_return_t x509_pbkdf2_prf_from_oid(const uint8_t *oid, uint32_t oid
     static const uint8_t prf_prefix[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x02U };
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
-    if(((size_t)oid_len != (sizeof(prf_prefix) + 1U)) ||
-       (noxtls_ct_memcmp(oid, prf_prefix, sizeof(prf_prefix)) != 0)) {
+    if((size_t)oid_len != (sizeof(prf_prefix) + 1U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(noxtls_ct_memcmp(oid, prf_prefix, sizeof(prf_prefix)) != 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     switch(oid[sizeof(prf_prefix)]) {
@@ -10181,7 +12467,6 @@ static noxtls_return_t x509_pbkdf2_prf_from_oid(const uint8_t *oid, uint32_t oid
  * @param[in,out] ptr Cursor, advanced past the INTEGER on success.
  * @param[in] end One past the end of the enclosing element.
  * @param[out] value Decoded value.
- *
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_FAILED.
  */
 static noxtls_return_t x509_asn1_get_small_uint(const uint8_t **ptr, const uint8_t *end, uint32_t *value)
@@ -10206,19 +12491,19 @@ static noxtls_return_t x509_asn1_get_small_uint(const uint8_t **ptr, const uint8
 
 /**
  * @brief Parse EncryptedPrivateKeyInfo (RFC 5958 Section 3), decrypt it with PBES2 and parse the inner key.
+ * @internal
  *
  * Supported: PBES2 (RFC 8018 Section 6.2) with PBKDF2 (prf hmacWithSHA1 (default), SHA224,
  * SHA256, SHA384 or SHA512, subject to the PBKDF2 module) and encryptionScheme aes128-CBC,
- * aes192-CBC or aes256-CBC with the IV taken from the scheme parameters (RFC 3565).
+ * aes192-CBC or aes256-CBC with the IV taken from the scheme parameters (RFC 3565). A file whose
+ * derivation costs more than NOXTLS_CERT_KDF_MAX_WORK is refused with NOXTLS_RETURN_NOT_SUPPORTED.
  *
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The DER data to parse.
  * @param[in] len The length of the DER data.
  * @param[in] password The password to decrypt the key.
  * @param[in] password_len The length of the password.
- *
- * @return NOXTLS_RETURN_SUCCESS and fills key on success; an error code otherwise
- *         (including a wrong password, detected by the padding or inner key parse).
+ * @return NOXTLS_RETURN_SUCCESS and fills key on success; an error code otherwise (including a wrong password, detected by the padding or inner key parse).
  */
 static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key, const uint8_t *data, uint32_t len,
                                                          const uint8_t *password, uint32_t password_len)
@@ -10256,6 +12541,7 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     uint32_t iterations = 0U;
     uint32_t key_len_param = 0U;
     uint32_t key_bytes = 0U;
+    uint32_t budget = NOXTLS_CERT_KDF_MAX_WORK;
     uint32_t i = 0U;
     noxtls_hash_algos_t prf_hash = NOXTLS_HASH_SHA1;
     noxtls_aes_type_t aes_type = NOXTLS_AES_128_BIT;
@@ -10271,7 +12557,8 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     }
 
     /* EncryptedPrivateKeyInfo ::= SEQUENCE { encryptionAlgorithm AlgorithmIdentifier, encryptedData OCTET STRING } */
-    if(asn1_get_sequence(&ptr, end, &epki, &epki_len) != NOXTLS_RETURN_SUCCESS) {
+    if((asn1_get_sequence(&ptr, end, &epki, &epki_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
     ptr = epki;
@@ -10279,7 +12566,8 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(asn1_get_sequence(&ptr, end, &alg, &alg_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
-    if(asn1_get_octet_string(&ptr, end, &enc_data, &enc_data_len) != NOXTLS_RETURN_SUCCESS) {
+    if((asn1_get_octet_string(&ptr, end, &enc_data, &enc_data_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -10292,15 +12580,19 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(oid_equal(oid_buf, oid_len, oid_pbes2, (uint32_t)sizeof(oid_pbes2)) == 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;  /* only PBES2 is supported */
     }
-    if(asn1_get_sequence(&ptr, end, &pbes2, &pbes2_len) != NOXTLS_RETURN_SUCCESS) {
+    if((asn1_get_sequence(&ptr, end, &pbes2, &pbes2_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
 
     /* PBES2-params ::= SEQUENCE { keyDerivationFunc AlgorithmIdentifier, encryptionScheme AlgorithmIdentifier } */
     ptr = pbes2;
     end = &pbes2[pbes2_len];
-    if((asn1_get_sequence(&ptr, end, &kdf, &kdf_len) != NOXTLS_RETURN_SUCCESS) ||
-       (asn1_get_sequence(&ptr, end, &enc_scheme, &enc_scheme_len) != NOXTLS_RETURN_SUCCESS)) {
+    if(asn1_get_sequence(&ptr, end, &kdf, &kdf_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((asn1_get_sequence(&ptr, end, &enc_scheme, &enc_scheme_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -10313,7 +12605,8 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(oid_equal(oid_buf, oid_len, oid_pbkdf2, (uint32_t)sizeof(oid_pbkdf2)) == 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;  /* only PBKDF2 is supported */
     }
-    if(asn1_get_sequence(&ptr, end, &kdf_params, &kdf_params_len) != NOXTLS_RETURN_SUCCESS) {
+    if((asn1_get_sequence(&ptr, end, &kdf_params, &kdf_params_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -10327,7 +12620,7 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(x509_asn1_get_small_uint(&ptr, end, &iterations) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
-    if((iterations == 0U) || (iterations > X509_PBES2_MAX_ITERATIONS)) {
+    if(iterations == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
     if(((uintptr_t)ptr < (uintptr_t)end) && (*ptr == 0x02U)) {
@@ -10350,6 +12643,13 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
+        /* The PRF parameters are NULL or absent (RFC 8018 B.1). */
+        if((uintptr_t)prf_ptr != (uintptr_t)(&prf_alg[prf_alg_len])) {
+            if((((uintptr_t)(&prf_alg[prf_alg_len]) - (uintptr_t)prf_ptr) != (uintptr_t)2U) ||
+               (prf_ptr[0] != 0x05U) || (prf_ptr[1] != 0U)) {
+                return NOXTLS_RETURN_FAILED;
+            }
+        }
     }
     if((uintptr_t)ptr != (uintptr_t)end) {
         return NOXTLS_RETURN_FAILED;  /* trailing or misordered PBKDF2 parameters */
@@ -10361,8 +12661,10 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     if(asn1_get_oid(&ptr, end, oid_buf, &oid_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
-    if(((size_t)oid_len != (sizeof(oid_aes_prefix) + 1U)) ||
-       (noxtls_ct_memcmp(oid_buf, oid_aes_prefix, sizeof(oid_aes_prefix)) != 0)) {
+    if((size_t)oid_len != (sizeof(oid_aes_prefix) + 1U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(noxtls_ct_memcmp(oid_buf, oid_aes_prefix, sizeof(oid_aes_prefix)) != 0) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     if(oid_buf[sizeof(oid_aes_prefix)] == 0x02U) {
@@ -10378,7 +12680,7 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
         return NOXTLS_RETURN_INVALID_ALGORITHM;  /* only AES-CBC schemes are supported */
     }
     if((asn1_get_octet_string(&ptr, end, &iv, &iv_len) != NOXTLS_RETURN_SUCCESS) ||
-       (iv_len != X509_PBES2_AES_IV_LEN)) {
+       (iv_len != X509_PBES2_AES_IV_LEN) || ((uintptr_t)ptr != (uintptr_t)end)) {
         return NOXTLS_RETURN_FAILED;
     }
     if((key_len_param != 0U) && (key_len_param != key_bytes)) {
@@ -10386,6 +12688,10 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
     }
     if((enc_data_len == 0U) || ((enc_data_len % (uint32_t)NOXTLS_AES_BLOCK_LEN) != 0U)) {
         return NOXTLS_RETURN_FAILED;
+    }
+    /* The iteration count is not authenticated: bound the work before doing any of it. */
+    if(noxtls_cert_kdf_charge(&budget, iterations, key_bytes, noxtls_cert_kdf_hash_len(prf_hash)) == 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
     rc = x509_pbes2_kdf(prf_hash, password, password_len, salt, salt_len, iterations, derived_key, key_bytes);
@@ -10432,16 +12738,13 @@ static noxtls_return_t noxtls_x509_parse_encrypted_pkcs8(x509_private_key_t *key
 #endif
 
 /**
- * @brief Parse X.509 private key from DER format (optionally decrypt with password).
- * If \p password is non-NULL and the key is EncryptedPrivateKeyInfo (PBES2/PBKDF2/AES), decrypts then parses.
- * If \p password is NULL and the blob is encrypted, sets key->encrypted=1 and returns NOXTLS_RETURN_FAILED.
+ * @brief Parse X.509 private key from DER format (optionally decrypt with password). If \p password is non-NULL and the key is EncryptedPrivateKeyInfo (PBES2/PBKDF2/AES), decrypts then parses. If \p password is NULL and the blob is encrypted, sets key->encrypted=1 and returns NOXTLS_RETURN_FAILED.
  *
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The DER data to parse.
  * @param[in] len The length of the DER data.
  * @param[in] password The password to decrypt the key.
  * @param[in] password_len The length of the password.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_private_key_parse_der_with_password(x509_private_key_t *key, const uint8_t *data, uint32_t len,
@@ -10481,7 +12784,9 @@ noxtls_return_t noxtls_x509_private_key_parse_der_with_password(x509_private_key
             }
             (void)noxtls_x509_private_key_free(key);
             key->raw_data = (uint8_t*)NOXTLS_MALLOC(len);
-            if(key->raw_data == NULL) { return NOXTLS_RETURN_NOT_ENOUGH_MEMORY; }
+            if(key->raw_data == NULL) {
+                return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+            }
             noxtls_copy_u8((uint8_t *)(void *)(key->raw_data), (size_t)len, (const uint8_t *)(const void *)(data), (size_t)len);
             key->raw_data_len = len;
             key->encrypted = 1;
@@ -10500,7 +12805,6 @@ noxtls_return_t noxtls_x509_private_key_parse_der_with_password(x509_private_key
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The DER data to parse.
  * @param[in] len The length of the DER data.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_private_key_parse_der(x509_private_key_t *key, const uint8_t *data, uint32_t len)
@@ -10600,6 +12904,13 @@ static const uint8_t s_pem_end_ec[] = "-----END EC PRIVATE KEY-----";
 static const uint8_t s_pem_begin_enc[] = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
 static const uint8_t s_pem_end_enc[] = "-----END ENCRYPTED PRIVATE KEY-----";
 
+/**
+ * @brief Handle X.509 8-bit noxtls 8-bit strlen.
+ * @internal
+ *
+ * @param[in] s S.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t x509_u8_noxtls_u8_strlen(const uint8_t *s)
 {
     uint32_t n = 0U;
@@ -10612,6 +12923,16 @@ static uint32_t x509_u8_noxtls_u8_strlen(const uint8_t *s)
     return n;
 }
 
+/**
+ * @brief Handle X.509 memfind.
+ * @internal
+ *
+ * @param[in] buf Output buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] needle Needle.
+ * @param[in] nlen Nlen.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 static const uint8_t *x509_memfind(const uint8_t *buf, uint32_t len, const uint8_t *needle, uint32_t nlen)
 {
     uint32_t i = 0U;
@@ -10638,7 +12959,6 @@ static const uint8_t *x509_memfind(const uint8_t *buf, uint32_t len, const uint8
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The PEM data to parse.
  * @param[in] len The length of the PEM data.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_private_key_parse_pem(x509_private_key_t *key, const uint8_t *data, uint32_t len)
@@ -10757,17 +13077,201 @@ noxtls_return_t noxtls_x509_private_key_parse_pem(x509_private_key_t *key, const
     return rc;
 }
 
+#if NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION
 /**
- * @brief Parse X.509 private key from PEM format with optional password.
- * Use for "-----BEGIN ENCRYPTED PRIVATE KEY-----" or when a password might be needed.
- * For unencrypted PEM, \p password may be NULL.
+ * @brief Value of a hexadecimal digit, or 16 when @p c is not one.
+ * @internal
+ *
+ * @param[in] c C.
+ * @return Computed length or value, or 0 on error.
+ */
+static uint32_t x509_hex_value(uint8_t c)
+{
+    uint32_t v = 16U;
+
+    if((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) {
+        v = (uint32_t)c - (uint32_t)'0';
+    } else if((c >= (uint8_t)'A') && (c <= (uint8_t)'F')) {
+        v = ((uint32_t)c - (uint32_t)'A') + 10U;
+    } else if((c >= (uint8_t)'a') && (c <= (uint8_t)'f')) {
+        v = ((uint32_t)c - (uint32_t)'a') + 10U;
+    } else {
+        /* MISRA 15.7: not a hex digit */
+    }
+    return v;
+}
+
+/**
+ * @brief OpenSSL EVP_BytesToKey with MD5 and one iteration: the key derivation of legacy encrypted PEM. D_i = MD5(D_{i-1} || password || salt).
+ * @internal
+ *
+ * @param[in] password Password.
+ * @param[in] password_len Password length.
+ * @param[in] salt Salt.
+ * @param[in,out] key Key.
+ * @param[in] key_len Key length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_legacy_pem_kdf(const uint8_t *password, uint32_t password_len,
+                                           const uint8_t *salt, uint8_t *key, uint32_t key_len)
+{
+    uint8_t digest[16];
+    uint32_t done = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    while((done < key_len) && (rc == NOXTLS_RETURN_SUCCESS)) {
+        noxtls_sha_ctx_t ctx;
+        uint32_t take = key_len - done;
+
+        rc = noxtls_md5_init(&ctx);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (done != 0U)) {
+            rc = noxtls_md5_update(&ctx, digest, (uint32_t)sizeof(digest));
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_md5_update(&ctx, password, password_len);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_md5_update(&ctx, salt, 8U);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_md5_finish(&ctx, digest);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(take > (uint32_t)sizeof(digest)) {
+                take = (uint32_t)sizeof(digest);
+            }
+            noxtls_copy_u8(&key[done], (size_t)take, digest, (size_t)take);
+            done += take;
+        }
+        noxtls_secure_zero(&ctx, sizeof(ctx));
+    }
+    noxtls_secure_zero(digest, sizeof(digest));
+    return rc;
+}
+
+/**
+ * @brief Decrypt and parse the first PEM block when it carries "DEK-Info: AES-nnn-CBC,iv".
+ * @internal
+ *
+ * @param[in,out] key Key.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] password Password.
+ * @param[in] password_len Password length.
+ * @return NOXTLS_RETURN_NOT_SUPPORTED when the first block is not a legacy encrypted private key; NOXTLS_RETURN_INVALID_ALGORITHM for a cipher other than AES-CBC; NOXTLS_RETURN_FAILED for a missing or wrong password or corrupt data.
+ */
+static noxtls_return_t x509_parse_legacy_encrypted_pem(x509_private_key_t *key, const uint8_t *data, uint32_t len,
+                                                       const uint8_t *password, uint32_t password_len)
+{
+    static const uint8_t proc_type[] = "Proc-Type: 4,ENCRYPTED";
+    static const uint8_t dek_info[] = "DEK-Info: AES-";
+    static const uint8_t cbc[] = "-CBC,";
+    noxtls_pem_block_t block;
+    uint32_t offset = 0U;
+    const uint8_t *p = NULL;
+    const uint8_t *end = NULL;
+    uint8_t iv[16];
+    uint8_t aes_key[32];
+    uint8_t *buf = NULL;
+    uint32_t key_len = 0U;
+    uint32_t enc_len = 0U;
+    uint32_t i = 0U;
+    uint32_t bad = 0U;
+    uint8_t pad = 0U;
+    int32_t dec = 0;
+    noxtls_aes_type_t aes_type = NOXTLS_AES_128_BIT;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    int reject = (noxtls_pem_next(data, len, &offset, &block) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+    if(reject == 0) {
+        reject = (x509_memfind(block.body, block.body_len, proc_type, (uint32_t)sizeof(proc_type) - 1U) == NULL) ? 1 : 0;
+    }
+    if(reject != 0) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    end = &block.body[block.body_len];
+    p = x509_memfind(block.body, block.body_len, dek_info, (uint32_t)sizeof(dek_info) - 1U);
+    if(p == NULL) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    p = &p[sizeof(dek_info) - 1U];
+    /* "nnn-CBC," + 32 hex digits */
+    if(x509_bytes_remaining(p, end) < (3U + (sizeof(cbc) - 1U) + 32U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_ct_memcmp(&p[3], cbc, sizeof(cbc) - 1U) != 0) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if((p[0] == (uint8_t)'1') && (p[1] == (uint8_t)'2') && (p[2] == (uint8_t)'8')) {
+        key_len = 16U;
+    } else if((p[0] == (uint8_t)'1') && (p[1] == (uint8_t)'9') && (p[2] == (uint8_t)'2')) {
+        key_len = 24U;
+        aes_type = NOXTLS_AES_192_BIT;
+    } else if((p[0] == (uint8_t)'2') && (p[1] == (uint8_t)'5') && (p[2] == (uint8_t)'6')) {
+        key_len = 32U;
+        aes_type = NOXTLS_AES_256_BIT;
+    } else {
+        /* MISRA 15.7: unsupported AES key size */
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    p = &p[3U + (sizeof(cbc) - 1U)];
+    for(i = 0U; i < 16U; i += 1U) {
+        uint32_t hi = x509_hex_value(p[2U * i]);
+        uint32_t lo = x509_hex_value(p[(2U * i) + 1U]);
+        if((hi > 15U) || (lo > 15U)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        iv[i] = (uint8_t)((hi << 4U) | lo);
+    }
+    p = &p[32];
+    if((password == NULL) || (password_len == 0U)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    enc_len = (uint32_t)x509_bytes_remaining(p, end);
+    if(enc_len == 0U) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    /* Ciphertext in the first half, plaintext in the second. */
+    buf = (uint8_t*)NOXTLS_MALLOC((size_t)enc_len * 2U);
+    if(buf == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    dec = noxtls_base64_decode_ex(p, enc_len, buf, enc_len);
+    if((dec > 0) && (((uint32_t)dec % (uint32_t)NOXTLS_AES_BLOCK_LEN) == 0U)) {
+        rc = x509_legacy_pem_kdf(password, password_len, iv, aes_key, key_len);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_aes_decrypt_cbc(aes_key, buf, (uint32_t)dec, iv, &buf[enc_len], aes_type);
+        }
+        noxtls_secure_zero(aes_key, sizeof(aes_key));
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            pad = buf[(enc_len + (uint32_t)dec) - 1U];
+            if((pad == 0U) || (pad > (uint8_t)NOXTLS_AES_BLOCK_LEN)) {
+                bad = 1U;
+            } else {
+                for(i = 0U; i < (uint32_t)pad; i += 1U) {
+                    bad |= (buf[((enc_len + (uint32_t)dec) - 1U) - i] != pad) ? 1U : 0U;
+                }
+            }
+            rc = ((bad == 0U) && ((uint32_t)dec > (uint32_t)pad)) ?
+                 noxtls_x509_private_key_parse_der(key, &buf[enc_len], (uint32_t)dec - (uint32_t)pad) :
+                 NOXTLS_RETURN_FAILED;
+        }
+    }
+    noxtls_secure_zero(buf, (size_t)enc_len * 2U);
+    (void)noxtls_free(buf);
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION */
+
+/**
+ * @brief Parse X.509 private key from PEM format with optional password. Use for "-----BEGIN ENCRYPTED PRIVATE KEY-----" or when a password might be needed. For unencrypted PEM, \p password may be NULL.
  *
  * @param[in] key The X.509 private key structure to parse.
  * @param[in] data The PEM data to parse.
  * @param[in] len The length of the PEM data.
  * @param[in] password The password to decrypt the key.
  * @param[in] password_len The length of the password.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key_t *key, const uint8_t *data, uint32_t len,
@@ -10791,6 +13295,16 @@ noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key
         return NOXTLS_RETURN_FAILED;
     }
 
+#if NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION
+    {
+        /* OpenSSL "Proc-Type: 4,ENCRYPTED" keys; NOT_SUPPORTED means "not such a block". */
+        noxtls_return_t legacy_rc = x509_parse_legacy_encrypted_pem(key, data, len, password, password_len);
+        if(legacy_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            return legacy_rc;
+        }
+    }
+#endif
+
     if(x509_memfind(data, len, s_pem_begin_enc, x509_u8_noxtls_u8_strlen(s_pem_begin_enc)) != NULL) {
         begin_marker = s_pem_begin_enc;
         end_marker = s_pem_end_enc;
@@ -10810,20 +13324,26 @@ noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key
     }
 
     pem_start = x509_memfind(data, len, begin_marker, x509_u8_noxtls_u8_strlen(begin_marker));
-    if(pem_start == NULL) { return NOXTLS_RETURN_FAILED; }
+    if(pem_start == NULL) {
+        return NOXTLS_RETURN_FAILED;
+    }
     pem_start = &pem_start[x509_u8_noxtls_u8_strlen(begin_marker)];
 
     while(((uintptr_t)pem_start < (uintptr_t)(&data[len])) && ((*pem_start == (uint8_t)'\n') || (*pem_start == (uint8_t)'\r') || (*pem_start == (uint8_t)' '))) {
         pem_start = &pem_start[1];
     }
 
-    if((uintptr_t)pem_start > (uintptr_t)(&data[len])) { return NOXTLS_RETURN_FAILED; }
+    if((uintptr_t)pem_start > (uintptr_t)(&data[len])) {
+        return NOXTLS_RETURN_FAILED;
+    }
     {
         uintptr_t tail_delta = (uintptr_t)(&data[len]) - (uintptr_t)pem_start;
         uint32_t tail_len = (uint32_t)tail_delta;
         pem_end = x509_memfind(pem_start, tail_len, end_marker, x509_u8_noxtls_u8_strlen(end_marker));
     }
-    if(pem_end == NULL) { return NOXTLS_RETURN_FAILED; }
+    if(pem_end == NULL) {
+        return NOXTLS_RETURN_FAILED;
+    }
     while(((uintptr_t)pem_end > (uintptr_t)pem_start) && ((pem_end[-1] == (uint8_t)'\n') || (pem_end[-1] == (uint8_t)'\r') || (pem_end[-1] == (uint8_t)' '))) {
         pem_end = &pem_end[-1];
     }
@@ -10831,17 +13351,25 @@ noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key
     {
         uintptr_t pem_end_u = (uintptr_t)pem_end;
         uintptr_t pem_start_u = (uintptr_t)pem_start;
-        if(pem_end_u < pem_start_u) { return NOXTLS_RETURN_FAILED; }
+        if(pem_end_u < pem_start_u) {
+            return NOXTLS_RETURN_FAILED;
+        }
         {
             uintptr_t pem_delta = pem_end_u - pem_start_u;
-            if(pem_delta > (uintptr_t)UINT32_MAX) { return NOXTLS_RETURN_FAILED; }
+            if(pem_delta > (uintptr_t)UINT32_MAX) {
+                return NOXTLS_RETURN_FAILED;
+            }
             pem_data_len = (uint32_t)pem_delta;
         }
     }
 
-    if((pem_data_len == 0U) || (pem_data_len > X509_MAX_PRIVATE_KEY_PEM_SIZE)) { return NOXTLS_RETURN_FAILED; }
+    if((pem_data_len == 0U) || (pem_data_len > X509_MAX_PRIVATE_KEY_PEM_SIZE)) {
+        return NOXTLS_RETURN_FAILED;
+    }
     der_data = (uint8_t*)NOXTLS_MALLOC(pem_data_len);
-    if(der_data == NULL) { return NOXTLS_RETURN_NOT_ENOUGH_MEMORY; }
+    if(der_data == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
     decoded_len = noxtls_base64_decode_ex(pem_start, pem_data_len, der_data, pem_data_len);
     if(decoded_len <= 0) {
         noxtls_secure_zero(der_data, (size_t)pem_data_len);
@@ -10873,7 +13401,6 @@ noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key
  *
  * @param[in] key The X.509 private key structure to load.
  * @param[in] filename The name of the file to load the private key from.
- *
  * @return The return code of the function.
  */
 noxtls_return_t noxtls_x509_private_key_load_file(x509_private_key_t *key, const uint8_t *filename)
@@ -10886,7 +13413,6 @@ noxtls_return_t noxtls_x509_private_key_load_file(x509_private_key_t *key, const
     (void)filename;
     return NOXTLS_RETURN_FAILED;
 #else
-    FILE *fp;
     uint8_t *data = NULL;
     uint32_t len = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -10895,51 +13421,10 @@ noxtls_return_t noxtls_x509_private_key_load_file(x509_private_key_t *key, const
         return NOXTLS_RETURN_NULL;
     }
 
-    fp = noxtls_x509_fopen(filename, (const uint8_t *)"rb");
-    if(fp == NULL) {
-        return NOXTLS_RETURN_FAILED;
+    rc = x509_load_file_bounded(filename, X509_MAX_PRIVATE_KEY_SIZE, 1, &data, &len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
     }
-
-    /* Get file size */
-    errno = 0;
-    if(fseek(fp, 0, SEEK_END) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-    {
-        long ftell_len = 0;
-        errno = 0;
-        ftell_len = ftell(fp);
-        if(errno != 0) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        if((ftell_len <= 0L) || (ftell_len > (long)X509_MAX_PRIVATE_KEY_SIZE)) {
-            (void)fclose(fp);
-            return NOXTLS_RETURN_FAILED;
-        }
-        len = (uint32_t)ftell_len;
-    }
-    errno = 0;
-    if(fseek(fp, 0, SEEK_SET) != 0) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    data = (uint8_t*)NOXTLS_MALLOC(len);
-    if(data == NULL) {
-        (void)fclose(fp);
-        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-    }
-
-    if(fread(data, 1, len, fp) != len) {
-        noxtls_secure_zero(data, (size_t)len);
-        (void)noxtls_free(data);
-        (void)fclose(fp);
-        return NOXTLS_RETURN_FAILED;
-    }
-
-    (void)fclose(fp);
 
     /* Try DER first, then PEM */
     rc = noxtls_x509_private_key_parse_der(key, data, len);
@@ -10962,20 +13447,14 @@ noxtls_return_t noxtls_x509_private_key_load_file(x509_private_key_t *key, const
 #endif
 }
 
-/**
- * @brief Copy a big-number component into rsa_key buffer (right-aligned, big-endian).
- * dest_len is the allocated size; src_len may be shorter (leading zeros omitted in DER).
- *
- * @param[in] dest The destination buffer.
- * @param[in] dest_len The length of the destination buffer.
- * @param[in] src The source buffer.
- * @param[in] src_len The length of the source buffer.
- *
- */
 #if NOXTLS_FEATURE_RSA
 /**
  * @brief Normalize a DER non-negative INTEGER span by stripping at most one leading 0x00 sign byte.
  * @internal
+ *
+ * @param[in,out] src Input data buffer.
+ * @param[in,out] src_len Length of the buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t rsa_strip_sign_byte(const uint8_t **src, uint32_t *src_len)
 {
@@ -11002,6 +13481,16 @@ static noxtls_return_t rsa_strip_sign_byte(const uint8_t **src, uint32_t *src_le
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Copy a big-number component into an RSA key buffer (right-aligned, big-endian).
+ * @internal
+ *
+ * @param[out] dest Destination buffer.
+ * @param[in] dest_len Allocated size of @p dest in bytes.
+ * @param[in] src Source DER integer bytes.
+ * @param[in] src_len Length of @p src in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t rsa_copy_component(uint8_t *dest, uint32_t dest_len,
                                           const uint8_t *src, uint32_t src_len)
 {
@@ -11030,7 +13519,6 @@ static noxtls_return_t rsa_copy_component(uint8_t *dest, uint32_t dest_len,
  *
  * @param[in] key The X.509 private key structure to convert.
  * @param[in] rsa_key The RSA key structure to convert to.
- *
  * @return @see noxtls_return_t
  */
 noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key, void *rsa_key)
@@ -11070,22 +13558,10 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         return NOXTLS_RETURN_BAD_DATA;
     }
 
-    if(mod_len == X509_RSA_MODULUS_BYTES_1024) {
-        key_bytes = X509_RSA_MODULUS_BYTES_1024;
-        key_size = RSA_1024_BIT;
-    } else if(mod_len == X509_RSA_MODULUS_BYTES_2048) {
-        key_bytes = X509_RSA_MODULUS_BYTES_2048;
-        key_size = RSA_2048_BIT;
-    } else if(mod_len == X509_RSA_MODULUS_BYTES_3072) {
-        key_bytes = X509_RSA_MODULUS_BYTES_3072;
-        key_size = RSA_3072_BIT;
-    } else if(mod_len == X509_RSA_MODULUS_BYTES_4096) {
-        key_bytes = X509_RSA_MODULUS_BYTES_4096;
-        key_size = RSA_4096_BIT;
-    } else {
-        /* MISRA 15.7: final else path */
+    if(x509_rsa_key_size(mod_len, &key_size) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_BAD_DATA;
     }
+    key_bytes = mod_len;
 
     prime_len = (uint32_t)key_bytes >> 1U;
     if((key->rsa_prime1 == NULL) || (key->rsa_prime1_len == 0U) ||
@@ -11100,24 +13576,39 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         return NOXTLS_RETURN_FAILED;
     }
 
-    if((rsa_copy_component(rk->n, key_bytes, key->rsa_modulus, key->rsa_modulus_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->e, key_bytes, key->rsa_public_exponent, key->rsa_public_exponent_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->d, key_bytes, key->rsa_private_exponent, key->rsa_private_exponent_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->p, prime_len, key->rsa_prime1, key->rsa_prime1_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->q, prime_len, key->rsa_prime2, key->rsa_prime2_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->dp, prime_len, key->rsa_exponent1, key->rsa_exponent1_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->dq, prime_len, key->rsa_exponent2, key->rsa_exponent2_len) != NOXTLS_RETURN_SUCCESS) ||
-       (rsa_copy_component(rk->qi, prime_len, key->rsa_coefficient, key->rsa_coefficient_len) != NOXTLS_RETURN_SUCCESS)) {
+    noxtls_return_t copy_rc = rsa_copy_component(rk->n, key_bytes, key->rsa_modulus, key->rsa_modulus_len);
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->e, key_bytes, key->rsa_public_exponent, key->rsa_public_exponent_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->d, key_bytes, key->rsa_private_exponent, key->rsa_private_exponent_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->p, prime_len, key->rsa_prime1, key->rsa_prime1_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->q, prime_len, key->rsa_prime2, key->rsa_prime2_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->dp, prime_len, key->rsa_exponent1, key->rsa_exponent1_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->dq, prime_len, key->rsa_exponent2, key->rsa_exponent2_len);
+    }
+    if(copy_rc == NOXTLS_RETURN_SUCCESS) {
+        copy_rc = rsa_copy_component(rk->qi, prime_len, key->rsa_coefficient, key->rsa_coefficient_len);
+    }
+    if(copy_rc != NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_rsa_key_free(rk);
         return NOXTLS_RETURN_BAD_DATA;
     }
 
     /* Validate RSA key parameters and CRT consistency (RFC 8017 / FIPS 186-5). */
     {
-        uint8_t prod[X509_RSA_MODULUS_BYTES_4096];
-        uint8_t pm1[X509_RSA_MODULUS_BYTES_4096 / 2U];
-        uint8_t rem[X509_RSA_MODULUS_BYTES_4096 / 2U];
-        uint8_t emod[X509_RSA_MODULUS_BYTES_4096 / 2U];
+        uint8_t prod[RSA_MAX_KEY_SIZE / 8U];
+        uint8_t pm1[RSA_MAX_KEY_SIZE / 16U];
+        uint8_t rem[RSA_MAX_KEY_SIZE / 16U];
+        uint8_t emod[RSA_MAX_KEY_SIZE / 16U];
         noxtls_return_t vrc = NOXTLS_RETURN_SUCCESS;
 
         /* n must have full bit length (MSB set) and be odd. */
@@ -11152,8 +13643,11 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         }
         /* p * q == n. */
         if(vrc == NOXTLS_RETURN_SUCCESS) {
-            if((noxtls_bn_mul(prod, rk->p, prime_len, rk->q, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(prod, rk->n, (size_t)key_bytes) != 0)) {
+            int pq_bad = (noxtls_bn_mul(prod, rk->p, prime_len, rk->q, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            if(pq_bad == 0) {
+                pq_bad = (noxtls_ct_memcmp(prod, rk->n, (size_t)key_bytes) != 0) ? 1 : 0;
+            }
+            if(pq_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11161,14 +13655,27 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         if(vrc == NOXTLS_RETURN_SUCCESS) {
             noxtls_copy_u8(pm1, sizeof(pm1), rk->p, (size_t)prime_len);
             pm1[prime_len - 1U] = (uint8_t)(pm1[prime_len - 1U] - 1U);  /* p is odd */
-            if((noxtls_bn_is_zero(rk->dp, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->dp, pm1, prime_len) >= 0) ||
-               (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(rem, rk->dp, (size_t)prime_len) != 0) ||
-               (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mul(prod, emod, prime_len, rk->dp, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int dp_bad = ((noxtls_bn_is_zero(rk->dp, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->dp, pm1, prime_len) >= 0)) ? 1 : 0;
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_ct_memcmp(rem, rk->dp, (size_t)prime_len) != 0) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mul(prod, emod, prime_len, rk->dp, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dp_bad == 0) {
+                dp_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(dp_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11176,24 +13683,44 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
         if(vrc == NOXTLS_RETURN_SUCCESS) {
             noxtls_copy_u8(pm1, sizeof(pm1), rk->q, (size_t)prime_len);
             pm1[prime_len - 1U] = (uint8_t)(pm1[prime_len - 1U] - 1U);  /* q is odd */
-            if((noxtls_bn_is_zero(rk->dq, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->dq, pm1, prime_len) >= 0) ||
-               (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_ct_memcmp(rem, rk->dq, (size_t)prime_len) != 0) ||
-               (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mul(prod, emod, prime_len, rk->dq, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int dq_bad = ((noxtls_bn_is_zero(rk->dq, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->dq, pm1, prime_len) >= 0)) ? 1 : 0;
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(rem, rk->d, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_ct_memcmp(rem, rk->dq, (size_t)prime_len) != 0) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(emod, rk->e, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mul(prod, emod, prime_len, rk->dq, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, pm1, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(dq_bad == 0) {
+                dq_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(dq_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
         /* CRT coefficient: 0 < qi < p and (q * qi) mod p == 1. */
         if(vrc == NOXTLS_RETURN_SUCCESS) {
-            if((noxtls_bn_is_zero(rk->qi, prime_len) != 0) ||
-               (noxtls_bn_cmp(rk->qi, rk->p, prime_len) >= 0) ||
-               (noxtls_bn_mul(prod, rk->q, prime_len, rk->qi, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod_ct(rem, prod, key_bytes, rk->p, prime_len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_is_one(rem, prime_len) == 0)) {
+            int qi_bad = ((noxtls_bn_is_zero(rk->qi, prime_len) != 0) ||
+                          (noxtls_bn_cmp(rk->qi, rk->p, prime_len) >= 0)) ? 1 : 0;
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_mul(prod, rk->q, prime_len, rk->qi, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_mod_ct(rem, prod, key_bytes, rk->p, prime_len) != NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+            }
+            if(qi_bad == 0) {
+                qi_bad = (noxtls_bn_is_one(rem, prime_len) == 0) ? 1 : 0;
+            }
+            if(qi_bad != 0) {
                 vrc = NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -11215,16 +13742,16 @@ noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key
 
 /**
  * @brief Check 1 <= d <= n - 1 for an EC private scalar (both big-endian).
+ * @internal
  *
  * Runs over every byte without data-dependent branches on d. @p n may be longer than @p d
  * (secp224k1: 29-byte order, 28-byte field), in which case its extra leading bytes are part
  * of the comparison.
  *
- * @param[in] d      Private scalar, @p d_len bytes.
- * @param[in] d_len  Length of @p d.
- * @param[in] n      Group order, @p n_len bytes.
- * @param[in] n_len  Length of @p n (>= @p d_len).
- *
+ * @param[in] d Private scalar, @p d_len bytes.
+ * @param[in] d_len Length of @p d.
+ * @param[in] n Group order, @p n_len bytes.
+ * @param[in] n_len Length of @p n (>= @p d_len).
  * @return 1 when d is in [1, n - 1], 0 otherwise (also for invalid arguments).
  */
 static int x509_ecc_scalar_in_range(const uint8_t *d, uint32_t d_len, const uint8_t *n, uint32_t n_len)
@@ -11252,12 +13779,10 @@ static int x509_ecc_scalar_in_range(const uint8_t *d, uint32_t d_len, const uint
 }
 
 /**
- * @brief Convert X.509 private key to ecc_key_t (noxtls_ namespace)
- * Caller provides ecc_key; it is filled and must be freed with noxtls_ecc_key_free.
+ * @brief Convert X.509 private key to ecc_key_t (noxtls_ namespace) Caller provides ecc_key; it is filled and must be freed with noxtls_ecc_key_free.
  *
  * @param[in] key The X.509 private key structure to convert.
  * @param[in] ecc_key The ECC key structure to convert to.
- *
  * @return @see noxtls_return_t
  */
 noxtls_return_t noxtls_x509_private_key_to_ecc_key(const x509_private_key_t *key, ecc_key_t *ecc_key)
@@ -11322,10 +13847,14 @@ noxtls_return_t noxtls_x509_private_key_to_ecc_key(const x509_private_key_t *key
             ecc_point_t derived;
             noxtls_secure_zero(&derived, sizeof(derived));
             rc = noxtls_ecc_point_multiply(&derived, ecc_key->d, &ecc_key->curve->G, ecc_key->curve);
-            if((rc == NOXTLS_RETURN_SUCCESS) &&
-               ((noxtls_ct_memcmp(derived.x, ecc_key->Q.x, (size_t)size) != 0) ||
-                (noxtls_ct_memcmp(derived.y, ecc_key->Q.y, (size_t)size) != 0))) {
-                rc = NOXTLS_RETURN_BAD_DATA;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                int q_differs = (noxtls_ct_memcmp(derived.x, ecc_key->Q.x, (size_t)size) != 0) ? 1 : 0;
+                if(q_differs == 0) {
+                    q_differs = (noxtls_ct_memcmp(derived.y, ecc_key->Q.y, (size_t)size) != 0) ? 1 : 0;
+                }
+                if(q_differs != 0) {
+                    rc = NOXTLS_RETURN_BAD_DATA;
+                }
             }
             noxtls_secure_zero(&derived, sizeof(derived));
             if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -11355,11 +13884,10 @@ noxtls_return_t noxtls_x509_private_key_to_ecc_key(const x509_private_key_t *key
  * @param[in] key_len The length of the X.509 private key.
  * @param[in] data The data to sign.
  * @param[in] data_len The length of the data to sign.
- * @param[in] hash_algo The hash algorithm to use.  
+ * @param[in] hash_algo The hash algorithm to use.
  * @param[out] out_der The output buffer for the DER signature.
  * @param[in] out_max The maximum length of the output buffer.
  * @param[out] out_len The length of the DER signature.
- *
  * @return @see noxtls_return_t
  */
 noxtls_return_t noxtls_x509_private_key_sign_data(const uint8_t *key, uint32_t key_len,
@@ -11463,6 +13991,10 @@ noxtls_return_t noxtls_x509_private_key_sign_data(const uint8_t *key, uint32_t k
         rsa_key_t rsa_key;
         uint32_t sig_len = 0U;
 
+        if(pk.rsa_pss_restricted != 0U) {
+            (void)noxtls_x509_private_key_free(&pk);
+            return NOXTLS_RETURN_INVALID_ALGORITHM;  /* RFC 4055: no PKCS#1 v1.5 with a PSS key */
+        }
         rc = noxtls_x509_private_key_to_rsa_key(&pk, &rsa_key);
         (void)noxtls_x509_private_key_free(&pk);
         if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -11605,7 +14137,6 @@ noxtls_return_t noxtls_x509_private_key_sign_data(const uint8_t *key, uint32_t k
  *
  * @param[in] key The X.509 private key structure to get the EdDSA seed from.
  * @param[out] out_len The length of the EdDSA seed.
- *
  * @return The EdDSA seed.
  */
 const uint8_t *noxtls_x509_private_key_get_eddsa_seed(const x509_private_key_t *key, uint32_t *out_len)
@@ -11637,7 +14168,6 @@ const uint8_t *noxtls_x509_private_key_get_eddsa_seed(const x509_private_key_t *
  * @param[in] key The X.509 private key structure to get the PQC secret from.
  * @param[out] out_len The length of the PQC secret.
  * @param[out] out_param The parameter set value of the PQC secret.
-
  * @return The PQC secret as a pointer to the buffer.
  */
 const uint8_t *noxtls_x509_private_key_get_pqc_secret(const x509_private_key_t *key, uint32_t *out_len, uint32_t *out_param)
@@ -11671,7 +14201,6 @@ const uint8_t *noxtls_x509_private_key_get_pqc_secret(const x509_private_key_t *
  *
  * @param[in] key The X.509 private key structure to convert.
  * @param[in] ecc_key The ECC key structure to convert to.
- *
  * @return @see noxtls_return_t
  */
 noxtls_return_t x509_private_key_to_ecc_key(const x509_private_key_t *key, void *ecc_key)
@@ -11688,9 +14217,8 @@ noxtls_return_t x509_private_key_to_ecc_key(const x509_private_key_t *key, void 
  * This function prints an OID in readable format.
  *
  * @param[in] label The label to print.
- * @param[in] oid The OID to print.
- * @param[in] oid_len The length of the OID.
- *
+ * @param[in] oid_bytes OID bytes.
+ * @param[in] oid_bytes_len OID bytes length.
  */
 void noxtls_x509_debug_print_oid(const uint8_t *label, const uint8_t *oid_bytes, uint32_t oid_bytes_len)
 {
@@ -11731,7 +14259,6 @@ void noxtls_x509_debug_print_oid(const uint8_t *label, const uint8_t *oid_bytes,
  * @param[in] data The data to print.
  * @param[in] len The length of the data.
  * @param[in] verbose The verbose level.
- *
  */
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): debug helper preserves existing (label,data,len,verbose) convention. */
 void noxtls_x509_debug_print_hex(const uint8_t *label, const uint8_t *data, uint32_t len, uint8_t verbose)
@@ -11777,12 +14304,13 @@ void noxtls_x509_debug_print_hex(const uint8_t *label, const uint8_t *data, uint
  *
  * @param[in] cert The certificate to print.
  * @param[in] verbose The verbose level.
- *
  * @return @see noxtls_return_t
  */
 /* cppcheck-suppress constParameterPointer ; public API signature kept for compatibility */
 noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, uint8_t verbose)
 {
+    /* Printed in place of a distinguished name that cannot be rendered. */
+    static const uint8_t dn_not_parsed[] = "(not parsed)";
     uint32_t i = 0U;
     uint8_t dn_text[256];  /* debug-only rendering buffer (DN text is not stored in the certificate) */
     const uint8_t *nb = NULL;
@@ -11799,7 +14327,7 @@ noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, ui
     (void)noxtls_debug_printf((const uint8_t *)"X.509 Certificate Debug Information\n");
     (void)noxtls_debug_printf((const uint8_t *)"========================================\n\n");
 
-    if(cert->parsed == 0) {
+    if(cert->parsed == 0U) {
         (void)noxtls_debug_printf((const uint8_t *)"Status: NOT PARSED\n");
         if(cert->raw_data != NULL) {
             (void)noxtls_debug_printf((const uint8_t *)"Raw data available: %u bytes\n", cert->raw_data_len);
@@ -11818,8 +14346,7 @@ noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, ui
         (void)noxtls_debug_printf((const uint8_t *)" (v2)");
     } else if(cert->version == 2U) {
         (void)noxtls_debug_printf((const uint8_t *)" (v3)");
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
     (void)noxtls_debug_printf((const uint8_t *)"\n");
@@ -11841,7 +14368,7 @@ noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, ui
     (void)noxtls_debug_printf((const uint8_t *)"--- Issuer ---\n");
     if((noxtls_x509_certificate_get_issuer_dn(cert, dn_text, (uint32_t)sizeof(dn_text)) != NOXTLS_RETURN_SUCCESS) ||
        (dn_text[0] == 0U)) {
-        noxtls_copy_u8(dn_text, sizeof(dn_text), (const uint8_t *)"(not parsed)", 13U);
+        noxtls_copy_u8(dn_text, sizeof(dn_text), dn_not_parsed, sizeof(dn_not_parsed));
     }
     (void)noxtls_debug_printf((const uint8_t *)"Distinguished Name: %s\n", dn_text);
     noxtls_x509_debug_print_hex(NULL, cert->issuer, cert->issuer_len, verbose);
@@ -11867,7 +14394,7 @@ noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, ui
     (void)noxtls_debug_printf((const uint8_t *)"--- Subject ---\n");
     if((noxtls_x509_certificate_get_subject_dn(cert, dn_text, (uint32_t)sizeof(dn_text)) != NOXTLS_RETURN_SUCCESS) ||
        (dn_text[0] == 0U)) {
-        noxtls_copy_u8(dn_text, sizeof(dn_text), (const uint8_t *)"(not parsed)", 13U);
+        noxtls_copy_u8(dn_text, sizeof(dn_text), dn_not_parsed, sizeof(dn_not_parsed));
     }
     (void)noxtls_debug_printf((const uint8_t *)"Distinguished Name: %s\n", dn_text);
     noxtls_x509_debug_print_hex(NULL, cert->subject, cert->subject_len, verbose);
@@ -11929,7 +14456,6 @@ noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, ui
  *
  * @param[in] key The private key to print.
  * @param[in] verbose The verbose level.
- *
  * @return @see noxtls_return_t
  */
 /* cppcheck-suppress constParameterPointer ; public API signature kept for compatibility */
@@ -12039,8 +14565,7 @@ noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uin
         if(key->eddsa_seed != NULL) {
             (void)noxtls_debug_printf((const uint8_t *)"EdDSA Seed: [REDACTED (%u bytes)]\n", key->eddsa_seed_len);
         }
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
 
@@ -12065,3 +14590,843 @@ noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uin
 
     return NOXTLS_RETURN_SUCCESS;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Public ASN.1 DER parse API (asn1.h): wrappers over the readers above       */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Handle ASN.1 cursor Initialize.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_cursor_init(noxtls_asn1_cursor_t *cursor, const uint8_t *der, uint32_t der_len)
+{
+    if((cursor == NULL) || (der == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    cursor->ptr = der;
+    cursor->end = &der[der_len];
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Octets left at this level (0 when @p cursor is NULL or exhausted).
+ *
+ * @param[in] cursor ASN.1 DER cursor.
+ * @return Computed length or value, or 0 on error.
+ */
+uint32_t noxtls_asn1_remaining(const noxtls_asn1_cursor_t *cursor)
+{
+    if((cursor == NULL) || (cursor->ptr == NULL)) {
+        return 0U;
+    }
+    return (uint32_t)x509_bytes_remaining(cursor->ptr, cursor->end);
+}
+
+/**
+ * @brief Tag octet (class, constructed bit and number) of the next element, without consuming it.
+ *
+ * @param[in] cursor ASN.1 DER cursor.
+ * @param[out] tag Tag.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_peek_tag(const noxtls_asn1_cursor_t *cursor, uint8_t *tag)
+{
+    if((cursor == NULL) || (tag == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_asn1_remaining(cursor) == 0U) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    *tag = cursor->ptr[0];
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Next element of any tag; @p value / @p value_len are its contents.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[out] tag Tag.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_tlv(noxtls_asn1_cursor_t *cursor, uint8_t *tag,
+                                    const uint8_t **value, uint32_t *value_len)
+{
+    const uint8_t *p = NULL;
+
+    if((cursor == NULL) || (cursor->ptr == NULL) || (tag == NULL) || (value == NULL) || (value_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    p = cursor->ptr;
+    /* Multi-octet tag numbers are not supported. */
+    if((noxtls_asn1_remaining(cursor) < 2U) || ((p[0] & 0x1FU) == 0x1FU)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if(asn1_get_any_tlv(&p, cursor->end, tag, value, value_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    cursor->ptr = p;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Next element, which must carry the tag octet @p expected_tag (e.g. 0xA0 for [0] EXPLICIT).
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in] expected_tag Expected tag.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_expected(noxtls_asn1_cursor_t *cursor, uint8_t expected_tag,
+                                         const uint8_t **value, uint32_t *value_len)
+{
+    uint8_t tag = 0U;
+
+    if((noxtls_asn1_remaining(cursor) != 0U) && (cursor->ptr[0] != expected_tag)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return noxtls_asn1_get_tlv(cursor, &tag, value, value_len);
+}
+
+/**
+ * @brief Enter a constructed element with tag @p expected_tag.
+ * @internal
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in] expected_tag Expected tag.
+ * @param[in,out] child Child ASN.1 DER cursor receiving nested contents.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_asn1_enter(noxtls_asn1_cursor_t *cursor, uint8_t expected_tag,
+                                       noxtls_asn1_cursor_t *child)
+{
+    const uint8_t *value = NULL;
+    uint32_t value_len = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if(child != NULL) {
+        rc = noxtls_asn1_get_expected(cursor, expected_tag, &value, &value_len);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            child->ptr = value;
+            child->end = &value[value_len];
+        }
+    }
+    return rc;
+}
+
+/**
+ * @brief Enter a SEQUENCE / SET: @p child covers its contents; iterate until noxtls_asn1_remaining() is 0.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] child Child ASN.1 DER cursor receiving nested contents.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_sequence(noxtls_asn1_cursor_t *cursor, noxtls_asn1_cursor_t *child)
+{
+    return x509_asn1_enter(cursor, 0x30U, child);
+}
+
+/**
+ * @brief Retrieve ASN.1 set.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] child Child ASN.1 DER cursor receiving nested contents.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_set(noxtls_asn1_cursor_t *cursor, noxtls_asn1_cursor_t *child)
+{
+    return x509_asn1_enter(cursor, 0x31U, child);
+}
+
+/**
+ * @brief INTEGER contents: big-endian two's complement, minimal (a positive value may start with 0x00).
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[out] value Value.
+ * @param[in,out] value_len Value length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_integer(noxtls_asn1_cursor_t *cursor, const uint8_t **value, uint32_t *value_len)
+{
+    noxtls_asn1_cursor_t next;
+    const uint8_t *v = NULL;
+    uint32_t n = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((cursor == NULL) || (value == NULL) || (value_len == NULL)) {
+        return rc;
+    }
+    next = *cursor;
+    rc = noxtls_asn1_get_expected(&next, 0x02U, &v, &n);
+    if((rc == NOXTLS_RETURN_SUCCESS) &&
+       ((n == 0U) || ((n > 1U) && (((v[0] == 0x00U) && ((v[1] & 0x80U) == 0U)) ||
+                                  ((v[0] == 0xFFU) && ((v[1] & 0x80U) != 0U)))))) {
+        rc = NOXTLS_RETURN_BAD_DATA;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *cursor = next;
+        *value = v;
+        *value_len = n;
+    }
+    return rc;
+}
+
+/**
+ * @brief Non-negative INTEGER that fits 32 bits.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] value Value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_uint32(noxtls_asn1_cursor_t *cursor, uint32_t *value)
+{
+    noxtls_asn1_cursor_t next;
+    const uint8_t *v = NULL;
+    uint32_t n = 0U;
+    uint32_t out = 0U;
+    uint32_t i = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((cursor == NULL) || (value == NULL)) {
+        return rc;
+    }
+    next = *cursor;
+    rc = noxtls_asn1_get_integer(&next, &v, &n);
+    if((rc == NOXTLS_RETURN_SUCCESS) &&
+       (((v[0] & 0x80U) != 0U) || (n > 5U) || ((n == 5U) && (v[0] != 0U)))) {
+        rc = NOXTLS_RETURN_BAD_DATA;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        for(i = 0U; i < n; i += 1U) {
+            out = (out << 8U) | (uint32_t)v[i];
+        }
+        *cursor = next;
+        *value = out;
+    }
+    return rc;
+}
+
+/**
+ * @brief Retrieve ASN.1 boolean.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] value Value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_boolean(noxtls_asn1_cursor_t *cursor, int *value)
+{
+    const uint8_t *p = NULL;
+
+    if((cursor == NULL) || (value == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_asn1_remaining(cursor) == 0U) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    p = cursor->ptr;
+    if(asn1_get_boolean(&p, cursor->end, value) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    cursor->ptr = p;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief OBJECT IDENTIFIER contents (1..32 octets).
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[out] oid OID.
+ * @param[in,out] oid_len OID length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_oid(noxtls_asn1_cursor_t *cursor, const uint8_t **oid, uint32_t *oid_len)
+{
+    const uint8_t *p = NULL;
+
+    if((cursor == NULL) || (oid == NULL) || (oid_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(noxtls_asn1_remaining(cursor) == 0U) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    p = cursor->ptr;
+    if(asn1_get_oid_span(&p, cursor->end, oid, oid_len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    cursor->ptr = p;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief BIT STRING: @p data excludes the unused-bits octet, whose value (0..7) goes to @p unused_bits.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] data Input data buffer.
+ * @param[in,out] data_len Length of the buffer in bytes.
+ * @param[in,out] unused_bits Unused bits.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_bit_string(noxtls_asn1_cursor_t *cursor, const uint8_t **data,
+                                           uint32_t *data_len, uint8_t *unused_bits)
+{
+    noxtls_asn1_cursor_t next;
+    const uint8_t *v = NULL;
+    uint32_t n = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((cursor == NULL) || (data == NULL) || (data_len == NULL) || (unused_bits == NULL)) {
+        return rc;
+    }
+    next = *cursor;
+    rc = noxtls_asn1_get_expected(&next, 0x03U, &v, &n);
+    /* DER: 0..7 unused bits, none when there are no data octets, and the unused bits are zero. */
+    if((rc == NOXTLS_RETURN_SUCCESS) &&
+       ((n == 0U) || (v[0] > 7U) || ((n == 1U) && (v[0] != 0U)) ||
+        ((n > 1U) && (((uint32_t)v[n - 1U] & ((1UL << v[0]) - 1UL)) != 0U)))) {
+        rc = NOXTLS_RETURN_BAD_DATA;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *cursor = next;
+        *unused_bits = v[0];
+        *data = &v[1];
+        *data_len = n - 1U;
+    }
+    return rc;
+}
+
+/**
+ * @brief Retrieve ASN.1 octet string.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] data Input data buffer.
+ * @param[in,out] data_len Length of the buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_octet_string(noxtls_asn1_cursor_t *cursor, const uint8_t **data,
+                                             uint32_t *data_len)
+{
+    if((data == NULL) || (data_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    return noxtls_asn1_get_expected(cursor, 0x04U, data, data_len);
+}
+
+/**
+ * @brief UTCTime or GeneralizedTime as seconds since the Unix epoch.
+ *
+ * @param[in,out] cursor ASN.1 DER cursor.
+ * @param[in,out] epoch_seconds Epoch seconds.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_asn1_get_time(noxtls_asn1_cursor_t *cursor, int64_t *epoch_seconds)
+{
+    noxtls_asn1_cursor_t next;
+    const uint8_t *v = NULL;
+    uint32_t n = 0U;
+    uint8_t tag = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((cursor == NULL) || (epoch_seconds == NULL)) {
+        return rc;
+    }
+    next = *cursor;
+    rc = noxtls_asn1_get_tlv(&next, &tag, &v, &n);
+    if((rc == NOXTLS_RETURN_SUCCESS) &&
+       (!(((tag == 0x17U) && ((n == 13U) || (n == 17U))) || ((tag == 0x18U) && (n >= 15U))))) {
+        rc = NOXTLS_RETURN_BAD_DATA;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = (x509_asn1_time_to_epoch(v, n, epoch_seconds) == NOXTLS_RETURN_SUCCESS) ?
+             NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_BAD_DATA;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *cursor = next;
+    }
+    return rc;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Standalone public keys (noxtls_keys.h)                                     */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Fill type/param of @p key from a parsed SPKI held in @p cert.
+ * @internal
+ *
+ * @param[in] cert X.509 certificate structure.
+ * @param[in,out] key Key.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_public_key_classify(const x509_certificate_t *cert, noxtls_public_key_t *key)
+{
+    static const uint8_t oid_rsa[] = { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x01U };
+    static const uint8_t oid_ec[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x02U, 0x01U };
+    const uint8_t *oid = cert->public_key_algorithm_oid;
+    const uint32_t oid_len = (uint32_t)cert->public_key_algorithm_oid_len;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if(cert->rsa_modulus != NULL) {
+        key->type = (oid_equal(oid, oid_len, oid_rsa, (uint32_t)sizeof(oid_rsa)) != 0) ?
+                    NOXTLS_KEY_TYPE_RSA : NOXTLS_KEY_TYPE_RSA_PSS;
+        key->rsa_n = cert->rsa_modulus;
+        key->rsa_n_len = cert->rsa_modulus_len;
+        key->rsa_e = cert->rsa_exponent;
+        key->rsa_e_len = cert->rsa_exponent_len;
+    } else if(oid_equal(oid, oid_len, oid_ec, (uint32_t)sizeof(oid_ec)) != 0) {
+        ecc_curve_t curve = NOXTLS_ECC_SECP256R1;
+        noxtls_return_t curve_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        if(cert->ecc_curve_oid_len != 0U) {
+            curve_rc = noxtls_x509_ecc_curve_from_oid(cert->ecc_curve_oid, cert->ecc_curve_oid_len, &curve);
+        }
+        if(curve_rc != NOXTLS_RETURN_SUCCESS) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        } else {
+            key->type = NOXTLS_KEY_TYPE_EC;
+            key->param = (uint32_t)curve;
+        }
+    } else if(cert->has_ed25519 != 0U) {
+        key->type = NOXTLS_KEY_TYPE_ED25519;
+    } else if(cert->has_ed448 != 0U) {
+        key->type = NOXTLS_KEY_TYPE_ED448;
+    } else if((oid_len == 3U) && (oid[0] == 0x2BU) && (oid[1] == 0x65U) && (oid[2] == 0x6EU) &&
+              (key->key_len == 32U)) {
+        key->type = NOXTLS_KEY_TYPE_X25519;
+    } else if((oid_len == 3U) && (oid[0] == 0x2BU) && (oid[1] == 0x65U) && (oid[2] == 0x6FU) &&
+              (key->key_len == 56U)) {
+        key->type = NOXTLS_KEY_TYPE_X448;
+#if NOXTLS_FEATURE_ML_DSA
+    } else if(cert->has_mldsa != 0U) {
+        key->type = NOXTLS_KEY_TYPE_ML_DSA;
+        key->param = (uint32_t)cert->mldsa_param;
+#endif
+#if NOXTLS_FEATURE_ML_KEM
+    } else if(cert->has_mlkem != 0U) {
+        key->type = NOXTLS_KEY_TYPE_ML_KEM;
+        key->param = (uint32_t)cert->mlkem_param;
+#endif
+#if NOXTLS_FEATURE_SLH_DSA
+    } else if(cert->has_slhdsa != 0U) {
+        key->type = NOXTLS_KEY_TYPE_SLH_DSA;
+        key->param = (uint32_t)cert->slhdsa_param;
+#endif
+#if NOXTLS_FEATURE_FALCON
+    } else if(cert->has_falcon != 0U) {
+        key->type = NOXTLS_KEY_TYPE_FALCON;
+        key->param = (uint32_t)cert->falcon_param;
+#endif
+    } else {
+        rc = NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    return rc;
+}
+
+/**
+ * @brief Parse the owned DER of @p key: PKCS#1 RSAPublicKey or SubjectPublicKeyInfo.
+ * @internal
+ *
+ * @param[in,out] key Key.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t x509_public_key_parse_owned(noxtls_public_key_t *key)
+{
+    const uint8_t *p = key->der;
+    const uint8_t *end = &key->der[key->der_len];
+    const uint8_t *seq = NULL;
+    uint32_t seq_len = 0U;
+    x509_certificate_t *cert = NULL;
+    noxtls_return_t rc = NOXTLS_RETURN_BAD_DATA;
+
+    if((asn1_get_tlv_span(&p, end, 0x30U, &seq, &seq_len) != NOXTLS_RETURN_SUCCESS) ||
+       ((uintptr_t)p != (uintptr_t)end) || (seq_len == 0U)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if(seq[0] == 0x02U) {
+        /* RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER } */
+        p = seq;
+        rc = asn1_get_integer_span(&p, end, &key->rsa_n, &key->rsa_n_len);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = asn1_get_integer_span(&p, end, &key->rsa_e, &key->rsa_e_len);
+        }
+        if((rc != NOXTLS_RETURN_SUCCESS) ||
+           ((uintptr_t)p != (uintptr_t)end) || ((key->rsa_n[0] & 0x80U) != 0U) ||
+           ((key->rsa_e[0] & 0x80U) != 0U)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        key->type = NOXTLS_KEY_TYPE_RSA;
+        key->key = key->der;
+        key->key_len = key->der_len;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+
+    cert = (x509_certificate_t*)NOXTLS_CALLOC(1U, sizeof(x509_certificate_t));
+    if(cert == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    rc = x509_parse_spki(cert, seq, seq_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        key->key = cert->public_key;
+        key->key_len = cert->public_key_len;
+        rc = x509_public_key_classify(cert, key);
+    }
+    (void)noxtls_free(cert);
+    return rc;
+}
+
+/** Longest SubjectPublicKeyInfo accepted (the largest supported post-quantum keys). */
+#define X509_MAX_SPKI_SIZE 8192U
+
+/**
+ * @brief Parse a SubjectPublicKeyInfo or a PKCS#1 RSAPublicKey (detected from the encoding). @p key is overwritten; it must be zeroed or already freed.
+ *
+ * @param[in,out] key Key.
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NOT_SUPPORTED for an unknown or compiled-out algorithm or curve; NOXTLS_RETURN_BAD_DATA / NOXTLS_RETURN_CERT_PARSE_FAILED for malformed input (including an EC point that is not on its curve).
+ */
+noxtls_return_t noxtls_public_key_parse_der(noxtls_public_key_t *key, const uint8_t *der, uint32_t der_len)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((key == NULL) || (der == NULL)) {
+        return rc;
+    }
+    noxtls_secure_zero(key, sizeof(*key));
+    if((der_len == 0U) || (der_len > X509_MAX_SPKI_SIZE)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    key->der = (uint8_t*)NOXTLS_MALLOC(der_len);
+    if(key->der == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    noxtls_copy_u8(key->der, (size_t)der_len, der, (size_t)der_len);
+    key->der_len = der_len;
+    rc = x509_public_key_parse_owned(key);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_public_key_free(key);
+    }
+    return rc;
+}
+
+/**
+ * @brief As noxtls_public_key_parse_der() on the first "PUBLIC KEY", "RSA PUBLIC KEY" or "EC PUBLIC KEY" PEM block.
+ *
+ * @param[in,out] key Key.
+ * @param[in] pem Input data buffer.
+ * @param[in] pem_len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_public_key_parse_pem(noxtls_public_key_t *key, const uint8_t *pem, uint32_t pem_len)
+{
+    static const uint8_t label_spki[] = "PUBLIC KEY";
+    static const uint8_t label_rsa[] = "RSA PUBLIC KEY";
+    static const uint8_t label_ec[] = "EC PUBLIC KEY";
+    noxtls_pem_block_t block;
+    uint32_t offset = 0U;
+    uint8_t *der = NULL;
+    uint32_t der_len = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((key == NULL) || (pem == NULL)) {
+        return rc;
+    }
+    noxtls_secure_zero(key, sizeof(*key));
+    do {
+        rc = noxtls_pem_next(pem, pem_len, &offset, &block);
+    } while((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_pem_label_is(&block, label_spki) == 0) &&
+            (noxtls_pem_label_is(&block, label_rsa) == 0) && (noxtls_pem_label_is(&block, label_ec) == 0));
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    if((block.body_len == 0U) || (block.body_len > (X509_MAX_SPKI_SIZE * 2U))) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    der = (uint8_t*)NOXTLS_MALLOC(block.body_len);
+    if(der == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    rc = noxtls_pem_decode(&block, der, block.body_len, &der_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_public_key_parse_der(key, der, der_len);
+    }
+    (void)noxtls_free(der);
+    return rc;
+}
+
+/**
+ * @brief Handle public key Release.
+ *
+ * @param[in,out] key Key.
+ */
+void noxtls_public_key_free(noxtls_public_key_t *key)
+{
+    if(key != NULL) {
+        (void)noxtls_free(key->der);
+        noxtls_secure_zero(key, sizeof(*key));
+    }
+}
+
+/**
+ * @brief Build a public-only rsa_key_t (NOXTLS_KEY_TYPE_RSA or _RSA_PSS); free with noxtls_rsa_key_free().
+ *
+ * @param[in] key Key.
+ * @param[in,out] rsa RSA.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_public_key_to_rsa_key(const noxtls_public_key_t *key, rsa_key_t *rsa)
+{
+#if NOXTLS_FEATURE_RSA
+    const uint8_t *n = NULL;
+    uint32_t n_len = 0U;
+    rsa_key_size_t key_size = RSA_2048_BIT;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((key == NULL) || (rsa == NULL)) {
+        return rc;
+    }
+    if(((key->type != NOXTLS_KEY_TYPE_RSA) && (key->type != NOXTLS_KEY_TYPE_RSA_PSS)) || (key->rsa_n == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    n = key->rsa_n;
+    n_len = key->rsa_n_len;
+    while((n_len > 0U) && (n[0] == 0U)) {
+        n = &n[1];
+        n_len -= 1U;
+    }
+    rc = x509_rsa_key_size(n_len, &key_size);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_rsa_key_init_public(rsa, key_size, n, n_len, key->rsa_e, key->rsa_e_len);
+    }
+    return rc;
+#else
+    (void)key;
+    (void)rsa;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+}
+
+/**
+ * @brief Build an ecc_key_t holding the public point; free with noxtls_ecc_key_free().
+ *
+ * @param[in] key Key.
+ * @param[in,out] ecc ECC.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_public_key_to_ecc_key(const noxtls_public_key_t *key, ecc_key_t *ecc)
+{
+#if NOXTLS_FEATURE_ECC
+    uint32_t coord = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_NULL;
+
+    if((key == NULL) || (ecc == NULL)) {
+        return rc;
+    }
+    if((key->type != NOXTLS_KEY_TYPE_EC) || (key->key == NULL) || (key->key_len < 3U) || (key->key[0] != 0x04U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    coord = (key->key_len - 1U) / 2U;
+    rc = noxtls_ecc_key_init(ecc, (ecc_curve_t)key->param);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if((ecc->curve == NULL) || (coord != ecc->curve->size) || (coord > (uint32_t)sizeof(ecc->Q.x))) {
+            (void)noxtls_ecc_key_free(ecc);
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        noxtls_copy_u8(ecc->Q.x, sizeof(ecc->Q.x), &key->key[1], (size_t)coord);
+        noxtls_copy_u8(ecc->Q.y, sizeof(ecc->Q.y), &key->key[1U + coord], (size_t)coord);
+        ecc->Q.size = coord;
+    }
+    return rc;
+#else
+    (void)key;
+    (void)ecc;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+}
+
+/* ------------------------------------------------------------------------- */
+/* PEM certificate bundles                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief Append every certificate of a PEM bundle ("CERTIFICATE" and "X509 CERTIFICATE" blocks; other blocks and surrounding text are skipped) to @p chain.
+ *
+ * @param[in,out] chain Initialized chain.
+ * @param[in] pem Input data buffer.
+ * @param[in] pem_len Length of the input data in bytes.
+ * @param[out] added Certificates appended (may be NULL).
+ * @param[out] failed Certificate blocks that could not be decoded or parsed (may be NULL).
+ * @return NOXTLS_RETURN_SUCCESS when at least one certificate was added and none failed; NOXTLS_RETURN_CERT_PARSE_FAILED when any failed (the others stay in @p chain) or the bundle holds no certificate; NOXTLS_RETURN_BAD_DATA for a block without END line; NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
+ */
+noxtls_return_t noxtls_x509_certificate_chain_add_pem(x509_certificate_chain_t *chain, const uint8_t *pem,
+                                                      uint32_t pem_len, uint32_t *added, uint32_t *failed)
+{
+    static const uint8_t label_cert[] = "CERTIFICATE";
+    static const uint8_t label_x509[] = "X509 CERTIFICATE";
+    noxtls_pem_block_t block;
+    uint32_t offset = 0U;
+    uint32_t ok = 0U;
+    uint32_t bad = 0U;
+    noxtls_return_t scan = NOXTLS_RETURN_SUCCESS;
+
+    if(added != NULL) {
+        *added = 0U;
+    }
+    if(failed != NULL) {
+        *failed = 0U;
+    }
+    if((chain == NULL) || (pem == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    while(scan == NOXTLS_RETURN_SUCCESS) {
+        uint8_t *der = NULL;
+        uint32_t der_len = 0U;
+        noxtls_return_t rc = NOXTLS_RETURN_CERT_PARSE_FAILED;
+
+        scan = noxtls_pem_next(pem, pem_len, &offset, &block);
+        if((scan != NOXTLS_RETURN_SUCCESS) ||
+           ((noxtls_pem_label_is(&block, label_cert) == 0) && (noxtls_pem_label_is(&block, label_x509) == 0))) {
+            continue;
+        }
+        if((block.body_len != 0U) && (block.body_len <= X509_MAX_CERT_PEM_SIZE)) {
+            der = (uint8_t*)NOXTLS_MALLOC(block.body_len);
+            if(der == NULL) {
+                return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+            }
+            rc = noxtls_pem_decode(&block, der, block.body_len, &der_len);
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                rc = noxtls_x509_certificate_chain_add_der(chain, der, der_len);
+            }
+            (void)noxtls_free(der);
+        }
+        if(rc == NOXTLS_RETURN_NOT_ENOUGH_MEMORY) {
+            return rc;
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            ok += 1U;
+        } else {
+            bad += 1U;
+        }
+        if(added != NULL) {
+            *added = ok;
+        }
+        if(failed != NULL) {
+            *failed = bad;
+        }
+    }
+    if(scan == NOXTLS_RETURN_BAD_DATA) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    return ((bad == 0U) && (ok != 0U)) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_CERT_PARSE_FAILED;
+}
+
+/**
+ * @brief Replace the global trust store with the certificates of a PEM CA bundle. Unparsable certificates are counted in @p failed and left out; the store is changed only when at least one certificate was loaded. Return values as noxtls_x509_certificate_chain_add_pem().
+ *
+ * @param[in] pem Input data buffer.
+ * @param[in] pem_len Length of the input data in bytes.
+ * @param[out] added Added.
+ * @param[out] failed Failed.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_x509_trust_store_set_pem(const uint8_t *pem, uint32_t pem_len,
+                                                uint32_t *added, uint32_t *failed)
+{
+    x509_certificate_chain_t chain;
+    uint32_t ok = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if(added != NULL) {
+        *added = 0U;
+    }
+    if(failed != NULL) {
+        *failed = 0U;
+    }
+    if(pem == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = noxtls_x509_certificate_chain_init(&chain);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    rc = noxtls_x509_certificate_chain_add_pem(&chain, pem, pem_len, &ok, failed);
+    if(added != NULL) {
+        *added = ok;
+    }
+    if((ok != 0U) && (rc != NOXTLS_RETURN_NOT_ENOUGH_MEMORY) && (rc != NOXTLS_RETURN_BAD_DATA)) {
+        noxtls_return_t set_rc = noxtls_x509_trust_store_set(&chain);
+        if(set_rc != NOXTLS_RETURN_SUCCESS) {
+            rc = set_rc;
+        }
+    }
+    (void)noxtls_x509_certificate_chain_free(&chain);
+    return rc;
+}
+
+#if NOXTLS_FEATURE_KEY_WRITE
+/**
+ * @brief Describe a parsed private key for writing. RSA components are converted into @p rsa, which the caller releases with noxtls_rsa_key_free() when material->rsa is non-NULL; the other pointers reference @p key, which must outlive @p material.
+ *
+ * @param[in] key Key.
+ * @param[in,out] rsa RSA.
+ * @param[in,out] material Material.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_key_material_from_private_key(const x509_private_key_t *key, rsa_key_t *rsa,
+                                                     noxtls_key_material_t *material)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((key == NULL) || (rsa == NULL) || (material == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    noxtls_secure_zero(material, sizeof(*material));
+    if(key->key_type == X509_PRIVATE_KEY_RSA) {
+        rc = noxtls_x509_private_key_to_rsa_key(key, rsa);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            material->type = NOXTLS_KEY_TYPE_RSA;
+            material->rsa = rsa;
+        }
+    } else if(key->key_type == X509_PRIVATE_KEY_ECC) {
+        ecc_curve_t curve = NOXTLS_ECC_SECP256R1;
+        noxtls_return_t curve_rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        if(key->ecc_curve_oid_len != 0U) {
+            curve_rc = noxtls_x509_ecc_curve_from_oid(key->ecc_curve_oid, key->ecc_curve_oid_len, &curve);
+        }
+        if(curve_rc != NOXTLS_RETURN_SUCCESS) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        } else {
+            material->type = NOXTLS_KEY_TYPE_EC;
+            material->param = (uint32_t)curve;
+            material->priv = key->ecc_private_key;
+            material->priv_len = key->ecc_private_key_len;
+            material->pub = key->ecc_public_key;
+            material->pub_len = key->ecc_public_key_len;
+        }
+    } else if((key->key_type == X509_PRIVATE_KEY_ED25519) || (key->key_type == X509_PRIVATE_KEY_ED448) ||
+              (key->key_type == X509_PRIVATE_KEY_X25519) || (key->key_type == X509_PRIVATE_KEY_X448)) {
+        material->type = (key->key_type == X509_PRIVATE_KEY_ED25519) ? NOXTLS_KEY_TYPE_ED25519 :
+                         ((key->key_type == X509_PRIVATE_KEY_ED448) ? NOXTLS_KEY_TYPE_ED448 :
+                          ((key->key_type == X509_PRIVATE_KEY_X25519) ? NOXTLS_KEY_TYPE_X25519 :
+                           NOXTLS_KEY_TYPE_X448));
+        material->priv = key->eddsa_seed;
+        material->priv_len = key->eddsa_seed_len;
+    } else if((key->key_type == X509_PRIVATE_KEY_ML_DSA) || (key->key_type == X509_PRIVATE_KEY_SLH_DSA) ||
+              (key->key_type == X509_PRIVATE_KEY_FALCON)) {
+        material->type = (key->key_type == X509_PRIVATE_KEY_ML_DSA) ? NOXTLS_KEY_TYPE_ML_DSA :
+                         ((key->key_type == X509_PRIVATE_KEY_SLH_DSA) ? NOXTLS_KEY_TYPE_SLH_DSA :
+                          NOXTLS_KEY_TYPE_FALCON);
+        material->param = key->pqc_param;
+        material->priv = key->pqc_secret_key;
+        material->priv_len = key->pqc_secret_key_len;
+    } else {
+        rc = NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_KEY_WRITE */

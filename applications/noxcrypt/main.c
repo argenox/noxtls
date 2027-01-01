@@ -18,6 +18,8 @@
 *
 */
 
+#include "noxtls_config.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,9 +46,8 @@ command_list_t commands[]  = {
 
 /**
  * @brief Print the usage
- * 
+ *
  * @param[in] name The name of the program.
- * @return void
  */
 void print_usage(const uint8_t * name)
 {
@@ -54,8 +55,7 @@ void print_usage(const uint8_t * name)
     printf("\nSupported Commands\n\n");
 
     int i = 0;
-    for(i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
-    {
+    for(i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         printf("%s  \t\t\t%s\n", commands[i].cmd, commands[i].description);
     }
 
@@ -69,8 +69,7 @@ void print_usage(const uint8_t * name)
 
 /**
  * @brief Print the version
- * 
- * @return void
+ *
  */
 void print_version(void)
 {
@@ -91,31 +90,25 @@ int main(int argc, char **argv)
     int command_found = 0;
 
     /* check for command line arguments */
-    if (argc < 2)
-    {
+    if (argc < 2) {
         print_usage(argv[0]);
         return -1;
     }
 
     /* Find top level command */
     int i = 0;
-    for(i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
-    {
-        if(noxtls_u8_strncmp(argv[1], commands[i].cmd, noxtls_u8_strlen(commands[i].cmd)) == 0)
-        {
+    for(i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        if(noxtls_u8_strncmp(argv[1], commands[i].cmd, noxtls_u8_strlen(commands[i].cmd)) == 0) {
             commands[i].handler(argc - 2, &argv[2]);
             command_found = 1;
             break;
         }
     }
 
-    if(command_found == 0)
-    {
+    if(command_found == 0) {
         int c;
-        while ((c = noxtls_getopt (argc, argv, "vh")) != -1)
-        {
-            switch (c)
-            {
+        while ((c = noxtls_getopt (argc, argv, "vh")) != -1) {
+            switch (c) {
                 case 'v':
                     print_version();
                     break;

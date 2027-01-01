@@ -1,6 +1,24 @@
-/****************************************************************************
- * CNSA 2.0 firmware manifest verification and boot authorization.
- ****************************************************************************/
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_firmware.c
+* Summary: CNSA 2.0 firmware manifest verification and boot authorization.
+*
+*
+*****************************************************************************/
 
 #include "pkc/firmware/noxtls_firmware.h"
 
@@ -19,7 +37,8 @@
 #include <stdint.h>
 
 /* Domain separator, fixed manifest version and wire offsets. */
-static const uint8_t s_manifest_tag[8] = { 'N', 'O', 'X', 'F', 'W', 'C', '2', 0U };
+/* ASCII "NOXFWC2" plus a NUL octet, written as unsigned octets (MISRA 10.3). */
+static const uint8_t s_manifest_tag[8] = { 0x4EU, 0x4FU, 0x58U, 0x46U, 0x57U, 0x43U, 0x32U, 0x00U };
 #define FW_OFF_VERSION       8U
 #define FW_OFF_ALGORITHM     9U
 #define FW_OFF_RESERVED      10U
@@ -31,6 +50,12 @@ static const uint8_t s_manifest_tag[8] = { 'N', 'O', 'X', 'F', 'W', 'C', '2', 0U
 #define FW_OFF_IMAGE_LEN     60U
 #define FW_OFF_IMAGE_HASH    64U
 
+/**
+ * @internal
+ * @brief Firmware put 32-bit unsigned.
+ * @param out Output buffer or value.
+ * @param value Value parameter.
+ */
 static void firmware_put_u32(uint8_t *out, uint32_t value)
 {
     out[0] = (uint8_t)(value >> 24U);
@@ -39,23 +64,47 @@ static void firmware_put_u32(uint8_t *out, uint32_t value)
     out[3] = (uint8_t)value;
 }
 
+/**
+ * @internal
+ * @brief Firmware get 32-bit unsigned.
+ * @param in Input buffer or value.
+ * @return Computed result or status value.
+ */
 static uint32_t firmware_get_u32(const uint8_t *in)
 {
     return ((uint32_t)in[0] << 24U) | ((uint32_t)in[1] << 16U) |
            ((uint32_t)in[2] << 8U) | (uint32_t)in[3];
 }
 
+/**
+ * @internal
+ * @brief Firmware put 64-bit unsigned.
+ * @param out Output buffer or value.
+ * @param value Value parameter.
+ */
 static void firmware_put_u64(uint8_t *out, uint64_t value)
 {
     firmware_put_u32(out, (uint32_t)(value >> 32U));
     firmware_put_u32(&out[4], (uint32_t)value);
 }
 
+/**
+ * @internal
+ * @brief Firmware get 64-bit unsigned.
+ * @param in Input buffer or value.
+ * @return Computed result or status value.
+ */
 static uint64_t firmware_get_u64(const uint8_t *in)
 {
     return ((uint64_t)firmware_get_u32(in) << 32U) | (uint64_t)firmware_get_u32(&in[4]);
 }
 
+/**
+ * @internal
+ * @brief Firmware id is zero.
+ * @param id Id input.
+ * @return Computed result or status value.
+ */
 static uint32_t firmware_id_is_zero(const uint8_t id[NOXTLS_FW_ID_LEN])
 {
     uint32_t i;
@@ -68,12 +117,24 @@ static uint32_t firmware_id_is_zero(const uint8_t id[NOXTLS_FW_ID_LEN])
 }
 
 #if NOXTLS_FEATURE_LMS_HSS
+/**
+ * @internal
+ * @brief Firmware LMS type is sp800 208.
+ * @param type Type parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t firmware_lms_type_is_sp800_208(uint32_t type)
 {
     return ((type >= NOXTLS_LMS_TYPE_SHA256_M32_H5) &&
             (type <= NOXTLS_LMS_TYPE_SHAKE_M24_H25)) ? 1U : 0U;
 }
 
+/**
+ * @internal
+ * @brief Firmware LM-OTS type is sp800 208.
+ * @param type Type parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t firmware_lmots_type_is_sp800_208(uint32_t type)
 {
     return ((type >= NOXTLS_LMOTS_TYPE_SHA256_N32_W1) &&
@@ -81,6 +142,13 @@ static uint32_t firmware_lmots_type_is_sp800_208(uint32_t type)
 }
 #endif
 
+/**
+ * @brief Firmware manifest encode.
+ * @param manifest Manifest input.
+ * @param wire Wire parameter.
+ * @param wire_cap Wire cap in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_manifest_encode(const noxtls_firmware_manifest_t *manifest,
                                                 uint8_t *wire,
                                                 uint32_t wire_cap)
@@ -115,6 +183,13 @@ noxtls_return_t noxtls_firmware_manifest_encode(const noxtls_firmware_manifest_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware manifest decode.
+ * @param manifest Manifest parameter.
+ * @param wire Wire input.
+ * @param wire_len Wire len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_manifest_decode(noxtls_firmware_manifest_t *manifest,
                                                 const uint8_t *wire,
                                                 uint32_t wire_len)
@@ -152,6 +227,14 @@ noxtls_return_t noxtls_firmware_manifest_decode(noxtls_firmware_manifest_t *mani
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware policy check.
+ * @param manifest Manifest input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *manifest,
                                              const uint8_t *public_key,
                                              uint32_t public_key_len,
@@ -161,18 +244,26 @@ noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *m
     if((manifest == NULL) || (public_key == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    if((manifest->image_length == 0U) || (signature_len == 0U) ||
-       (firmware_id_is_zero(manifest->product_id) != 0U) ||
-       (firmware_id_is_zero(manifest->component_id) != 0U)) {
+    if((manifest->image_length == 0U) || (signature_len == 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(firmware_id_is_zero(manifest->product_id) != 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(firmware_id_is_zero(manifest->component_id) != 0U) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
     switch(manifest->algorithm) {
         case NOXTLS_FW_ALG_ML_DSA_87:
 #if NOXTLS_FEATURE_ML_DSA
-            if((manifest->parameter != NOXTLS_MLDSA_87) || (manifest->parameter2 != 0U) ||
-               (public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87)) ||
-               (signature_len != noxtls_mldsa_signature_len(NOXTLS_MLDSA_87))) {
+            if((manifest->parameter != NOXTLS_MLDSA_87) || (manifest->parameter2 != 0U)) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if(public_key_len != noxtls_mldsa_public_key_len(NOXTLS_MLDSA_87)) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if(signature_len != noxtls_mldsa_signature_len(NOXTLS_MLDSA_87)) {
                 return NOXTLS_RETURN_NOT_SUPPORTED;
             }
             return NOXTLS_RETURN_SUCCESS;
@@ -215,9 +306,13 @@ noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *m
 #if NOXTLS_FEATURE_XMSS
         {
             noxtls_xmss_param_info_t info;
-            if((manifest->parameter2 != 0U) ||
-               (noxtls_xmss_get_param_info(manifest->parameter, &info) != NOXTLS_RETURN_SUCCESS) ||
-               (info.is_mt != 0U) || (info.sp800_208 == 0U) ||
+            if(manifest->parameter2 != 0U) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if(noxtls_xmss_get_param_info(manifest->parameter, &info) != NOXTLS_RETURN_SUCCESS) {
+                return NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+            if((info.is_mt != 0U) || (info.sp800_208 == 0U) ||
                (public_key_len != info.public_key_len) ||
                (signature_len != info.signature_len) ||
                (firmware_get_u32(public_key) != info.oid)) {
@@ -237,6 +332,19 @@ noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *m
     }
 }
 
+/**
+ * @internal
+ * @brief Firmware verify signature.
+ * @param manifest Manifest input.
+ * @param wire Wire input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param mldsa_workspace ML-DSA workspace parameter.
+ * @param mldsa_workspace_len ML-DSA workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t firmware_verify_signature(const noxtls_firmware_manifest_t *manifest,
                                                  const uint8_t *wire,
                                                  const uint8_t *public_key,
@@ -319,6 +427,20 @@ static noxtls_return_t firmware_verify_signature(const noxtls_firmware_manifest_
     }
 }
 
+/**
+ * @brief Firmware verify init.
+ * @param ctx Operation context.
+ * @param manifest Manifest input.
+ * @param expected_product_id Expected product id input.
+ * @param expected_component_id Expected component id input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param mldsa_workspace ML-DSA workspace parameter.
+ * @param mldsa_workspace_len ML-DSA workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_verify_init(noxtls_firmware_verify_ctx_t *ctx,
                                             const noxtls_firmware_manifest_t *manifest,
                                             const uint8_t expected_product_id[NOXTLS_FW_ID_LEN],
@@ -338,8 +460,11 @@ noxtls_return_t noxtls_firmware_verify_init(noxtls_firmware_verify_ctx_t *ctx,
         return NOXTLS_RETURN_NULL;
     }
     noxtls_secure_zero(ctx, sizeof(*ctx));
-    if((noxtls_ct_memcmp(manifest->product_id, expected_product_id, NOXTLS_FW_ID_LEN) != 0) ||
-       (noxtls_ct_memcmp(manifest->component_id, expected_component_id, NOXTLS_FW_ID_LEN) != 0)) {
+    int id_mismatch = (noxtls_ct_memcmp(manifest->product_id, expected_product_id, NOXTLS_FW_ID_LEN) != 0) ? 1 : 0;
+    if(id_mismatch == 0) {
+        id_mismatch = (noxtls_ct_memcmp(manifest->component_id, expected_component_id, NOXTLS_FW_ID_LEN) != 0) ? 1 : 0;
+    }
+    if(id_mismatch != 0) {
         ctx->state = NOXTLS_FW_STATE_FAILED;
         return NOXTLS_RETURN_FAILED;
     }
@@ -370,6 +495,13 @@ noxtls_return_t noxtls_firmware_verify_init(noxtls_firmware_verify_ctx_t *ctx,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware verify update.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_verify_update(noxtls_firmware_verify_ctx_t *ctx,
                                               const uint8_t *data,
                                               uint32_t data_len)
@@ -404,6 +536,11 @@ noxtls_return_t noxtls_firmware_verify_update(noxtls_firmware_verify_ctx_t *ctx,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware verify finish.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_verify_finish(noxtls_firmware_verify_ctx_t *ctx)
 {
     uint8_t digest[NOXTLS_FW_IMAGE_DIGEST_LEN];
@@ -421,9 +558,10 @@ noxtls_return_t noxtls_firmware_verify_finish(noxtls_firmware_verify_ctx_t *ctx)
     }
     noxtls_secure_zero(digest, sizeof(digest));
     rc = noxtls_sha512_finish(&ctx->image_hash, digest);
-    if((rc == NOXTLS_RETURN_SUCCESS) &&
-       (noxtls_ct_memcmp(digest, ctx->manifest.image_sha384, sizeof(digest)) != 0)) {
-        rc = NOXTLS_RETURN_FAILED;
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(noxtls_ct_memcmp(digest, ctx->manifest.image_sha384, sizeof(digest)) != 0) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
     }
     noxtls_secure_zero(digest, sizeof(digest));
     noxtls_secure_zero(&ctx->image_hash, sizeof(ctx->image_hash));
@@ -435,6 +573,14 @@ noxtls_return_t noxtls_firmware_verify_finish(noxtls_firmware_verify_ctx_t *ctx)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware authorize boot.
+ * @param ctx Operation context.
+ * @param read_floor Read floor parameter.
+ * @param compare_advance Compare advance parameter.
+ * @param counter_user Counter user parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_firmware_authorize_boot(noxtls_firmware_verify_ctx_t *ctx,
                                                noxtls_firmware_svn_read_fn read_floor,
                                                noxtls_firmware_svn_compare_advance_fn compare_advance,
@@ -467,6 +613,10 @@ noxtls_return_t noxtls_firmware_authorize_boot(noxtls_firmware_verify_ctx_t *ctx
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Firmware verify clear.
+ * @param ctx Operation context.
+ */
 void noxtls_firmware_verify_clear(noxtls_firmware_verify_ctx_t *ctx)
 {
     if(ctx != NULL) {

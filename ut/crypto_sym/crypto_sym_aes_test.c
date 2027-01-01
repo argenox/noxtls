@@ -313,6 +313,22 @@ static void test_in_place(void)
 }
 #endif /* NOXTLS_FEATURE_AES_256 */
 
+#if NOXTLS_FEATURE_AES_CBC
+/* The CBC one-shots reject a NULL IV instead of using zeros (issue 216). */
+static void test_cbc_null_iv(void)
+{
+    static const uint8_t key[16] = { 0x2bU };
+    static const uint8_t in[16] = { 0x6bU };
+    uint8_t out[16];
+
+    cs_section("CBC NULL IV");
+    CHECK_RC(noxtls_aes_encrypt_cbc(key, in, sizeof(in), NULL, out, NOXTLS_AES_128_BIT), NOXTLS_RETURN_NULL);
+    CHECK_RC(noxtls_aes_decrypt_cbc(key, in, sizeof(in), NULL, out, NOXTLS_AES_128_BIT), NOXTLS_RETURN_NULL);
+    CHECK_RC(noxtls_aes_encrypt_data(key, in, sizeof(in), NULL, out, NOXTLS_AES_128_BIT, NOXTLS_AES_CBC),
+             NOXTLS_RETURN_NULL);
+}
+#endif
+
 #if NOXTLS_FEATURE_AES_ECB
 static void test_keywrap(void)
 {
@@ -517,6 +533,9 @@ typedef struct {
 /* CRYPTO_SYM_PART 0: crypto_sym_aes_test, 1: crypto_sym_aes_inplace_test. */
 static const cs_test_entry_t k_tests[] = {
     { 0U, test_sp800_38a },
+#if NOXTLS_FEATURE_AES_CBC
+    { 0U, test_cbc_null_iv },
+#endif
 #if NOXTLS_FEATURE_AES_256
     { 0U, test_long_messages },
     { 1U, test_in_place },

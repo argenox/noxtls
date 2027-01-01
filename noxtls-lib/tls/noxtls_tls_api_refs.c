@@ -1,4 +1,3 @@
-#include "noxtls_tls_noxsight.h"
 /*****************************************************************************
 * Copyright (c) [2019] - [2026], Argenox Technologies LLC
 * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
@@ -8,6 +7,7 @@
 *****************************************************************************/
 
 #include <stdint.h>
+#include "noxtls_tls_noxsight.h"
 #include "noxtls_misra_refs.h"
 
 #include "noxtls_tls.h"
@@ -17,8 +17,8 @@
 #include "noxtls_dtls_common.h"
 #include "noxtls_tls_unified.h"
 /**
- * @brief Take addresses of public TLS APIs so they are referenced from a
- *        second translation unit (Rule 8.7) without changing behavior.
+ * @brief Take addresses of public TLS APIs so they are referenced from a second translation unit (Rule 8.7) without changing behavior.
+ * @internal
  */
 static void noxtls_tls_misra_api_refs(void)
 {
@@ -70,6 +70,8 @@ static void noxtls_tls_misra_api_refs(void)
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_get_resumption_identity);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_get_session_identity);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_get_version);
+    NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_get_last_alert_received);
+    NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_get_last_alert_sent);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_handshake);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_init);
     NOXTLS_MISRA_REF_FN(&noxtls_tls_connection_init_version);
@@ -242,6 +244,9 @@ static void noxtls_tls_misra_api_refs(void)
 }
 
 /* Keep refs TU live for analyzers without exporting linkage (Rule 8.7). */
+/**
+ * @brief Handle TLS misra api refs keep.
+ */
 NOXTLS_MISRA_KEEP static void noxtls_tls_misra_api_refs_keep(void)
 {
     noxtls_tls_misra_api_refs();
@@ -253,4 +258,23 @@ NOXTLS_MISRA_KEEP static void noxtls_tls_misra_api_refs_keep(void)
     (void)(NOXTLS_STATE_RECV_ENC_EXT);
     (void)(NOXTLS_STATE_CLOSED);
 #endif
+}
+
+/* Hash / MAC / KDF / Ascon / HPKE additions. */
+#include "noxtls_tls_kdf.h"
+/**
+ * @brief Handle TLS misra gap refs.
+ * @internal
+ */
+static void noxtls_tls_misra_gap_refs(void)
+{
+    NOXTLS_MISRA_REF_FN(&noxtls_tls12_prf);
+}
+
+/**
+ * @brief Handle TLS misra gap refs keep.
+ */
+NOXTLS_MISRA_KEEP static void noxtls_tls_misra_gap_refs_keep(void)
+{
+    noxtls_tls_misra_gap_refs();
 }

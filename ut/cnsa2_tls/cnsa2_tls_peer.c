@@ -138,7 +138,21 @@ static int accept_one(const char *port, cnsa_socket_t *out)
     }
     freeaddrinfo(res);
     if(listener == CNSA_INVALID_SOCKET) return 0;
-    (void)printf("LISTENING\n");
+    /* Port "0" takes any free port: report the one in use. */
+    {
+        struct sockaddr_in bound;
+#ifdef _WIN32
+        int bound_len = (int)sizeof(bound);
+#else
+        socklen_t bound_len = (socklen_t)sizeof(bound);
+#endif
+        memset(&bound, 0, sizeof(bound));
+        if(getsockname(listener, (struct sockaddr *)&bound, &bound_len) != 0) {
+            cnsa_close(listener);
+            return 0;
+        }
+        (void)printf("LISTENING %u\n", (unsigned)ntohs(bound.sin_port));
+    }
     (void)fflush(stdout);
     *out = accept(listener, NULL, NULL);
     if(*out != CNSA_INVALID_SOCKET) ok = 1;

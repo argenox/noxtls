@@ -29,30 +29,16 @@ typedef struct
     size_t largest_request;
 } noxtls_mem_test_stats_t;
 
-/**
- * @brief Make every non-zero allocation fail after a number of allocation attempts.
- *
- * @details Test builds only (NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION). Failures are
- * recorded with reason NOXTLS_MEM_FAILURE_INJECTED.
- * @param[in] allocations_before_failure Number of allocation attempts that still succeed. Zero fails the next one.
- */
+/** Fail every non-zero allocation after this many allocation attempts. */
 void noxtls_mem_test_fail_after(size_t allocations_before_failure);
 
-/**
- * @brief Disable deterministic allocation failures.
- */
+/** Disable deterministic allocation failures. */
 void noxtls_mem_test_fail_reset(void);
 
-/**
- * @brief Reset the allocation counters without changing the configured failure point.
- */
+/** Reset allocation counters without changing the configured failure point. */
 void noxtls_mem_test_stats_reset(void);
 
-/**
- * @brief Copy the allocation counters collected since the last statistics reset.
- *
- * @param[out] stats Caller-allocated structure that receives the counters.
- */
+/** Copy allocation counters collected since the last statistics reset. */
 void noxtls_mem_test_get_stats(noxtls_mem_test_stats_t *stats);
 
 #ifdef __cplusplus

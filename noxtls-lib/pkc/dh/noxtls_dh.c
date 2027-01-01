@@ -34,6 +34,7 @@
 #if NOXTLS_FEATURE_DH
 
 /**
+ * @internal
  * @brief Returns 1 if modulus matches a built-in RFC 7919 safe-prime group.
  *
  * @param[in] p Prime modulus bytes.
@@ -45,30 +46,36 @@ static uint8_t dh_is_known_ffdhe_prime(const uint8_t *p, uint32_t p_len)
     if (p == NULL) {
         return 0U;
     }
-    if ((p_len == NOXTLS_FFDHE2048_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe2048_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE2048_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe2048_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE3072_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe3072_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE3072_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe3072_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE4096_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe4096_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE4096_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe4096_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE6144_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe6144_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE6144_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe6144_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
-    if ((p_len == NOXTLS_FFDHE8192_P_BYTES) &&
-       (noxtls_secret_memcmp(p, noxtls_ffdhe8192_p, (size_t)(p_len)) == 0)) {
-        return 1U;
+    if (p_len == NOXTLS_FFDHE8192_P_BYTES) {
+        if (noxtls_secret_memcmp(p, noxtls_ffdhe8192_p, (size_t)(p_len)) == 0) {
+            return 1U;
+        }
     }
     return 0U;
 }
 
 /**
+ * @internal
  * @brief Public exponent length, in bytes, of RFC 7919 short exponents for a known FFDHE prime.
  *
  * noxtls_bn_mod_exp() runs a fixed number of steps for the exponent buffer length it is given
@@ -99,6 +106,7 @@ static uint32_t dh_ffdhe_exp_bytes(const uint8_t *p, uint32_t p_len)
 #define DH_PRIV_MAX_TRIES 256U
 
 /**
+ * @internal
  * @brief Returns the bit length of a big-endian unsigned value (0 for zero).
  *
  * @param[in] x Value bytes (big-endian).
@@ -127,6 +135,7 @@ static uint32_t dh_bitlen(const uint8_t *x, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Right-aligns a big-endian value into a fixed-width buffer.
  *
  * A source longer than @p dst_len is accepted only when its extra leading
@@ -162,6 +171,7 @@ static noxtls_return_t dh_load_fixed(uint8_t *dst, uint32_t dst_len,
 }
 
 /**
+ * @internal
  * @brief Draws a uniformly random exponent x with 2 <= x <= upper and x < 2^bits.
  *
  * Bounded rejection sampling: each draw is masked to @p bits bits (counted from
@@ -211,6 +221,7 @@ static noxtls_return_t dh_random_exponent(drbg_state_t *drbg, uint8_t *out, uint
 }
 
 /**
+ * @internal
  * @brief Computes p - 2 into @p p_minus_2 after checking p is a usable DH modulus.
  *
  * Rejects even p and p < 5 (for which [2, p-2] is empty or degenerate).
@@ -244,6 +255,7 @@ static noxtls_return_t dh_p_minus_2(uint8_t *p_minus_2, const uint8_t *p, uint32
 }
 
 /**
+ * @internal
  * @brief Validates a DH peer public value for FFDHE key agreement (2 <= y <= p - 2).
  *
  * @param[in] peer_mod Peer public value padded to @p p_len bytes.
@@ -313,8 +325,9 @@ static noxtls_return_t dh_validate_peer_public(const uint8_t *peer_mod,
 }
 
 /**
- * RFC 7919 Table 2 — minimum recommended private exponent length (bits) per group.
- * 
+ * @internal
+ * @brief RFC 7919 Table 2 — minimum recommended private exponent length (bits) per group.
+ *
  * @param named_group The named group
  * @return The minimum private bits
  */
@@ -428,7 +441,7 @@ noxtls_return_t noxtls_dh_ffdhe_generate_ephemeral(uint16_t named_group,
 
 /**
  * @brief Validate a client key share
- * 
+ *
  * @param named_group The named group
  * @param key_exchange The key exchange
  * @param key_exchange_len The length of the key exchange
@@ -465,7 +478,7 @@ noxtls_return_t noxtls_dh_ffdhe_validate_client_key_share(uint16_t named_group,
 
 /**
  * @brief Get FFDHE group parameters
- * 
+ *
  * @param named_group The named group
  * @param p The prime modulus
  * @param g The generator
@@ -561,9 +574,15 @@ noxtls_return_t noxtls_dh_generate_key(const uint8_t *p, uint32_t p_len,
     priv_buf = (uint8_t*)NOXTLS_CALLOC(p_len, 1);
     g_padded = (uint8_t*)NOXTLS_CALLOC(p_len, 1);
     if ((p_minus_2 == NULL) || (priv_buf == NULL) || (g_padded == NULL)) {
-        if (p_minus_2 != NULL) { (void)noxtls_free(p_minus_2); }
-        if (priv_buf != NULL) { (void)noxtls_free(priv_buf); }
-        if (g_padded != NULL) { (void)noxtls_free(g_padded); }
+        if (p_minus_2 != NULL) {
+            (void)noxtls_free(p_minus_2);
+        }
+        if (priv_buf != NULL) {
+            (void)noxtls_free(priv_buf);
+        }
+        if (g_padded != NULL) {
+            (void)noxtls_free(g_padded);
+        }
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
     }
 

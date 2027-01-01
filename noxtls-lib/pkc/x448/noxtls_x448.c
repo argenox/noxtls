@@ -68,6 +68,7 @@ static const fe448_t x448_fe_p = { {
 #endif
 
 /**
+ * @internal
  * @brief Weak reduction: fold carries so every limb is < 2^28 + 16 (value unchanged mod p).
  * @param[in,out] a Field element.
  */
@@ -84,6 +85,7 @@ static void fe448_weak_reduce(fe448_t *a)
 }
 
 /**
+ * @internal
  * @brief Strong reduction to the canonical representative in [0, p) with limbs < 2^28.
  * @param[in,out] a Field element.
  */
@@ -112,7 +114,11 @@ static void fe448_strong_reduce(fe448_t *a)
     }
 }
 
-/** @brief r = 0. */
+/**
+ * @internal
+ * @brief r = 0.
+ * @param r R parameter.
+ */
 static void fe448_zero(fe448_t *r)
 {
     uint32_t i;
@@ -121,14 +127,24 @@ static void fe448_zero(fe448_t *r)
     }
 }
 
-/** @brief r = 1. */
+/**
+ * @internal
+ * @brief r = 1.
+ * @param r R parameter.
+ */
 static void fe448_one(fe448_t *r)
 {
     fe448_zero(r);
     r->v[0] = 1U;
 }
 
-/** @brief r = a + b mod p. */
+/**
+ * @internal
+ * @brief r = a + b mod p.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_add(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint32_t i;
@@ -138,7 +154,13 @@ static void fe448_add(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a - b mod p (computed as a + 2p - b so limbs never go negative). */
+/**
+ * @internal
+ * @brief r = a - b mod p (computed as a + 2p - b so limbs never go negative).
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_sub(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint32_t i;
@@ -148,7 +170,13 @@ static void fe448_sub(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a * b mod p (schoolbook 16x16 limbs, Solinas folding 2^448 = 2^224 + 1). */
+/**
+ * @internal
+ * @brief r = a * b mod p (schoolbook 16x16 limbs, Solinas folding 2^448 = 2^224 + 1).
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_mul(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint64_t c[X448_FE_WIDE_LIMBS];
@@ -192,13 +220,24 @@ static void fe448_mul(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a^2 mod p. */
+/**
+ * @internal
+ * @brief r = a^2 mod p.
+ * @param r R parameter.
+ * @param a A input.
+ */
 static void fe448_sqr(fe448_t *r, const fe448_t *a)
 {
     fe448_mul(r, a, a);
 }
 
-/** @brief r = a * c mod p for a small constant c < 2^17 (RFC 7748 a24). */
+/**
+ * @internal
+ * @brief r = a * c mod p for a small constant c < 2^17 (RFC 7748 a24).
+ * @param r R parameter.
+ * @param a A input.
+ * @param c C parameter.
+ */
 static void fe448_mul_small(fe448_t *r, const fe448_t *a, uint32_t c)
 {
     uint64_t carry = 0U;
@@ -216,7 +255,13 @@ static void fe448_mul_small(fe448_t *r, const fe448_t *a, uint32_t c)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a^(2^n) mod p (n >= 1 squarings). */
+/**
+ * @internal
+ * @brief r = a^(2^n) mod p (n >= 1 squarings).
+ * @param r R parameter.
+ * @param a A input.
+ * @param n N parameter.
+ */
 static void fe448_sqr_n(fe448_t *r, const fe448_t *a, uint32_t n)
 {
     uint32_t i;
@@ -227,12 +272,15 @@ static void fe448_sqr_n(fe448_t *r, const fe448_t *a, uint32_t n)
 }
 
 /**
+ * @internal
  * @brief r = a^(p-2) = a^-1 mod p (Fermat; 0 maps to 0).
  *
  * Fixed addition chain (453 squarings, 13 multiplications) for
  * p - 2 = 2^448 - 2^224 - 3 = ((2^223-1) * 2^223 + 2^222 - 1) * 4 + 1,
  * with x_k = a^(2^k - 1). The exponent is public; the sequence of operations
  * does not depend on @p a. Temporaries are wiped (secret ladder state).
+ * @param r R parameter.
+ * @param a A input.
  */
 static X448_NOINLINE void fe448_inv(fe448_t *r, const fe448_t *a)
 {
@@ -272,7 +320,12 @@ static X448_NOINLINE void fe448_inv(fe448_t *r, const fe448_t *a)
     noxtls_secure_zero(&t3, sizeof(t3));
 }
 
-/** @brief Canonical 56-byte little-endian encoding of a. */
+/**
+ * @internal
+ * @brief Canonical 56-byte little-endian encoding of a.
+ * @param out Output buffer or value.
+ * @param a A input.
+ */
 static void fe448_to_bytes(uint8_t out[NOXTLS_X448_FE_BYTES], const fe448_t *a)
 {
     fe448_t t = *a;
@@ -295,7 +348,12 @@ static void fe448_to_bytes(uint8_t out[NOXTLS_X448_FE_BYTES], const fe448_t *a)
     noxtls_secure_zero(&t, sizeof(t));
 }
 
-/** @brief Load a 56-byte little-endian value (any value < 2^448; reduced lazily). */
+/**
+ * @internal
+ * @brief Load a 56-byte little-endian value (any value < 2^448; reduced lazily).
+ * @param r R parameter.
+ * @param in Input buffer or value.
+ */
 static void fe448_from_bytes(fe448_t *r, const uint8_t in[NOXTLS_X448_FE_BYTES])
 {
     uint32_t i;
@@ -316,6 +374,7 @@ static void fe448_from_bytes(fe448_t *r, const uint8_t in[NOXTLS_X448_FE_BYTES])
 }
 
 /**
+ * @internal
  * @brief Constant-time conditional swap of two field elements (Montgomery ladder).
  * @param[in]     swap When 1, swap @p a and @p b; when 0, leave them unchanged.
  * @param[in,out] a First element.
@@ -333,6 +392,7 @@ static void fe448_cswap(uint32_t swap, fe448_t *a, fe448_t *b)
 }
 
 /**
+ * @internal
  * @brief X448 scalar multiplication (RFC 7748 section 5 Montgomery ladder).
  *
  * Dedicated constant-time GF(2^448 - 2^224 - 1) arithmetic on the stack (no
@@ -429,6 +489,7 @@ static noxtls_return_t x448_scalar_mult_core(const uint8_t *k,
 }
 
 /**
+ * @internal
  * @brief X448 scalar multiplication with a fail-closed output.
  * @param k Little-endian scalar (`NOXTLS_X448_KEY_SIZE` bytes).
  * @param u Little-endian u-coordinate of input point.
@@ -453,7 +514,6 @@ static noxtls_return_t x448_scalar_mult(const uint8_t *k,
 /**
  * @brief Applies RFC 7748 clamping to a 56-byte X448 scalar in place.
  * @param[in,out] k Little-endian scalar (`NOXTLS_X448_KEY_SIZE` bytes); no-op if NULL.
- * @return None.
  */
 void noxtls_x448_clamp_scalar(uint8_t *k)
 {
@@ -482,7 +542,9 @@ noxtls_return_t noxtls_x448_public_key(const uint8_t *private_key,
         0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
     };
-    if ((private_key == NULL) || (public_key == NULL)) { return NOXTLS_RETURN_NULL; }
+    if ((private_key == NULL) || (public_key == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
     return x448_scalar_mult(private_key, base_point, public_key);
 }
 
@@ -501,7 +563,9 @@ noxtls_return_t noxtls_x448_shared_secret(const uint8_t *private_key,
     uint32_t acc = 0U;
     uint32_t i = 0U;
 
-    if ((private_key == NULL) || (peer_public_key == NULL) || (shared_secret == NULL)) { return NOXTLS_RETURN_NULL; }
+    if ((private_key == NULL) || (peer_public_key == NULL) || (shared_secret == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
     rc = x448_scalar_mult(private_key, peer_public_key, shared_secret);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
@@ -528,7 +592,9 @@ noxtls_return_t noxtls_x448_generate_key(uint8_t *private_key,
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
-    if ((private_key == NULL) || (public_key == NULL)) { return NOXTLS_RETURN_NULL; }
+    if ((private_key == NULL) || (public_key == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
 
     /* Shared PKC CTR-DRBG (instantiated from noxtls_drbg_get_entropy() on first
      * use; a failed generate fails this call closed, wipes the output and drops

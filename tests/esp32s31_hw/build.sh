@@ -10,6 +10,7 @@ DL=$ROOT/components/nox-driver-lib
 S31=$DL/platforms/esp32s31
 TC=/c/Espressif/tools/riscv32-esp-elf/esp-15.2.0_20251204/riscv32-esp-elf/bin
 mkdir -p "$OUT"
+CFLAGS="-DNOXTLS_ESP32S31_ECC_PREFER_SW_FIXED_BASE=0 -DNOXTLS_ESP32S31_ECDSA_PREFER_SW_SIGN=0" \
 cmake -S "$NOXTLS" -B "$OUT/lib" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/riscv32-esp32s31-elf-gcc.cmake" \
   -DNOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL=ON -DNOXTLS_ESP32S31_DRIVER_DIR="$DL" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$OUT/lib" --target noxtls_hash noxtls_encryption noxtls_pkc noxtls_drbg noxtls_common

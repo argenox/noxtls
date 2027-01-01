@@ -83,9 +83,9 @@ void noxtls_md4_set_debug(uint8_t lvl)
  */
 noxtls_return_t noxtls_md4_init(noxtls_sha_ctx_t * ctx)
 {
-	if(ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
     
     ctx->algo = NOXTLS_HASH_MD4;
     
@@ -126,9 +126,9 @@ noxtls_return_t noxtls_md4_update(noxtls_sha_ctx_t * ctx, const uint8_t * input,
     uint32_t offset = 0U;
     uint32_t in_left = len;
 
-	if(ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
     if((input == NULL) || (in_left == 0U)) {
         return NOXTLS_RETURN_SUCCESS;
     }
@@ -188,18 +188,18 @@ noxtls_return_t noxtls_md4_update(noxtls_sha_ctx_t * ctx, const uint8_t * input,
  */
 noxtls_return_t noxtls_md4_round(noxtls_sha_ctx_t * ctx, const uint8_t * input)
 {
-	noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
-	uint32_t t = 0U;
-	uint32_t w[MD4_WORDS_PER_BLOCK] = {0};
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    uint32_t t = 0U;
+    uint32_t w[MD4_WORDS_PER_BLOCK] = {0};
 
     uint32_t A;
     uint32_t B;
     uint32_t C;
     uint32_t D = 0U;
     
-	if(ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}    
+    if(ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }    
     
     /* Copy the noxtls_message to the first 16 words (little-endian) */
     for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U) {
@@ -225,8 +225,7 @@ noxtls_return_t noxtls_md4_round(noxtls_sha_ctx_t * ctx, const uint8_t * input)
     }
     
     /* Round 1: F function */
-    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U)
-    {
+    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U) {
         uint32_t F = (uint32_t)(MD4_F(B, C, D));
         F = F + A + w[t];
         A = MD4_ROTL(F, md4_shift[t]);
@@ -246,8 +245,7 @@ noxtls_return_t noxtls_md4_round(noxtls_sha_ctx_t * ctx, const uint8_t * input)
     /* Round 2: G function */
     /* Word selection: 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15 */
     const uint32_t round2_words[MD4_WORDS_PER_BLOCK] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15};
-    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U)
-    {
+    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U) {
         uint32_t G = (uint32_t)(MD4_G(B, C, D));
         G = G + A + w[round2_words[t]] + MD4_ROUND2_CONST;  /* MD4 round 2 constant */
         A = MD4_ROTL(G, md4_shift[16U + t]);
@@ -267,8 +265,7 @@ noxtls_return_t noxtls_md4_round(noxtls_sha_ctx_t * ctx, const uint8_t * input)
     /* Round 3: H function */
     /* Word selection: 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 */
     const uint32_t round3_words[MD4_WORDS_PER_BLOCK] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
-    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U)
-    {
+    for(t = 0U; t < MD4_WORDS_PER_BLOCK; t += 1U) {
         uint32_t H = (uint32_t)(MD4_H(B, C, D));
         H = H + A + w[round3_words[t]] + MD4_ROUND3_CONST;  /* MD4 round 3 constant */
         A = MD4_ROTL(H, md4_shift[MD4_ROT_SHIFT_ROUND3_BASE + t]);
@@ -356,8 +353,7 @@ noxtls_return_t noxtls_md4_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
         return rc;
     }
 
-    for(i = 0U; i < (uint32_t)HASH_MD4_STATE_WORDS; i += 1U)
-    {
+    for(i = 0U; i < (uint32_t)HASH_MD4_STATE_WORDS; i += 1U) {
         hash[(i * 4U) + 3U] = (uint8_t)((ctx->u.md32.h[i] & 0xFF000000U) >> 24U);
         hash[(i * 4U) + 2U] = (uint8_t)((ctx->u.md32.h[i] & 0x00FF0000U) >> 16U);
         hash[(i * 4U) + 1U] = (uint8_t)((ctx->u.md32.h[i] & 0x0000FF00U) >> 8U);
@@ -397,7 +393,7 @@ noxtls_return_t noxtls_md4_verify(const uint8_t * data, uint32_t len, const uint
         (void)noxtls_print_data(expected, HASH_MD4_OUT_LEN);
     }
     /* Fail closed: a hashing error is never reported as a match. */
-    if((hrc == NOXTLS_RETURN_SUCCESS) && (memcmp(hash, expected, sizeof(hash)) == 0)) {
+    if((hrc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(hash, expected, sizeof(hash)) != 0)) {
         rc = NOXTLS_RETURN_SUCCESS;
     }
 

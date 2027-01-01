@@ -13,10 +13,10 @@
 * CONTACT: info@argenox.com
 *
 *
-* File:    noxtls_certificates.h
+* File:    certificates.h
 * Summary: NoxTLS Certificate Definitions
 *
-*/
+*****************************************************************************/
 
 /** @addtogroup noxtls_certs */
 /** @{ */
@@ -41,108 +41,130 @@ extern "C" {
 #define PEM_MAX_LINE_LEN_B64    48U
 
 /**
- * @brief Encode a DER certificate as PEM text with CERTIFICATE banners.
+ * @brief DER -> PEM ("CERTIFICATE" banners). @p out_max is the capacity of @p output including the NUL terminator; when the PEM text plus NUL does not fit, NOXTLS_RETURN_FAILED is returned and @p output is not written. *out_len receives the PEM length without the NUL.
  *
- * @details The Base64 body is wrapped at 64 characters per line. The DER is not parsed, so any byte
- *          string is accepted.
- *
- * @param[in] data DER bytes to encode. Not retained.
- * @param[in] length Length of data in bytes. Must be 1 or more.
- * @param[out] output Receives the PEM text followed by a NUL terminator. Caller-allocated.
- *         Must not overlap data.
- * @param[in] out_max Capacity of output in bytes, including the NUL terminator. Use
- *         noxtls_certificate_pem_buffer_size(length).
- * @param[out] out_len Receives the PEM text length in bytes, not counting the NUL
- *         terminator.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is
- *         NULL or length is 0. NOXTLS_RETURN_FAILED when the PEM text plus NUL does not fit
- *         in out_max or the Base64 encoder fails; output is then not written.
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[out] output Output buffer.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_certificate_der_to_pem_ex(const uint8_t *data, uint32_t length, uint8_t *output,
                                                  uint32_t out_max, uint32_t *out_len);
 /**
- * @brief Encode a DER PKCS#10 request as PEM text with CERTIFICATE REQUEST banners.
+ * @brief DER -> PEM ("CERTIFICATE REQUEST" banners); same contract as noxtls_certificate_der_to_pem_ex().
  *
- * @details Same contract as noxtls_certificate_der_to_pem_ex(). The request banners are longer than
- *          the certificate banners, so allow noxtls_certificate_pem_buffer_size(length) + 16 bytes.
- *
- * @param[in] data DER bytes to encode. Not retained.
- * @param[in] length Length of data in bytes. Must be 1 or more.
- * @param[out] output Receives the PEM text followed by a NUL terminator. Caller-allocated.
- *         Must not overlap data.
- * @param[in] out_max Capacity of output in bytes, including the NUL terminator.
- * @param[out] out_len Receives the PEM text length in bytes, not counting the NUL
- *         terminator.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is
- *         NULL or length is 0. NOXTLS_RETURN_FAILED when the PEM text plus NUL does not fit
- *         in out_max; output is then not written.
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[out] output Output buffer.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_csr_der_to_pem_ex(const uint8_t *data, uint32_t length, uint8_t *output,
                                          uint32_t out_max, uint32_t *out_len);
 /**
- * @brief Compute the buffer size that noxtls_certificate_der_to_pem_ex() needs.
+ * @brief Capacity (PEM text plus NUL) that noxtls_certificate_der_to_pem_ex() needs for @p length DER bytes; 0 when @p length is 0 or too large. PEM is not a fixed multiple of the DER size: short inputs need more than twice their length because of the banners.
  *
- * @details PEM is not a fixed multiple of the DER size: short inputs need more than twice their
- *          length because of the banner lines.
- *
- * @param[in] length DER length in bytes.
- * @return Required capacity in bytes (PEM text plus NUL terminator), or 0 when length is 0
- *         or the size does not fit in 32 bits.
+ * @param[in] length Length of the input data in bytes.
+ * @return Computed length or value, or 0 on error.
  */
 uint32_t noxtls_certificate_pem_buffer_size(uint32_t length);
 /**
- * @brief Encode a DER certificate as PEM without a capacity check (deprecated).
+ * @brief Legacy unbounded forms (deprecated): @p output must hold the complete PEM text plus NUL (noxtls_certificate_pem_buffer_size(length) bytes for certificates). Prefer the _ex variants, which enforce the capacity.
  *
- * @param[in] data DER bytes to encode. Not retained.
- * @param[in] length Length of data in bytes. Must be 1 or more.
- * @param[out] output Receives the PEM text followed by a NUL terminator. Caller-allocated.
- *         Must not overlap data.
- * @param[out] out_len Receives the PEM text length in bytes, not counting the NUL
- *         terminator.
- * @return Same codes as noxtls_certificate_der_to_pem_ex().
- * @warning The function cannot check the size of output. The buffer must hold
- *         noxtls_certificate_pem_buffer_size(length) bytes or the call writes past its end.
- *         Use noxtls_certificate_der_to_pem_ex() in new code.
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[out] output Output buffer.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_certificate_der_to_pem(const uint8_t * data, uint32_t length, uint8_t * output, uint32_t * out_len);
 /**
- * @brief Encode a DER PKCS#10 request as PEM without a capacity check (deprecated).
+ * @brief Handle CSR DER to PEM.
  *
- * @param[in] data DER bytes to encode. Not retained.
- * @param[in] length Length of data in bytes. Must be 1 or more.
- * @param[out] output Receives the PEM text followed by a NUL terminator. Caller-allocated.
- *         Must not overlap data.
- * @param[out] out_len Receives the PEM text length in bytes, not counting the NUL
- *         terminator.
- * @return Same codes as noxtls_csr_der_to_pem_ex().
- * @warning The function cannot check the size of output. Use noxtls_csr_der_to_pem_ex() in
- *         new code.
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[out] output Output buffer.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_csr_der_to_pem(const uint8_t *data, uint32_t length, uint8_t *output, uint32_t *out_len);
 /**
- * @brief Decode one PEM certificate to DER.
+ * @brief PEM -> DER. @p output must hold at least @p length bytes (decoded DER is always shorter).
  *
- * @details Only the first certificate is decoded: a bundle with several certificates is rejected
- *          because the text must end with a single end banner. The decoded bytes are not parsed as
- *          a certificate.
- *
- * @param[in] data PEM text. Must start with the line -----BEGIN CERTIFICATE----- (no
- *         leading white space or other text) and end with -----END CERTIFICATE-----;
- *         trailing white space after the end banner is ignored. A NUL terminator is not
- *         required.
- * @param[in] length Length of data in bytes.
- * @param[out] output Receives the DER bytes. Caller-allocated; must hold at least length
- *         bytes (the decoded DER is always shorter than the PEM text). Must not overlap
- *         data.
- * @param[out] out_len Receives the DER length in bytes.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is
- *         NULL or length is 0. NOXTLS_RETURN_BAD_DATA when a banner is missing or the
- *         Base64 body does not decode.
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[out] output Output buffer.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_certificate_pem_to_der(const uint8_t * data, uint32_t length, uint8_t * output, uint32_t * out_len);
+
+/** One PEM block located by noxtls_pem_next(); all pointers reference the scanned buffer. */
+typedef struct
+{
+    const uint8_t *label;   /* text between "-----BEGIN " and "-----" (not NUL-terminated) */
+    uint32_t label_len;
+    const uint8_t *body;    /* octets between the BEGIN line and the END line, headers included */
+    uint32_t body_len;
+} noxtls_pem_block_t;
+
+/**
+ * @brief Find the next PEM block at or after *offset (text around blocks is ignored) and move *offset past it.
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] length Length of the input data in bytes.
+ * @param[in,out] offset Offset.
+ * @param[in,out] block Block.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_FAILED when no further block exists; NOXTLS_RETURN_BAD_DATA for a BEGIN line without a matching END line (*offset then moves past that BEGIN line); NOXTLS_RETURN_NULL.
+ */
+noxtls_return_t noxtls_pem_next(const uint8_t *data, uint32_t length, uint32_t *offset, noxtls_pem_block_t *block);
+/**
+ * @brief 1 when the label of @p block equals the NUL-terminated @p label.
+ *
+ * @param[in] block Block.
+ * @param[in] label Label.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+int noxtls_pem_label_is(const noxtls_pem_block_t *block, const uint8_t *label);
+/**
+ * @brief Base64-decode the body of @p block. Blocks with RFC 1421 headers (legacy encrypted PEM) are rejected with NOXTLS_RETURN_NOT_SUPPORTED. @p out_max of block->body_len always suffices.
+ *
+ * @param[in] block Block.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_pem_decode(const noxtls_pem_block_t *block, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+/**
+ * @brief DER -> PEM with the NUL-terminated @p label (at most 40 characters), 64 characters per line, ending with a newline and a NUL. *out_len excludes the NUL. NOXTLS_RETURN_FAILED when @p out_max is too small (nothing is written).
+ *
+ * @param[in] label Label.
+ * @param[in] der Input data buffer.
+ * @param[in] der_len Length in bytes.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_pem_encode(const uint8_t *label, const uint8_t *der, uint32_t der_len,
+                                  uint8_t *out, uint32_t out_max, uint32_t *out_len);
+/**
+ * @brief Capacity (including NUL) that noxtls_pem_encode() needs; 0 on invalid sizes.
+ *
+ * @param[in] label_len Label length.
+ * @param[in] der_len Length in bytes.
+ * @return Computed length or value, or 0 on error.
+ */
+uint32_t noxtls_pem_buffer_size(uint32_t label_len, uint32_t der_len);
 
 #ifdef __cplusplus
 }
 #endif
 
 #endif
+
+/** @} */

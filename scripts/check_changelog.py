@@ -42,7 +42,7 @@ if valid != sorted(valid, key=version_key, reverse=True):
     errors.append("releases[] is not ordered newest first")
 
 # From 0.3.15 on, every release carries the quality-record fields used by
-# release packaging (noxtls-oem) and an ISO date.
+# commercial release packaging and an ISO date.
 QUALITY_FROM = (0, 3, 15)
 QUALITY_FIELDS = ("summary", "anomalies", "resolved", "security", "security_recommendations")
 for rel in releases:

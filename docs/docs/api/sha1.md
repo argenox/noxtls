@@ -102,13 +102,13 @@ int main(void)
 void noxtls_sha1_set_debug(uint8_t lvl);
 ```
 
-Set the debug trace level of the SHA-1 module.
-
-The level is one process-wide variable with no locking. A level above 0 prints internal state (padded blocks, chaining values, digests) through noxtls_debug_printf, so it can expose the data being hashed. Leave it at 0 in production builds.
+Set the debug level
 
 **Parameters:**
 
-- `lvl` (in): 0 disables tracing (default). Any non-zero value enables it.
+- `lvl` (in): The debug level.
+
+**Returns:** void
 
 ### `noxtls_sha1_init`
 
@@ -116,16 +116,14 @@ The level is one process-wide variable with no locking. A level above 0 prints i
 noxtls_return_t noxtls_sha1_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo);
 ```
 
-Start a new SHA-1 computation (FIPS 180-4).
-
-Loads the initial chaining value and clears the block buffer. Call it again to reuse the context for another message.
+Initialize the SHA1 context
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
-- `algo` (in): Must be NOXTLS_HASH_SHA1.
+- `ctx` (in): The SHA1 context to initialize.
+- `algo` (in): The algorithm to use.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL. NOXTLS_RETURN_INVALID_ALGORITHM if algo is not NOXTLS_HASH_SHA1.
+**Returns:** The return value.
 
 ### `noxtls_sha1_update`
 
@@ -133,17 +131,15 @@ Loads the initial chaining value and clears the block buffer. Call it again to r
 noxtls_return_t noxtls_sha1_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into a SHA-1 computation.
-
-May be called any number of times between noxtls_sha1_init and noxtls_sha1_finish. Bytes that do not fill a 64-byte block are buffered in the context.
+Update the SHA1 context
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_sha1_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. Must not be NULL, even when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed.
+- `ctx` (in): The SHA1 context to update.
+- `data` (in): The input data to update.
+- `len` (in): The length of the input data.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or data is NULL. Another code if the block function fails.
+**Returns:** The return value.
 
 ### `noxtls_sha1_finish`
 
@@ -151,32 +147,21 @@ May be called any number of times between noxtls_sha1_init and noxtls_sha1_finis
 noxtls_return_t noxtls_sha1_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 ```
 
-Pad the message, finish the SHA-1 computation and write the digest.
-
-After this call the context must be initialised again before it is reused. If the final block processing fails, the output buffer and the context are zeroed.
-
-**Parameters:**
-
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives HASH_SHA1_OUT_LEN (20) bytes. Caller-allocated. Must not be NULL.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_FAILED or the block function error if the computation fails.
-
 ### `noxtls_sha1_verify`
 
 ```c
 noxtls_return_t noxtls_sha1_verify(const uint8_t * data, uint32_t len, const uint8_t * expected);
 ```
 
-Hash a buffer with SHA-1 in one call and compare the result with an expected digest.
+Takes data and verifies it matches a SHA1 Digest
 
-The comparison is constant time (noxtls_ct_equal).
+this function must be called
 
 **Parameters:**
 
-- `data` (in): Message bytes, len readable bytes. Must not be NULL, even when len is 0.
-- `len` (in): Number of bytes in data.
-- `expected` (in): Expected digest, HASH_SHA1_OUT_LEN (20) readable bytes. Must not be NULL.
+- `data` (in): is the data to hash
+- `len` (in): is the length of the data
+- `expected` (in): is the expected SHA1 digest
 
-**Returns:** NOXTLS_RETURN_SUCCESS if the digests are equal. NOXTLS_RETURN_NULL if expected or data is NULL. NOXTLS_RETURN_FAILED if the digests differ.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, noxtls_return_t otherwise
 

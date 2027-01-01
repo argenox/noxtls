@@ -187,15 +187,17 @@ cmake --build build --config Release
 
 Set `NOXTLS_SIDECHANNEL_PROFILE` to tune timing-side-channel behavior:
 
-- `performance`: keeps legacy comparison behavior (opt-in).
-- `balanced` (default): enables constant-time secret comparisons for protocol verification/tag checks.
-- `balanced` also selects the table-free constant-time software AES core (`NOXTLS_AES_CONSTANT_TIME=1`); `performance` keeps the faster T-table core.
-- `constant_time_strict`: `balanced` plus constant-time GHASH (`NOXTLS_GCM_TABLE_BITS=0`) and constant-time S-box access for ARIA, Camellia and RC4 (`NOXTLS_LEGACY_CIPHER_CONSTANT_TIME=1`).
+- `performance`: disables constant-time comparisons (`NOXTLS_CT_COMPARE=0`), legacy cipher table scans, and ECC coordinate randomization (opt-in).
+- `balanced` *(default)*: enables constant-time secret comparisons, constant-time legacy cipher S-box scans, and ECC coordinate randomization.
+- `constant_time_strict`: compile-time-enforced `NOXTLS_CT_COMPARE=1`, `NOXTLS_ECC_RANDOMIZE_COORDINATES=1`, and `NOXTLS_LEGACY_CIPHER_CONSTANT_TIME=1`.
+- Table-based software AES (`NOXTLS_AES_CONSTANT_TIME=0`) and 4-bit GHASH (`NOXTLS_GCM_TABLE_BITS=4`) are the defaults under every profile; pass `-DNOXTLS_AES_CONSTANT_TIME=1 -DNOXTLS_GCM_TABLE_BITS=0` in `CMAKE_C_FLAGS` to opt in to the table-free constant-time software AES and GHASH cores.
 
 Example:
 
 ```bash
-cmake -S . -B build -D NOXTLS_SIDECHANNEL_PROFILE=constant_time_strict -D BUILD_APPLICATIONS=OFF
+cmake -S . -B build -D NOXTLS_SIDECHANNEL_PROFILE=constant_time_strict \
+  -D CMAKE_C_FLAGS="-DNOXTLS_AES_CONSTANT_TIME=1 -DNOXTLS_GCM_TABLE_BITS=0" \
+  -D BUILD_APPLICATIONS=OFF
 cmake --build build --config Release
 ```
 

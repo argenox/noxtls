@@ -41,6 +41,11 @@
 
 /**
  * @brief Bytes remaining between cursor and one-past-end (same object).
+ * @internal
+ *
+ * @param[in] ptr Ptr.
+ * @param[in] end Pointer one past the end of the input buffer.
+ * @return Computed length or value, or 0 on error.
  */
 static size_t asn1_bytes_remaining(const uint8_t *ptr, const uint8_t *end)
 {
@@ -57,7 +62,7 @@ static size_t asn1_bytes_remaining(const uint8_t *ptr, const uint8_t *end)
     return (size_t)(end_addr - start_addr);
 }
 
-/**
+/*
  * @brief Parse one ASN.1 TLV at @p data and advance the cursor (debug helper).
  * @param[in,out] data  Current parse position; updated to end of this TLV on success.
  * @param[in] end       One past the last valid byte of the DER buffer.
@@ -65,13 +70,13 @@ static size_t asn1_bytes_remaining(const uint8_t *ptr, const uint8_t *end)
  */
 static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end);
 
-/**
+/*
  * @brief Print a human-readable universal tag name (debug helper).
  * @param[in] type Universal tag number (`ASN1_TAG_*`).
  */
 static void print_tag_type(uint8_t type);
 
-/**
+/*
  * @brief Dispatch TLV value decoding by universal tag (debug helper).
  * @param[in] type      Universal tag number.
  * @param[in,out] data  Value bytes; advanced by @p len on exit for primitive types.
@@ -79,7 +84,7 @@ static void print_tag_type(uint8_t type);
  */
 static void parse_tag(uint8_t type, const uint8_t ** data, uint32_t len);
 
-/**
+/*
  * @brief Walk the OID name table and print labels for a dotted OID string (debug helper).
  * @param[in,out] oid  Dotted decimal OID (modified in place by `strtok`).
  */
@@ -89,8 +94,9 @@ static void noxtls_asn1_find_oid(uint8_t * oid);
 
 /**
  * @brief Parse and pretty-print ASN.1 DER from a buffer (debug helper).
- * @param[in] data  Start of DER-encoded data.
- * @param[in] len   Number of bytes in @p data.
+ *
+ * @param[in] data Start of DER-encoded data.
+ * @param[in] len Number of bytes in @p data.
  * @return 0 if the buffer parsed without error; 1 on failure or invalid input.
  */
 /* Public API (asn1.h); also referenced from certificates.c (Rule 8.7). */
@@ -106,8 +112,7 @@ uint32_t noxtls_parse_der(const uint8_t * data, uint32_t len)
 
     uint32_t result = 0U;
 
-    while((ptr != end) && (result == 0U))
-    {
+    while((ptr != end) && (result == 0U)) {
         result = noxtls_parse_tag(&ptr, end);
     }
 
@@ -125,6 +130,14 @@ uint32_t noxtls_parse_der(const uint8_t * data, uint32_t len)
 /* Iterative TLV walk (siblings and constructed contents); avoids Rule 17.2 recursion. */
 #define ASN1_MAX_CONTAINER_DEPTH 32U
 
+/**
+ * @brief Parse one ASN.1 TLV at @p data and advance the cursor (debug helper).
+ * @internal
+ *
+ * @param[in,out] data Current parse position; updated to end of this TLV on success.
+ * @param[in] end One past the last valid byte of the DER buffer.
+ * @return 0 on success; 1 on parse error or truncated input.
+ */
 static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
 {
     const uint8_t * ends[ASN1_MAX_CONTAINER_DEPTH];
@@ -138,8 +151,7 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
     ptr = *data;
     ends[0] = end;
 
-    while((ptr != NULL) && ((uintptr_t)ptr < (uintptr_t)end))
-    {
+    while((ptr != NULL) && ((uintptr_t)ptr < (uintptr_t)end)) {
         uint8_t tag_byte = *ptr;
         uint8_t tag_class = (uint8_t)(tag_byte & 0xC0U);
         uint8_t is_constructed = ((tag_byte & 0x20U) != 0U) ? 1U : 0U;
@@ -160,8 +172,7 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
             return 1U;
         }
 
-        if((*ptr & 0x80U) != 0U)
-        {
+        if((*ptr & 0x80U) != 0U) {
             /* Definite long form (X.690 10.1: minimal octets, no leading 0x00, value >= 128). */
             uint8_t length = (uint8_t)GET_LENGTH(*ptr);
             int32_t i = 0;
@@ -172,8 +183,7 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
             if(*ptr == 0x00U) {
                 return 1U;
             }
-            for(i = (int32_t)length - 1; i >= 0; i -= 1)
-            {
+            for(i = (int32_t)length - 1; i >= 0; i -= 1) {
                 uint8_t val = (uint8_t)(*ptr);
                 ptr = &ptr[1];
                 NOXTLS_ASN1_PRINTF("\tval[%d]: %x\n", (int)i, val);
@@ -199,9 +209,7 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
             if(data_length < 0x80U) {
                 return 1U;
             }
-        }
-        else
-        {
+        } else {
             /* Short form */
             {
                 uint8_t short_len = (uint8_t)GET_LENGTH(*ptr);
@@ -245,14 +253,15 @@ static uint32_t noxtls_parse_tag(const uint8_t ** data, const uint8_t * end)
 
 /**
  * @brief Print an INTEGER value when it fits in 32 bits (debug helper).
- * @param[in] data  Pointer to big-endian integer bytes (not advanced).
- * @param[in] len   Length of the integer value in bytes (must be <= 4 to print).
+ * @internal
+ *
+ * @param[in] data Pointer to big-endian integer bytes (not advanced).
+ * @param[in] len Length of the integer value in bytes (must be <= 4 to print).
  */
 /* File-local debug helper; stdio via NOXTLS_ASN1_PRINTF is intentional. */
 static void noxtls_asn1_decode_integer(const uint8_t * const * data, uint32_t len)
 {
-    if(len <= 4U)
-    {
+    if(len <= 4U) {
         const uint8_t * ptr = *data;
         uint32_t val = 0U;
         uint32_t i = 0U;
@@ -276,8 +285,10 @@ static void noxtls_asn1_decode_integer(const uint8_t * const * data, uint32_t le
 
 /**
  * @brief Print BIT STRING length (debug helper; does not dump bits).
- * @param[in] data  BIT STRING contents (unused).
- * @param[in] len   Length of the BIT STRING value in bytes.
+ * @internal
+ *
+ * @param[in] data BIT STRING contents (unused).
+ * @param[in] len Length of the BIT STRING value in bytes.
  */
 static void noxtls_asn1_decode_bitstring(const uint8_t * const * data, uint32_t len)
 {
@@ -287,9 +298,10 @@ static void noxtls_asn1_decode_bitstring(const uint8_t * const * data, uint32_t 
 
 /**
  * @brief Decode OBJECT IDENTIFIER contents to dotted decimal and print (debug helper).
+ * @internal
  *
- * @param[in] data  Pointer to DER OID body bytes (first/subsequent arc encoding).
- * @param[in] len   Length of the OID value field in bytes.
+ * @param[in] data Pointer to DER OID body bytes (first/subsequent arc encoding).
+ * @param[in] len Length of the OID value field in bytes.
  */
 static void noxtls_asn1_decode_obj_ident(const uint8_t * const * data, uint32_t len)
 {
@@ -306,16 +318,14 @@ static void noxtls_asn1_decode_obj_ident(const uint8_t * const * data, uint32_t 
     uint8_t obj_ident_cnt = 0U;
 
     const uint8_t * ptr = *data;
-    for(i = 0U; i < len; i += 1U)
-    {
+    for(i = 0U; i < len; i += 1U) {
         if(i != 0U) {
             if((ptr[i] & 0x80U) != 0U) {
                 /* Multiple byte OIDs numbers */
                 uint32_t val = 0U;
                 val |= (uint32_t)(ptr[i] & 0x7FU);
 
-                for(j = 1; j < 4; j += 1)
-                {
+                for(j = 1; j < 4; j += 1) {
                     if((i + (uint32_t)j) >= len) {
                         return;
                     }
@@ -370,8 +380,7 @@ static void noxtls_asn1_decode_obj_ident(const uint8_t * const * data, uint32_t 
                            (unsigned long)obj_ident_vals[i]);
         }
     }
-    for(i = 1U; i < obj_ident_cnt; i += 1U)
-    {
+    for(i = 1U; i < obj_ident_cnt; i += 1U) {
         size_t off = (size_t)noxtls_u8_strlen(oid_str);
         if(off < (size_t)sizeof(oid_str)) {
             (void)snprintf(&oid_str[off], (sizeof(oid_str) - off), ".%lu",
@@ -386,14 +395,13 @@ static void noxtls_asn1_decode_obj_ident(const uint8_t * const * data, uint32_t 
 #endif /* NOXTLS_ASN1_DEBUG */
 }
 
+#if NOXTLS_ASN1_DEBUG
 /**
  * @brief Find an OID in the OID table and print the name.
+ * @internal
  *
- * @param[in] oid  OID string to search for.
- *
- * @return void
+ * @param[in] oid OID string to search for.
  */
-#if NOXTLS_ASN1_DEBUG
 /* strtok requires mutable uint8_t *; signedness of plain char is not relied upon. */
 static void noxtls_asn1_find_oid(uint8_t * oid)
 {
@@ -408,20 +416,16 @@ static void noxtls_asn1_find_oid(uint8_t * oid)
     pch = strtok(oid, ".");
 #endif
 
-    while(pch != NULL)
-    {
+    while(pch != NULL) {
         id = (uint32_t) strtoul(pch, NULL, 10);
 
-        while(oid_ptr != NULL)
-        {
+        while(oid_ptr != NULL) {
             if((oid_ptr->id == 0U) &&
                     (oid_ptr->name == NULL) &&
-                    (oid_ptr->items == NULL))
-            {
+                    (oid_ptr->items == NULL)) {
                 break;
             }
-            if(oid_ptr->id == id)
-            {
+            if(oid_ptr->id == id) {
                 if(oid_ptr->name != NULL) {
                     NOXTLS_ASN1_PRINTF("%s ", oid_ptr->name);
                 }
@@ -441,9 +445,7 @@ static void noxtls_asn1_find_oid(uint8_t * oid)
 #else
             pch = strtok(NULL, ".");
 #endif
-        }
-        else
-        {
+        } else {
             break;
         }
     }
@@ -452,9 +454,10 @@ static void noxtls_asn1_find_oid(uint8_t * oid)
 
 /**
  * @brief Print PrintableString or IA5String contents (debug helper).
+ * @internal
  *
- * @param[in] data  Pointer to string bytes.
- * @param[in] len   Length of the string value in bytes.
+ * @param[in] data Pointer to string bytes.
+ * @param[in] len Length of the string value in bytes.
  */
 static void noxtls_asn1_decode_print_string(const uint8_t * const * data, uint32_t len)
 {
@@ -466,8 +469,7 @@ static void noxtls_asn1_decode_print_string(const uint8_t * const * data, uint32
     const uint8_t * ptr = *data;
 
     NOXTLS_ASN1_PRINTF("\tString: ");
-    for(i = 0U; i < len; i += 1U)
-    {
+    for(i = 0U; i < len; i += 1U) {
         NOXTLS_ASN1_PRINTF("%c", ptr[i]);
     }
 
@@ -477,11 +479,11 @@ static void noxtls_asn1_decode_print_string(const uint8_t * const * data, uint32
 
 /**
  * @brief Parse a tag and dispatch to the appropriate handler.
+ * @internal
  *
- * @param[in] type  Tag type.
- * @param[in,out] data  Value bytes; advanced by @p len on exit for primitive types.
- * @param[in] len       Length of the TLV value field.
- * @return void
+ * @param[in] type Tag type.
+ * @param[in,out] data Value bytes; advanced by @p len on exit for primitive types.
+ * @param[in] len Length of the TLV value field.
  */
 /* Cursor advances by TLV length; extent established by caller after length check. */
 static void parse_tag(uint8_t type, const uint8_t ** data, uint32_t len)
@@ -525,16 +527,15 @@ static void parse_tag(uint8_t type, const uint8_t ** data, uint32_t len)
 
 }
 
-/** 
+/**
  * @brief Print a human-readable universal tag name (debug helper).
+ * @internal
  *
  * @param[in] type Universal tag number (`ASN1_TAG_*`).
- * @return void
  */
 static void print_tag_type(uint8_t type)
 {
-    switch(type)
-    {
+    switch(type) {
     case ASN1_TAG_EOC:
         NOXTLS_ASN1_PRINTF("Type: ASN1_TAG_EOC\n");
         break;
@@ -604,8 +605,15 @@ static void print_tag_type(uint8_t type)
 /* ========== ASN.1 DER encode API ========== */
 
 /**
- * Copy @p n bytes to @p dst[@p off] when the write fits in @p dst_max.
- * Centralizes bounds proof for Mandatory Rule 21.18 on encode paths.
+ * @brief Copy @p n bytes to @p dst[@p off] when the write fits in @p dst_max. Centralizes bounds proof for Mandatory Rule 21.18 on encode paths.
+ * @internal
+ *
+ * @param[out] dst Output buffer.
+ * @param[in] dst_max Maximum capacity of the output buffer in bytes.
+ * @param[in] off Off.
+ * @param[in] src Input data buffer.
+ * @param[in] n N.
+ * @return Computed length or value, or 0 on error.
  */
 static uint32_t asn1_write_bytes(uint8_t *dst, uint32_t dst_max, uint32_t off,
                                  const uint8_t *src, uint32_t n)
@@ -626,8 +634,9 @@ static uint32_t asn1_write_bytes(uint8_t *dst, uint32_t dst_max, uint32_t off,
 /**
  * @brief Encode a DER definite length field into @p out.
  *
- * @param[out] out  Output buffer (at least 5 bytes for longest form).
- * @param[in] len   Content length to encode.
+ * @param[out] out Output buffer (at least 5 bytes for longest form).
+ * @param[in] out_max Maximum capacity of the output buffer in bytes.
+ * @param[in] len Content length to encode.
  * @return Number of length bytes written (1–4), or 0 if @p len exceeds encodable range.
  */
 /* Indexed writes into caller buffer; out must have room for the chosen length form. */
@@ -676,10 +685,10 @@ uint32_t noxtls_asn1_put_length(uint8_t *out, uint32_t out_max, uint32_t len)
 /**
  * @brief Encode a DER INTEGER from a big-endian magnitude buffer.
  *
- * @param[out] out        Output buffer for tag, length, and value.
- * @param[in] out_max     Size of @p out.
- * @param[in] value       Big-endian integer bytes (leading zeros stripped).
- * @param[in] value_len   Length of @p value.
+ * @param[out] out Output buffer for tag, length, and value.
+ * @param[in] out_max Size of @p out.
+ * @param[in] int_be Int be.
+ * @param[in] int_be_len Int be length.
  * @return Total bytes written, or 0 if @p out is too small or arguments are invalid.
  */
 uint32_t noxtls_asn1_put_integer(uint8_t *out, uint32_t out_max, const uint8_t *int_be, uint32_t int_be_len)
@@ -726,10 +735,10 @@ uint32_t noxtls_asn1_put_integer(uint8_t *out, uint32_t out_max, const uint8_t *
 /**
  * @brief Encode a constructed SEQUENCE (tag 0x30) wrapping @p contents.
  *
- * @param[out] out            Output buffer.
- * @param[in] out_max         Size of @p out.
- * @param[in] contents        Pre-encoded child TLV bytes (may be NULL if @p contents_len is 0).
- * @param[in] contents_len    Length of @p contents.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] contents Pre-encoded child TLV bytes (may be NULL if @p contents_len is 0).
+ * @param[in] contents_len Length of @p contents.
  * @return Total bytes written, or 0 on buffer overflow or invalid arguments.
  */
 uint32_t noxtls_asn1_put_sequence(uint8_t *out, uint32_t out_max, const uint8_t *contents, uint32_t contents_len)
@@ -760,10 +769,10 @@ uint32_t noxtls_asn1_put_sequence(uint8_t *out, uint32_t out_max, const uint8_t 
 /**
  * @brief Encode OBJECT IDENTIFIER (tag 0x06) from raw DER OID body bytes.
  *
- * @param[out] out      Output buffer.
- * @param[in] out_max   Size of @p out.
- * @param[in] oid       OID value octets (already DER-encoded arcs, without tag/length).
- * @param[in] oid_len   Length of @p oid.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] oid_bytes OID bytes.
+ * @param[in] oid_bytes_len OID bytes length.
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_oid_raw(uint8_t *out, uint32_t out_max, const uint8_t *oid_bytes, uint32_t oid_bytes_len)
@@ -789,10 +798,10 @@ uint32_t noxtls_asn1_put_oid_raw(uint8_t *out, uint32_t out_max, const uint8_t *
 /**
  * @brief Encode BIT STRING (tag 0x03) with zero unused bits prefix.
  *
- * @param[out] out        Output buffer.
- * @param[in] out_max     Size of @p out.
- * @param[in] data        Bit string payload (may be NULL if @p data_len is 0).
- * @param[in] data_len    Length of @p data in bytes.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] data Bit string payload (may be NULL if @p data_len is 0).
+ * @param[in] data_len Length of @p data in bytes.
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_bit_string(uint8_t *out, uint32_t out_max, const uint8_t *data, uint32_t data_len)
@@ -823,9 +832,9 @@ uint32_t noxtls_asn1_put_bit_string(uint8_t *out, uint32_t out_max, const uint8_
 /**
  * @brief Encode UTCTime (tag 0x17) from an ASN.1 time string.
  *
- * @param[out] out        Output buffer.
- * @param[in] out_max     Size of @p out.
- * @param[in] time_str    UTCTime text, typically 13 bytes (`YYMMDDHHMMSSZ`).
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] time_str UTCTime text, typically 13 bytes (`YYMMDDHHMMSSZ`).
  * @return Total bytes written, or 0 if @p time_str is empty, too long, or buffer is small.
  */
 uint32_t noxtls_asn1_put_utc_time(uint8_t *out, uint32_t out_max, const uint8_t *time_str)
@@ -859,11 +868,11 @@ uint32_t noxtls_asn1_put_utc_time(uint8_t *out, uint32_t out_max, const uint8_t 
 /**
  * @brief Encode a context-specific constructed EXPLICIT wrapper `[tag_no]`.
  *
- * @param[out] out            Output buffer.
- * @param[in] out_max         Size of @p out.
- * @param[in] tag_no          Context tag number (0–31).
- * @param[in] contents        Wrapped TLV bytes (may be NULL if @p contents_len is 0).
- * @param[in] contents_len    Length of @p contents.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] tag_no Context tag number (0–31).
+ * @param[in] contents Wrapped TLV bytes (may be NULL if @p contents_len is 0).
+ * @param[in] contents_len Length of @p contents.
  * @return Total bytes written, or 0 if @p tag_no > 31 or buffer is too small.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
@@ -896,10 +905,10 @@ uint32_t noxtls_asn1_put_explicit(uint8_t *out, uint32_t out_max, uint8_t tag_no
 /**
  * @brief Encode OCTET STRING (tag 0x04).
  *
- * @param[out] out        Output buffer.
- * @param[in] out_max     Size of @p out.
- * @param[in] data        Raw octets (may be NULL if @p data_len is 0).
- * @param[in] data_len    Length of @p data.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] data Raw octets (may be NULL if @p data_len is 0).
+ * @param[in] data_len Length of @p data.
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_octet_string(uint8_t *out, uint32_t out_max, const uint8_t *data, uint32_t data_len)
@@ -927,10 +936,10 @@ uint32_t noxtls_asn1_put_octet_string(uint8_t *out, uint32_t out_max, const uint
 /**
  * @brief Encode a constructed SET (tag 0x31) wrapping @p contents.
  *
- * @param[out] out            Output buffer.
- * @param[in] out_max         Size of @p out.
- * @param[in] contents        Pre-encoded member TLV bytes (may be NULL if @p contents_len is 0).
- * @param[in] contents_len    Length of @p contents.
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] contents Pre-encoded member TLV bytes (may be NULL if @p contents_len is 0).
+ * @param[in] contents_len Length of @p contents.
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_set(uint8_t *out, uint32_t out_max, const uint8_t *contents, uint32_t contents_len)
@@ -956,11 +965,11 @@ uint32_t noxtls_asn1_put_set(uint8_t *out, uint32_t out_max, const uint8_t *cont
 }
 
 /**
- * @brief Encode PrintableString (tag 0x13) from a NUL-terminated C string
- *.
- * @param[out] out      Output buffer.
- * @param[in] out_max   Size of @p out.
- * @param[in] str       PrintableString characters (not NUL-terminated in DER).
+ * @brief Encode PrintableString (tag 0x13) from a NUL-terminated C string.
+ *
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] str PrintableString characters (not NUL-terminated in DER).
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_printable_string(uint8_t *out, uint32_t out_max, const uint8_t *str)
@@ -990,9 +999,9 @@ uint32_t noxtls_asn1_put_printable_string(uint8_t *out, uint32_t out_max, const 
 /**
  * @brief Encode IA5String (tag 0x16) from a NUL-terminated C string.
  *
- * @param[out] out      Output buffer.
- * @param[in] out_max   Size of @p out.
- * @param[in] str       IA5 characters (not NUL-terminated in DER).
+ * @param[out] out Output buffer.
+ * @param[in] out_max Size of @p out.
+ * @param[in] str IA5 characters (not NUL-terminated in DER).
  * @return Total bytes written, or 0 on error.
  */
 uint32_t noxtls_asn1_put_ia5_string(uint8_t *out, uint32_t out_max, const uint8_t *str)

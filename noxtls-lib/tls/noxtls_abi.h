@@ -33,29 +33,29 @@
  * A translation unit that embeds a NoxTLS context must be compiled against the
  * same headers and layout configuration as the library, or the two disagree
  * about field offsets. Every translation unit that includes noxtls_tls_common.h
- * therefore references one symbol, noxtls_abi_<layout>_<knobs>, and the library
+ * therefore references one symbol, `noxtls_abi_<layout>_<knobs>`, and the library
  * defines it (common/noxtls_abi.c). A mismatched consumer fails to link with
- * "undefined reference to noxtls_abi_<layout>_<knobs>".
+ * "undefined reference to `noxtls_abi_<layout>_<knobs>`".
  *
- * - <layout> is NOXTLS_ABI_LAYOUT_ID, 8 hexadecimal digits that the NoxTLS CMake
+ * - `<layout>` is NOXTLS_ABI_LAYOUT_ID, 8 hexadecimal digits that the NoxTLS CMake
  *   build computes from the content of the NoxTLS headers and the sizes of
  *   tls_context_t, dtls_context_t, tls13_context_t, tls12_context_t and
  *   noxtls_connection_memory_t under the library's own flags
  *   (cmake/noxtls_abi.cmake), and gives to its targets and their consumers.
- * - <knobs> is 4 hexadecimal digits over NOXTLS_ABI_REVISION and the layout
+ * - `<knobs>` is 4 hexadecimal digits over NOXTLS_ABI_REVISION and the layout
  *   knobs below as this translation unit sees them, which catch a consumer
  *   compiled with different record, workspace, feature or static-memory
  *   settings. Raise NOXTLS_ABI_REVISION with a public context change, for
  *   builds without CMake.
  *
- * The library also defines noxtls_abi_<knobs>, which a consumer without
+ * The library also defines `noxtls_abi_<knobs>`, which a consumer without
  * NOXTLS_ABI_LAYOUT_ID references, so a build outside CMake links when its
  * knobs match.
  * NOXTLS_ABI_NO_REFERENCE omits the reference (a build-time probe uses it).
  */
 
 /** Revision of the public context layout; raise it with any change to one. */
-#define NOXTLS_ABI_REVISION 3U
+#define NOXTLS_ABI_REVISION 9U
 
 /* The knob fingerprint is a weighted sum of terms, which #if evaluates in
  * uintmax_t without overflow. */
@@ -263,6 +263,33 @@
 #else
 #define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_ECJPAKE 0U
 #endif
+#if defined(NOXTLS_FEATURE_TLS_APP_CALLBACKS)
+#if (NOXTLS_FEATURE_TLS_APP_CALLBACKS) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_APP_CALLBACKS 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_APP_CALLBACKS 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_APP_CALLBACKS 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS12_PSK)
+#if (NOXTLS_FEATURE_TLS12_PSK) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_PSK 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_PSK 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_PSK 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_PSK_CALLBACK)
+#if (NOXTLS_FEATURE_TLS13_PSK_CALLBACK) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_PSK_CALLBACK 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_PSK_CALLBACK 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_PSK_CALLBACK 0U
+#endif
 #if defined(NOXTLS_FEATURE_TLS_CLIENT)
 #if (NOXTLS_FEATURE_TLS_CLIENT) != 0
 #define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CLIENT 1U
@@ -344,6 +371,15 @@
 #else
 #define NOXTLS_ABI_K_NOXTLS_FEATURE_FALCON 0U
 #endif
+#if defined(NOXTLS_FEATURE_KEYLOG)
+#if (NOXTLS_FEATURE_KEYLOG) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_KEYLOG 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_KEYLOG 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_KEYLOG 0U
+#endif
 #if defined(NOXTLS_TLS13_SELECTED_PSK_IDENTITY_MAX)
 #define NOXTLS_ABI_K_NOXTLS_TLS13_SELECTED_PSK_IDENTITY_MAX ((NOXTLS_TLS13_SELECTED_PSK_IDENTITY_MAX) + 1U)
 #else
@@ -357,6 +393,120 @@
 #endif
 #else
 #define NOXTLS_ABI_K_NOXTLS_STATIC_HS_WORKSPACE_IN_ARENA 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_OCSP_STAPLING)
+#if (NOXTLS_FEATURE_TLS13_OCSP_STAPLING) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_OCSP_STAPLING 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_OCSP_STAPLING 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_OCSP_STAPLING 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH)
+#if (NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_DUAL_IDENTITY)
+#if (NOXTLS_FEATURE_TLS13_DUAL_IDENTITY) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_DUAL_IDENTITY 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_DUAL_IDENTITY 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_DUAL_IDENTITY 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY)
+#if (NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_CERT_COMPRESSION)
+#if (NOXTLS_FEATURE_TLS13_CERT_COMPRESSION) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_CERT_COMPRESSION 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_CERT_COMPRESSION 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_CERT_COMPRESSION 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES)
+#if (NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH)
+#if (NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH 0U
+#endif
+#if defined(NOXTLS_FEATURE_DTLS_SRTP)
+#if (NOXTLS_FEATURE_DTLS_SRTP) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_SRTP 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_SRTP 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_SRTP 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT)
+#if (NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT 0U
+#endif
+#if defined(NOXTLS_FEATURE_TLS_UNIFIED_DTLS)
+#if (NOXTLS_FEATURE_TLS_UNIFIED_DTLS) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_UNIFIED_DTLS 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_UNIFIED_DTLS 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_UNIFIED_DTLS 0U
+#endif
+#if defined(NOXTLS_FEATURE_DTLS12_CID)
+#if (NOXTLS_FEATURE_DTLS12_CID) != 0
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS12_CID 1U
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS12_CID 0U
+#endif
+#else
+#define NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS12_CID 0U
+#endif
+#if defined(NOXTLS_DTLS12_CID_MAX_LEN)
+#define NOXTLS_ABI_K_NOXTLS_DTLS12_CID_MAX_LEN ((NOXTLS_DTLS12_CID_MAX_LEN) + 1U)
+#else
+#define NOXTLS_ABI_K_NOXTLS_DTLS12_CID_MAX_LEN 0U
+#endif
+#if defined(NOXTLS_TLS12_TICKET_MAX_LEN)
+#define NOXTLS_ABI_K_NOXTLS_TLS12_TICKET_MAX_LEN ((NOXTLS_TLS12_TICKET_MAX_LEN) + 1U)
+#else
+#define NOXTLS_ABI_K_NOXTLS_TLS12_TICKET_MAX_LEN 0U
+#endif
+#if defined(NOXTLS_TLS13_TICKET_MAX_LEN)
+#define NOXTLS_ABI_K_NOXTLS_TLS13_TICKET_MAX_LEN ((NOXTLS_TLS13_TICKET_MAX_LEN) + 1U)
+#else
+#define NOXTLS_ABI_K_NOXTLS_TLS13_TICKET_MAX_LEN 0U
 #endif
 
 /** Knob fingerprint as this translation unit sees it, 16 bits. */
@@ -392,6 +542,9 @@
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13) * 0xE51EBB69U) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS) * 0xDA2820ABU) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_ECJPAKE) * 0xDCDFED41U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_APP_CALLBACKS) * 0xDF3486ABU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_PSK) * 0x083DC02BU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_PSK_CALLBACK) * 0x17190539U) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CLIENT) * 0xBB20005FU) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_SERVER) * 0x70FF91D3U) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_SHA384) * 0x0C9BCE2DU) + \
@@ -401,8 +554,23 @@
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_ML_DSA) * 0x314B2EFDU) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_SLH_DSA) * 0x55E2CE4FU) + \
     ((NOXTLS_ABI_K_NOXTLS_FEATURE_FALCON) * 0x5043610FU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_KEYLOG) * 0x334E6651U) + \
     ((NOXTLS_ABI_K_NOXTLS_TLS13_SELECTED_PSK_IDENTITY_MAX) * 0x2E62AA45U) + \
-    ((NOXTLS_ABI_K_NOXTLS_STATIC_HS_WORKSPACE_IN_ARENA) * 0x4D63122BU)) & 0xFFFFU)
+    ((NOXTLS_ABI_K_NOXTLS_STATIC_HS_WORKSPACE_IN_ARENA) * 0x4D63122BU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_OCSP_STAPLING) * 0x4F282917U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH) * 0x42F42767U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_DUAL_IDENTITY) * 0x1AB66E93U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY) * 0x8AEAECE3U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_CERT_COMPRESSION) * 0x718B035FU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES) * 0x43AC0577U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH) * 0x2E1F9C79U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS_SRTP) * 0x1A673347U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT) * 0xB5720F5FU) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_TLS_UNIFIED_DTLS) * 0x32341037U) + \
+    ((NOXTLS_ABI_K_NOXTLS_FEATURE_DTLS12_CID) * 0x6546287FU) + \
+    ((NOXTLS_ABI_K_NOXTLS_DTLS12_CID_MAX_LEN) * 0x987A80B1U) + \
+    ((NOXTLS_ABI_K_NOXTLS_TLS12_TICKET_MAX_LEN) * 0xBE9D1E5FU) + \
+    ((NOXTLS_ABI_K_NOXTLS_TLS13_TICKET_MAX_LEN) * 0x839F9CA3U)) & 0xFFFFU)
 
 /* Hexadecimal digits of the knob fingerprint, most significant first. */
 /** Hexadecimal digit of four bits, most significant first. */

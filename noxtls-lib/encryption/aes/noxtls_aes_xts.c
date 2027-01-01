@@ -35,30 +35,96 @@
 #define AES_XTS_DIR_ENCRYPT (0U)
 #define AES_XTS_DIR_DECRYPT (1U)
 
+#if (NOXTLS_FEATURE_AES_ACCEL_NI || NOXTLS_FEATURE_AES_ACCEL_APPLE)
+#define AES_XTS_BATCH_BLOCKS 8U
+#else
+#define AES_XTS_BATCH_BLOCKS 4U
+#endif
+
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#define AES_XTS_LE_NATIVE 1
+#else
+#define AES_XTS_LE_NATIVE 0
+#endif
+
+#if defined(UINTPTR_MAX) && (UINTPTR_MAX > 0xFFFFFFFFU)
+static inline uint64_t xts_load_le64(const uint8_t *p)
+{
+#if AES_XTS_LE_NATIVE
+    uint64_t v = 0U;
+    (void)memcpy((uint8_t *)&v, p, sizeof(v));
+    return v;
+#else
+    return ((uint64_t)p[0]) | ((uint64_t)p[1] << 8U) | ((uint64_t)p[2] << 16U) | ((uint64_t)p[3] << 24U) |
+           ((uint64_t)p[4] << 32U) | ((uint64_t)p[5] << 40U) | ((uint64_t)p[6] << 48U) | ((uint64_t)p[7] << 56U);
+#endif
+}
+
+static inline void xts_store_le64(uint8_t *p, uint64_t v)
+{
+#if AES_XTS_LE_NATIVE
+    (void)memcpy(p, (const uint8_t *)&v, sizeof(v));
+#else
+    p[0] = (uint8_t)v;        p[1] = (uint8_t)(v >> 8U);  p[2] = (uint8_t)(v >> 16U); p[3] = (uint8_t)(v >> 24U);
+    p[4] = (uint8_t)(v >> 32U); p[5] = (uint8_t)(v >> 40U); p[6] = (uint8_t)(v >> 48U); p[7] = (uint8_t)(v >> 56U);
+#endif
+}
+#else
+static inline uint32_t xts_load_le32(const uint8_t *p)
+{
+#if AES_XTS_LE_NATIVE
+    uint32_t v = 0U;
+    (void)memcpy((uint8_t *)&v, p, sizeof(v));
+    return v;
+#else
+    return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) | ((uint32_t)p[3] << 24U);
+#endif
+}
+
+static inline void xts_store_le32(uint8_t *p, uint32_t v)
+{
+#if AES_XTS_LE_NATIVE
+    (void)memcpy(p, (const uint8_t *)&v, sizeof(v));
+#else
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8U); p[2] = (uint8_t)(v >> 16U); p[3] = (uint8_t)(v >> 24U);
+#endif
+}
+#endif
+
 /**
  * @brief Multiply an XTS tweak by alpha (x) in GF(2^128), IEEE 1619-2007 5.2.
  *
- * The tweak is a little-endian 128-bit value: byte 0 holds the least
- * significant bits and bit 7 of byte 15 is the coefficient of x^127. The
- * value is shifted one bit towards byte 15 and, when x^127 was set, reduced
- * with x^128 = x^7 + x^2 + x + 1 (0x87 into byte 0). The reduction is masked
- * rather than branched so the tweak (secret) does not steer control flow.
+ * Word-wise branch-free shift and masked reduction (0x87 into byte 0 when x^127 was set).
  *
  * @param block Tweak to update in place.
  */
 static void gf128_multiply_alpha(uint8_t block[NOXTLS_AES_BLOCK_LENGTH])
 {
-    uint32_t i;
-    uint32_t carry = 0U;
+#if defined(UINTPTR_MAX) && (UINTPTR_MAX > 0xFFFFFFFFU)
+    uint64_t lo = xts_load_le64(&block[0]);
+    uint64_t hi = xts_load_le64(&block[8]);
+    uint64_t carry = hi >> 63U;
 
-    for (i = 0U; i < (uint32_t)NOXTLS_AES_BLOCK_LENGTH; i += 1U) {
-        uint32_t next_carry = ((uint32_t)block[i] >> 7U) & 1U;
-        block[i] = (uint8_t)((((uint32_t)block[i] << 1U) | carry) & 0xFFU);
-        carry = next_carry;
-    }
+    hi = (hi << 1U) | (lo >> 63U);
+    lo = (lo << 1U) ^ ((0ULL - carry) & 0x87ULL);
+    xts_store_le64(&block[0], lo);
+    xts_store_le64(&block[8], hi);
+#else
+    uint32_t w0 = xts_load_le32(&block[0]);
+    uint32_t w1 = xts_load_le32(&block[4]);
+    uint32_t w2 = xts_load_le32(&block[8]);
+    uint32_t w3 = xts_load_le32(&block[12]);
+    uint32_t carry = w3 >> 31U;
 
-    /* carry is 0 or 1: (0U - carry) is all-zeros or all-ones. */
-    block[0] ^= (uint8_t)((0U - carry) & 0x87U);
+    w3 = (w3 << 1U) | (w2 >> 31U);
+    w2 = (w2 << 1U) | (w1 >> 31U);
+    w1 = (w1 << 1U) | (w0 >> 31U);
+    w0 = (w0 << 1U) ^ ((0U - carry) & 0x87U);
+    xts_store_le32(&block[0], w0);
+    xts_store_le32(&block[4], w1);
+    xts_store_le32(&block[8], w2);
+    xts_store_le32(&block[12], w3);
+#endif
 }
 
 /**
@@ -97,16 +163,10 @@ static noxtls_return_t aes_xts_check_type(noxtls_aes_type_t type)
 }
 
 /**
- * @brief Process one XTS block: out = E/D_K1(in ^ T) ^ T.
- *
- * @param actx AES context prepared with the data key (Key1).
- * @param tweak Current tweak T.
- * @param in Input block (may alias @p out).
- * @param out Output block.
- * @param dir AES_XTS_DIR_ENCRYPT or AES_XTS_DIR_DECRYPT.
- * @return NOXTLS_RETURN_SUCCESS or the block cipher error.
+ * @brief Process one XTS block (for ciphertext stealing tail): out = E/D_K1(in ^ T) ^ T.
  */
 static noxtls_return_t aes_xts_block(const noxtls_aes_context_t *actx,
+                                     const uint32_t *dec_sched,
                                      const uint8_t tweak[NOXTLS_AES_BLOCK_LENGTH],
                                      const uint8_t *in,
                                      uint8_t *out,
@@ -114,20 +174,15 @@ static noxtls_return_t aes_xts_block(const noxtls_aes_context_t *actx,
 {
     noxtls_return_t rc;
     uint8_t x[NOXTLS_AES_BLOCK_LENGTH];
-    uint32_t i;
 
-    for (i = 0U; i < (uint32_t)NOXTLS_AES_BLOCK_LENGTH; i += 1U) {
-        x[i] = (uint8_t)(in[i] ^ tweak[i]);
-    }
+    noxtls_aes_xor_block(x, in, tweak);
     if (dir == AES_XTS_DIR_DECRYPT) {
-        rc = noxtls_aes_decrypt_block_ctx_internal(actx, x, x);
+        rc = noxtls_aes_decrypt_blocks_sched_nowipe_internal(actx, dec_sched, x, x, 1U);
     } else {
-        rc = noxtls_aes_encrypt_block_ctx_internal(actx, x, x);
+        rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(actx, x, x);
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        for (i = 0U; i < (uint32_t)NOXTLS_AES_BLOCK_LENGTH; i += 1U) {
-            out[i] = (uint8_t)(x[i] ^ tweak[i]);
-        }
+        noxtls_aes_xor_block(out, x, tweak);
     }
     noxtls_secure_zero(x, sizeof(x));
     return rc;
@@ -135,15 +190,6 @@ static noxtls_return_t aes_xts_block(const noxtls_aes_context_t *actx,
 
 /**
  * @brief Shared IEEE 1619 XTS-AES walk (encrypt or decrypt).
- *
- * Data unit of m = data_len / 16 full blocks plus a b = data_len % 16 byte
- * tail. Block j uses tweak T_j = E_K2(i) * alpha^j. When b != 0 the last two
- * blocks use ciphertext stealing (IEEE 1619-2007 5.3.2 / 5.4.2):
- *   encrypt: CC = XTS(K1, P_{m-1}, T_{m-1}); C_m = CC[0..b);
- *            C_{m-1} = XTS(K1, P_m || CC[b..16), T_m)
- *   decrypt: PP = XTS^-1(K1, C_{m-1}, T_m); P_m = PP[0..b);
- *            P_{m-1} = XTS^-1(K1, C_m || PP[b..16), T_{m-1})
- * Input and output may be the same buffer.
  */
 static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
                                      const uint8_t *tweak_key,
@@ -156,10 +202,13 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
     noxtls_aes_context_t actx;
+    uint32_t dec_sched[NOXTLS_AES_MAX_KEY_SCHEDULE_WORDS];
     uint8_t tweak[NOXTLS_AES_BLOCK_LENGTH];
     uint8_t prev_tweak[NOXTLS_AES_BLOCK_LENGTH];
     uint8_t steal[NOXTLS_AES_BLOCK_LENGTH];
     uint8_t last[NOXTLS_AES_BLOCK_LENGTH];
+    uint8_t tweaks[AES_XTS_BATCH_BLOCKS * NOXTLS_AES_BLOCK_LENGTH];
+    uint8_t xbuf[AES_XTS_BATCH_BLOCKS * NOXTLS_AES_BLOCK_LENGTH];
     uint32_t num_blocks = 0U;
     uint32_t full_blocks = 0U;
     uint32_t tail_len = 0U;
@@ -193,16 +242,42 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
     /* T_0 = E_K2(i); then re-key the same context with Key1 for the data. */
     rc = noxtls_aes_prepare_context(&actx, tweak_key, type);
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_aes_encrypt_block_ctx_internal(&actx, iv, tweak);
+        rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(&actx, iv, tweak);
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
         rc = noxtls_aes_prepare_context(&actx, data_key, type);
     }
+    if ((rc == NOXTLS_RETURN_SUCCESS) && (dir == AES_XTS_DIR_DECRYPT)) {
+        rc = noxtls_aes_decrypt_schedule_internal(&actx, dec_sched);
+    }
 
-    for (cur_block = 0U; (rc == NOXTLS_RETURN_SUCCESS) && (cur_block < full_blocks); cur_block += 1U) {
-        uint32_t base = cur_block * block_sz;
-        rc = aes_xts_block(&actx, tweak, &data[base], &output[base], dir);
-        gf128_multiply_alpha(tweak);
+    while ((rc == NOXTLS_RETURN_SUCCESS) && (cur_block < full_blocks)) {
+        uint32_t batch = full_blocks - cur_block;
+        uint32_t b = 0U;
+
+        if (batch > AES_XTS_BATCH_BLOCKS) {
+            batch = AES_XTS_BATCH_BLOCKS;
+        }
+        for (b = 0U; b < batch; b += 1U) {
+            uint32_t base = (cur_block + b) * block_sz;
+            uint32_t boff = b * block_sz;
+            (void)memcpy(&tweaks[boff], tweak, (size_t)block_sz);
+            noxtls_aes_xor_block(&xbuf[boff], &data[base], &tweaks[boff]);
+            gf128_multiply_alpha(tweak);
+        }
+        if (dir == AES_XTS_DIR_DECRYPT) {
+            rc = noxtls_aes_decrypt_blocks_sched_nowipe_internal(&actx, dec_sched, xbuf, xbuf, batch);
+        } else {
+            rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(&actx, xbuf, xbuf, batch);
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            for (b = 0U; b < batch; b += 1U) {
+                uint32_t base = (cur_block + b) * block_sz;
+                uint32_t boff = b * block_sz;
+                noxtls_aes_xor_block(&output[base], &xbuf[boff], &tweaks[boff]);
+            }
+            cur_block += batch;
+        }
     }
 
     if ((rc == NOXTLS_RETURN_SUCCESS) && (tail_len != 0U)) {
@@ -215,10 +290,10 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
 
         if (dir == AES_XTS_DIR_DECRYPT) {
             /* PP = XTS^-1(K1, C_{m-1}, T_m) */
-            rc = aes_xts_block(&actx, tweak, &data[prev_base], steal, dir);
+            rc = aes_xts_block(&actx, dec_sched, tweak, &data[prev_base], steal, dir);
         } else {
             /* CC = XTS(K1, P_{m-1}, T_{m-1}) */
-            rc = aes_xts_block(&actx, prev_tweak, &data[prev_base], steal, dir);
+            rc = aes_xts_block(&actx, dec_sched, prev_tweak, &data[prev_base], steal, dir);
         }
 
         if (rc == NOXTLS_RETURN_SUCCESS) {
@@ -235,10 +310,10 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
             }
             if (dir == AES_XTS_DIR_DECRYPT) {
                 /* P_{m-1} = XTS^-1(K1, C_m || PP[b..16), T_{m-1}) */
-                rc = aes_xts_block(&actx, prev_tweak, last, &output[prev_base], dir);
+                rc = aes_xts_block(&actx, dec_sched, prev_tweak, last, &output[prev_base], dir);
             } else {
                 /* C_{m-1} = XTS(K1, P_m || CC[b..16), T_m) */
-                rc = aes_xts_block(&actx, tweak, last, &output[prev_base], dir);
+                rc = aes_xts_block(&actx, dec_sched, tweak, last, &output[prev_base], dir);
             }
         }
     }
@@ -246,7 +321,11 @@ static noxtls_return_t aes_xts_crypt(const uint8_t *data_key,
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(output, (size_t)data_len);
     }
+    noxtls_aes_wipe_stack_internal();
+    noxtls_secure_zero(dec_sched, sizeof(dec_sched));
     noxtls_secure_zero(&actx, sizeof(actx));
+    noxtls_secure_zero(tweaks, sizeof(tweaks));
+    noxtls_secure_zero(xbuf, sizeof(xbuf));
     noxtls_secure_zero(tweak, sizeof(tweak));
     noxtls_secure_zero(prev_tweak, sizeof(prev_tweak));
     noxtls_secure_zero(steal, sizeof(steal));
@@ -279,9 +358,10 @@ noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key,
 {
     uint32_t klen = aes_xts_key_len(type);
 
-    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
-        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U)) {
+        if (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
     }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_ENCRYPT);
 }
@@ -301,9 +381,10 @@ noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key,
 {
     uint32_t klen = aes_xts_key_len(type);
 
-    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U) &&
-        (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0)) {
-        return NOXTLS_RETURN_INVALID_PARAM;
+    if ((data_key != NULL) && (tweak_key != NULL) && (klen != 0U)) {
+        if (noxtls_ct_memcmp(data_key, tweak_key, (size_t)klen) == 0) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
     }
     return aes_xts_crypt(data_key, tweak_key, data, data_len, tweak, output, type, AES_XTS_DIR_DECRYPT);
 }

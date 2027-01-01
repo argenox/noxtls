@@ -503,7 +503,21 @@ static int mc_released(const mc_end_t *e)
     return (int)st.released;
 }
 
-/** A released endpoint: hs gone, part wiped, no pointer into it, steady arena idle. */
+/**
+ * Blocks the steady arena may keep (issue #227): the session ticket identities and, in
+ * DTLS 1.3 after a peer KeyUpdate, the previous read keys until a record of the new
+ * epoch arrives.
+ */
+static uint32_t mc_kept_blocks(const tls13_context_t *t13, uint32_t released)
+{
+    if(released == 0U) {
+        return 0U; /* Everything is still in the handshake part. */
+    }
+    return ((t13->ticket_identity != NULL) ? 1U : 0U) + ((t13->offered_ticket_identity != NULL) ? 1U : 0U) +
+           ((t13->dtls_prev_read != NULL) ? 1U : 0U);
+}
+
+/** A released endpoint: hs gone, part wiped, no pointer into it, steady arena idle but for kept state. */
 static int mc_check_released(const mc_end_t *e)
 {
     noxtls_connection_memory_stats_t st;
@@ -511,7 +525,7 @@ static int mc_check_released(const mc_end_t *e)
     LB_CHECK_EQ(st.released, 1U);
     LB_CHECK_EQ(st.dangling_pointers, 0U);
     LB_CHECK(e->ctx.hs == NULL);
-    LB_CHECK_EQ(st.steady_arena.live_blocks, 0U);
+    LB_CHECK_EQ(st.steady_arena.live_blocks, mc_kept_blocks(&e->ctx, st.released));
     return 0;
 }
 #endif
@@ -1421,7 +1435,7 @@ static int mc_key_update_run(uint32_t i, uint32_t rounds, uint32_t len)
         LB_RUN(mc_exchange(i, 0, len, 2000U + r));
 #if NOXTLS_CONN_MEMORY
         LB_CHECK_OK(noxtls_connection_memory_get_stats(&a->c.ctx, &st));
-        LB_CHECK_EQ(st.steady_arena.live_blocks, 0U);
+        LB_CHECK_EQ(st.steady_arena.live_blocks, mc_kept_blocks(&a->c.ctx, st.released));
         if(r == 7U) {
             early_peak[0] = st.steady_arena.peak;
         }
@@ -1431,7 +1445,7 @@ static int mc_key_update_run(uint32_t i, uint32_t rounds, uint32_t len)
             return 1;
         }
         LB_CHECK_OK(noxtls_connection_memory_get_stats(&a->s.ctx, &st));
-        LB_CHECK_EQ(st.steady_arena.live_blocks, 0U);
+        LB_CHECK_EQ(st.steady_arena.live_blocks, mc_kept_blocks(&a->s.ctx, st.released));
         if(r == 7U) {
             early_peak[1] = st.steady_arena.peak;
         }

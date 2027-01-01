@@ -129,6 +129,8 @@
 #define NOXTLS_NRF54_HW_BA413_CFG           UINT32_C(0x40C) /**< BA413 algorithms. */
 #define NOXTLS_NRF54_INCLIPS_BA411          (UINT32_C(1) << 0)  /**< AES engine present. */
 #define NOXTLS_NRF54_INCLIPS_BA413          (UINT32_C(1) << 4)  /**< Hash engine present. */
+#define NOXTLS_NRF54_INCLIPS_BA417          (UINT32_C(1) << 5)  /**< ChaCha20-Poly1305 engine present. */
+#define NOXTLS_NRF54_INCLIPS_BA418          (UINT32_C(1) << 6)  /**< SHA-3 / Keccak engine present. */
 #define NOXTLS_NRF54_INCLIPS_BA414EP        (UINT32_C(1) << 9)  /**< Public-key engine present. */
 #define NOXTLS_NRF54_INCLIPS_BA431          (UINT32_C(1) << 10) /**< TRNG present. */
 #define NOXTLS_NRF54_BA411_MODE_MSK         UINT32_C(0x1FF)     /**< One bit per BA411 mode. */
@@ -136,6 +138,8 @@
 #define NOXTLS_NRF54_BA411_KEYSZ_MSK        UINT32_C(0x7)       /**< Key size field (bit0 128, bit1 192, bit2 256). */
 #define NOXTLS_NRF54_BA411_CTRSZ_MSK        UINT32_C(0xFFFF)    /**< Counter width in bits. */
 #define NOXTLS_NRF54_BA413_ALGO_MSK         UINT32_C(0x7F)      /**< One bit per hash algorithm. */
+#define NOXTLS_NRF54_BA413_CAP_HWPAD        (UINT32_C(1) << 16) /**< BA413 hardware padding supported. */
+#define NOXTLS_NRF54_BA413_CAP_HMAC         (UINT32_C(1) << 17) /**< BA413 hardware HMAC supported. */
 /** @} */
 
 /**
@@ -150,6 +154,8 @@
 #define NOXTLS_NRF54_DESC_LEN_MAX           0x00FFFFFFU /**< Largest descriptor length. */
 #define NOXTLS_NRF54_TAG_ENGINE_AES         UINT32_C(0x1)  /**< Route to the BA411 (AES). */
 #define NOXTLS_NRF54_TAG_ENGINE_HASH        UINT32_C(0x3)  /**< Route to the BA413 (hash). */
+#define NOXTLS_NRF54_TAG_ENGINE_CHACHA      UINT32_C(0x4)  /**< Route to the BA417 (ChaCha20-Poly1305). */
+#define NOXTLS_NRF54_TAG_ENGINE_SHA3        UINT32_C(0x5)  /**< Route to the BA418 (SHA-3 / Keccak). */
 #define NOXTLS_NRF54_TAG_ENGINE_MSK         UINT32_C(0xF)  /**< Engine field. */
 #define NOXTLS_NRF54_TAG_CONFIG             UINT32_C(0x10) /**< Data goes to the engine configuration interface. */
 #define NOXTLS_NRF54_TAG_LAST               UINT32_C(0x20) /**< Last descriptor of the engine input. */
@@ -161,6 +167,7 @@
 #define NOXTLS_NRF54_TAG_IGN_MSK            UINT32_C(0x1F) /**< Invalid trailing bytes field. */
 #define NOXTLS_NRF54_DTYPE_PAYLOAD          UINT32_C(0)    /**< Payload / message. */
 #define NOXTLS_NRF54_DTYPE_HEADER           UINT32_C(1)    /**< AEAD associated data / hash initial state. */
+#define NOXTLS_NRF54_DTYPE_KEY              UINT32_C(2)    /**< Hash HMAC key data type. */
 /** @} */
 
 /**
@@ -177,6 +184,19 @@
 #define NOXTLS_NRF54_AES_MODE_CTR           2U                 /**< Mode number: CTR. */
 #define NOXTLS_NRF54_AES_MODE_CCM           5U                 /**< Mode number: CCM. */
 #define NOXTLS_NRF54_AES_MODE_GCM           6U                 /**< Mode number: GCM. */
+#define NOXTLS_NRF54_AES_MODE_CMAC          8U                 /**< Mode number: CMAC. */
+/** @} */
+
+/**
+ * @name BA417 (ChaCha20-Poly1305) configuration interface
+ * @{
+ */
+#define NOXTLS_NRF54_CHACHA_REG_CONFIG      UINT32_C(0x00)     /**< Configuration word. */
+#define NOXTLS_NRF54_CHACHA_REG_KEY         UINT32_C(0x04)     /**< 256-bit key (32 bytes). */
+#define NOXTLS_NRF54_CHACHA_REG_CTR         UINT32_C(0x28)     /**< Initial 32-bit counter (4 bytes). */
+#define NOXTLS_NRF54_CHACHA_REG_NONCE       UINT32_C(0x2C)     /**< 96-bit nonce (12 bytes). */
+#define NOXTLS_NRF54_CHACHA_MODE_AEAD       UINT32_C(0x00)     /**< Mode: ChaCha20-Poly1305 AEAD. */
+#define NOXTLS_NRF54_CHACHA_CFG_DECRYPT     (UINT32_C(1) << 2) /**< Decrypt (clear: encrypt). */
 /** @} */
 
 /**
@@ -192,17 +212,42 @@
 #define NOXTLS_NRF54_HASH_ALGO_SHA256       UINT32_C(0x08) /**< SHA-256. */
 #define NOXTLS_NRF54_HASH_ALGO_SHA384       UINT32_C(0x10) /**< SHA-384. */
 #define NOXTLS_NRF54_HASH_ALGO_SHA512       UINT32_C(0x20) /**< SHA-512. */
+#define NOXTLS_NRF54_HASH_CFG_HMAC          (UINT32_C(1) << 8)  /**< Enable BA413 hardware HMAC. */
+#define NOXTLS_NRF54_HASH_CFG_HWPAD         (UINT32_C(1) << 9)  /**< Enable BA413 hardware FIPS 180-4 padding. */
+#define NOXTLS_NRF54_HASH_CFG_FINAL         (UINT32_C(1) << 10) /**< Output truncated final digest instead of full state. */
 #define NOXTLS_NRF54_HASH_STATE_256         32U            /**< SHA-224/256 state bytes. */
 #define NOXTLS_NRF54_HASH_STATE_512         64U            /**< SHA-384/512 state bytes. */
 #define NOXTLS_NRF54_HASH_BLOCK_256         64U            /**< SHA-224/256 block bytes. */
 #define NOXTLS_NRF54_HASH_BLOCK_512         128U           /**< SHA-384/512 block bytes. */
+#define NOXTLS_NRF54_HASH_BUS_MSK           3U             /**< BA413 4-byte bus alignment mask. */
+#define NOXTLS_NRF54_HASH_EMPTY_IGN         4U             /**< Dummy invalid bytes for an empty HW-padded message. */
 /** Tag of the configuration word. */
 #define NOXTLS_NRF54_HASH_TAG_CFG           (NOXTLS_NRF54_TAG_ENGINE_HASH | NOXTLS_NRF54_TAG_CONFIG)
 /** Tag of the initial (resumed) state: header data type, closes the state input. */
 #define NOXTLS_NRF54_HASH_TAG_STATE         (NOXTLS_NRF54_TAG_ENGINE_HASH | NOXTLS_NRF54_TAG_LAST | \
                                              (NOXTLS_NRF54_DTYPE_HEADER << NOXTLS_NRF54_TAG_DTYPE_POS))
+/** Tag of the HMAC key descriptor. */
+#define NOXTLS_NRF54_HASH_TAG_KEY           (NOXTLS_NRF54_TAG_ENGINE_HASH | NOXTLS_NRF54_TAG_LAST | \
+                                             (NOXTLS_NRF54_DTYPE_KEY << NOXTLS_NRF54_TAG_DTYPE_POS))
 /** Tag of message blocks. */
 #define NOXTLS_NRF54_HASH_TAG_DATA          (NOXTLS_NRF54_TAG_ENGINE_HASH | \
+                                             (NOXTLS_NRF54_DTYPE_PAYLOAD << NOXTLS_NRF54_TAG_DTYPE_POS))
+/** @} */
+
+/**
+ * @name BA418 (SHA-3 / Keccak) configuration word and tags
+ * @{
+ */
+#define NOXTLS_NRF54_SHA3_MODE_224          UINT32_C(6)         /**< SHA3-224 mode selector. */
+#define NOXTLS_NRF54_SHA3_MODE_256          UINT32_C(7)         /**< SHA3-256 mode selector. */
+#define NOXTLS_NRF54_SHA3_MODE_384          UINT32_C(11)        /**< SHA3-384 mode selector. */
+#define NOXTLS_NRF54_SHA3_MODE_512          UINT32_C(15)        /**< SHA3-512 mode selector. */
+#define NOXTLS_NRF54_SHA3_CFG_SAVE_CTX      (UINT32_C(1) << 6)  /**< Push 200-byte Keccak state instead of digest. */
+#define NOXTLS_NRF54_SHA3_STATE_BYTES       200U                /**< Keccak-f[1600] state bytes. */
+#define NOXTLS_NRF54_SHA3_TAG_CFG           (NOXTLS_NRF54_TAG_ENGINE_SHA3 | NOXTLS_NRF54_TAG_CONFIG)
+#define NOXTLS_NRF54_SHA3_TAG_STATE         (NOXTLS_NRF54_TAG_ENGINE_SHA3 | NOXTLS_NRF54_TAG_LAST | \
+                                             (NOXTLS_NRF54_DTYPE_HEADER << NOXTLS_NRF54_TAG_DTYPE_POS))
+#define NOXTLS_NRF54_SHA3_TAG_DATA          (NOXTLS_NRF54_TAG_ENGINE_SHA3 | \
                                              (NOXTLS_NRF54_DTYPE_PAYLOAD << NOXTLS_NRF54_TAG_DTYPE_POS))
 /** @} */
 
@@ -298,6 +343,7 @@
 #define NOXTLS_NRF54_IKG_ST_BUSY_MSK        (NOXTLS_NRF54_IKG_ST_BUSY | NOXTLS_NRF54_IKG_ST_ERASE) /**< Not ready. */
 #define NOXTLS_NRF54_PK_HW_MAXOPSZ_MSK      UINT32_C(0xFFF)     /**< Largest operand in bytes. */
 #define NOXTLS_NRF54_PK_HW_P256             (UINT32_C(1) << 20) /**< NIST P-256 built in. */
+#define NOXTLS_NRF54_PK_HW_P384             (UINT32_C(1) << 21) /**< NIST P-384 built in. */
 #define NOXTLS_NRF54_PK_SLOT_SMALL          UINT32_C(0x200)     /**< Operand slot bytes (operands <= 512 bytes). */
 #define NOXTLS_NRF54_PK_SLOT_LARGE          UINT32_C(0x400)     /**< Operand slot bytes (larger engines). */
 /** @} */
@@ -307,10 +353,17 @@
  * @{
  */
 #define NOXTLS_NRF54_PK_OPSZ_POS            8U                  /**< (Operand bytes - 1) position. */
+#define NOXTLS_NRF54_PK_OP_MOD_MULT_ODD     UINT32_C(0x03)      /**< Modular multiplication (odd N): A * B mod N. */
+#define NOXTLS_NRF54_PK_OP_MOD_INV_ODD      UINT32_C(0x06)      /**< Modular inversion (odd N): 1 / B mod N. */
 #define NOXTLS_NRF54_PK_OP_CLEAR_MEM        UINT32_C(0x0F)      /**< Clear the operand memory (nRF54LM20 only). */
+#define NOXTLS_NRF54_PK_OP_MOD_EXP          UINT32_C(0x10)      /**< Modular exponentiation: base^exp mod m. */
 #define NOXTLS_NRF54_PK_OP_ECC_PTMUL        UINT32_C(0x22)      /**< Elliptic-curve point multiplication. */
+#define NOXTLS_NRF54_PK_OP_MG_PTMUL         UINT32_C(0x28)      /**< Montgomery curve point multiplication (X25519). */
+#define NOXTLS_NRF54_PK_OP_ECDSA_SIGN       UINT32_C(0x30)      /**< ECDSA signature generation. */
 #define NOXTLS_NRF54_PK_OP_ECDSA_VERIFY     UINT32_C(0x31)      /**< ECDSA signature verification. */
+#define NOXTLS_NRF54_PK_OP_EDDSA_PTMUL      UINT32_C(0x3B)      /**< EdDSA base-point multiplication [r]B. */
 #define NOXTLS_NRF54_PK_OP_EDDSA_VERIFY     UINT32_C(0x3D)      /**< EdDSA (Ed25519) signature verification. */
+#define NOXTLS_NRF54_PK_FLAG_RAND_MOD       (UINT32_C(1) << 19) /**< Modulus randomization (countermeasure). */
 #define NOXTLS_NRF54_PK_FLAG_RAND_SCALAR    (UINT32_C(1) << 24) /**< Scalar blinding (countermeasure). */
 #define NOXTLS_NRF54_PK_FLAG_RAND_PROJ      (UINT32_C(1) << 25) /**< Randomised projective coordinates. */
 #define NOXTLS_NRF54_PK_FLAG_BIG_ENDIAN     (UINT32_C(1) << 28) /**< Operands big-endian, right-aligned in the slot. */
@@ -318,6 +371,8 @@
 #define NOXTLS_NRF54_PK_FLAG_ED_RX_ODD      (UINT32_C(1) << 30) /**< EdDSA: x-coordinate of R is odd. */
 #define NOXTLS_NRF54_PK_FLAG_RESQUARE       (UINT32_C(1) << 31) /**< Recompute the Montgomery constant. */
 #define NOXTLS_NRF54_PK_CURVE_P256          UINT32_C(0x00100000) /**< Built-in curve select: NIST P-256. */
+#define NOXTLS_NRF54_PK_CURVE_P384          UINT32_C(0x00200000) /**< Built-in curve select: NIST P-384. */
+#define NOXTLS_NRF54_PK_CURVE_X25519        UINT32_C(0x00500000) /**< Built-in curve select: X25519. */
 #define NOXTLS_NRF54_PK_CURVE_ED25519       UINT32_C(0x00600000) /**< Built-in curve select: Edwards25519. */
 #define NOXTLS_NRF54_PK_PTR_B_POS           8U                  /**< POINTERS: operand B slot position. */
 #define NOXTLS_NRF54_PK_PTR_C_POS           16U                 /**< POINTERS: result C slot position. */
@@ -327,12 +382,24 @@
  * @name BA414EP operand slots
  * @{
  */
+#define NOXTLS_NRF54_PK_SLOT_MODEXP_M       0U  /**< ModExp: modulus m. */
+#define NOXTLS_NRF54_PK_SLOT_MODEXP_BASE    6U  /**< ModExp: base (operand A). */
+#define NOXTLS_NRF54_PK_SLOT_MODEXP_EXP     8U  /**< ModExp: exponent (operand B). */
+#define NOXTLS_NRF54_PK_SLOT_MODEXP_RES     10U /**< ModExp: result (operand C). */
+#define NOXTLS_NRF54_PK_SLOT_ECDSA_D        6U  /**< ECDSA sign: private key d. */
+#define NOXTLS_NRF54_PK_SLOT_ECDSA_K        7U  /**< ECDSA sign: ephemeral nonce k. */
 #define NOXTLS_NRF54_PK_SLOT_ECDSA_QX       8U  /**< ECDSA verify: public key x. */
 #define NOXTLS_NRF54_PK_SLOT_ECDSA_QY       9U  /**< ECDSA verify: public key y. */
-#define NOXTLS_NRF54_PK_SLOT_ECDSA_R        10U /**< ECDSA verify: r. */
-#define NOXTLS_NRF54_PK_SLOT_ECDSA_S        11U /**< ECDSA verify: s. */
-#define NOXTLS_NRF54_PK_SLOT_ECDSA_H        12U /**< ECDSA verify: truncated hash. */
+#define NOXTLS_NRF54_PK_SLOT_ECDSA_R        10U /**< ECDSA sign/verify: r. */
+#define NOXTLS_NRF54_PK_SLOT_ECDSA_S        11U /**< ECDSA sign/verify: s. */
+#define NOXTLS_NRF54_PK_SLOT_ECDSA_H        12U /**< ECDSA sign/verify: truncated hash. */
+#define NOXTLS_NRF54_PK_SLOT_MG_U           6U  /**< X25519: input u-coordinate (operand A). */
+#define NOXTLS_NRF54_PK_SLOT_MG_K           8U  /**< X25519: scalar k (operand B). */
+#define NOXTLS_NRF54_PK_SLOT_MG_OUT         10U /**< X25519: output u-coordinate (operand C). */
 #define NOXTLS_NRF54_PK_SLOT_ED_K           6U  /**< EdDSA verify: SHA-512(R || A || M), slots 6 and 7. */
+#define NOXTLS_NRF54_PK_SLOT_ED_PTMUL_R     8U  /**< EdDSA ptmul: scalar r (little-endian), slots 8 and 9. */
+#define NOXTLS_NRF54_PK_SLOT_ED_PTMUL_RX    10U /**< EdDSA ptmul: result x-coordinate. */
+#define NOXTLS_NRF54_PK_SLOT_ED_PTMUL_RY    11U /**< EdDSA ptmul: result y-coordinate. */
 #define NOXTLS_NRF54_PK_SLOT_ED_AY          9U  /**< EdDSA verify: y of A. */
 #define NOXTLS_NRF54_PK_SLOT_ED_S           10U /**< EdDSA verify: S. */
 #define NOXTLS_NRF54_PK_SLOT_ED_RY          11U /**< EdDSA verify: y of R. */

@@ -179,12 +179,18 @@ static int st_check_released(lb_end_t *end, int index)
     return 0;
 }
 
-/** Steady state: after a drained exchange the steady arena holds nothing. */
+/** Blocks the steady arena may keep: the session ticket identities of @p t13 (issue #227). */
+static uint32_t st_ticket_blocks(const tls13_context_t *t13)
+{
+    return ((t13->ticket_identity != NULL) ? 1U : 0U) + ((t13->offered_ticket_identity != NULL) ? 1U : 0U);
+}
+
+/** Steady state: after a drained exchange the steady arena holds only the session tickets. */
 static int st_check_steady_idle(const lb_end_t *end)
 {
     noxtls_connection_memory_stats_t st;
     LB_CHECK_OK(noxtls_connection_memory_get_stats(end->t13, &st));
-    LB_CHECK_EQ(st.steady_arena.live_blocks, 0U);
+    LB_CHECK_EQ(st.steady_arena.live_blocks, st_ticket_blocks(end->t13));
     LB_CHECK(st.steady_arena.peak <= st.layout.steady_arena);
     return 0;
 }
@@ -279,6 +285,34 @@ static int t_dtls13_cert_ecdsa(void)
 #else
     return st_scenario(LB_PROTO_DTLS13, LB_AUTH_ECDSA, LB_AUTH_NONE);
 #endif
+}
+
+/**
+ * A KeyUpdate from the server can arrive in the DTLS 1.3 client call that also releases
+ * the handshake part. The previous read keys it keeps (RFC 9147 8) must survive the
+ * release (issue #227).
+ */
+static int t_dtls13_key_update_before_release(void)
+{
+    lb_pair_t pair;
+    noxtls_connection_memory_stats_t st;
+    size_t base = lb_alloc_live_bytes();
+
+    LB_RUN(st_pair_init(&pair, LB_PROTO_DTLS13, LB_AUTH_NONE, LB_AUTH_NONE));
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_CHECK_OK(noxtls_connection_memory_get_stats(pair.client.t13, &st));
+    LB_CHECK_EQ(st.released, 0U);
+    /* The client reads the server's final ACK and this KeyUpdate before it releases. */
+    LB_CHECK_OK(noxtls_tls13_send_key_update(pair.server.t13, 0U));
+    lb_fill_pattern(s_payload, 1000U, 5U);
+    LB_RUN(lb_transfer(&pair, 0, s_payload, 1000U, 400U, 1000U));
+    LB_CHECK_OK(noxtls_connection_memory_get_stats(pair.client.t13, &st));
+    LB_CHECK_EQ(st.released, 1U);
+    LB_CHECK_EQ(st.dangling_pointers, 0U);
+    LB_RUN(st_reuse_region(&pair.client));
+    LB_RUN(st_exchange(&pair, 6U));
+    lb_pair_free(&pair);
+    return lb_expect_no_leak(base, "key update before release");
 }
 
 /** The handshake part is not released while a handshake is running and is
@@ -548,6 +582,7 @@ static int t_alloc_size_overflow(void)
 
 static const lb_test_case_t k_cases[] = {
     { "static_dtls13_psk", t_dtls13_psk },
+    { "static_dtls13_key_update_before_release", t_dtls13_key_update_before_release },
     { "static_tls13_psk", t_tls13_psk },
     { "static_tls13_cert_ecdsa", t_tls13_cert_ecdsa },
     { "static_tls13_cert_rsa", t_tls13_cert_rsa },

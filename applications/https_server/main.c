@@ -1,8 +1,20 @@
-﻿/*
+﻿/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
 * This file is part of the NoxTLS Library.
 *
-* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
-*/
+* Alternatively, this file may be used under the terms of a
+* commercial license from Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+* File:    main.c
+* Summary: Configurable HTTPS server with negotiated-algorithm reporting.
+*
+*****************************************************************************/
 /**
  * @file main.c
  * @brief Configurable HTTPS server with negotiated-algorithm reporting.
@@ -119,20 +131,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace
  *
  * @param[in] p The pointer to the workspace to free
- * @return void
  */
-static void app_workspace_free(void *p) 
-{ 
-    (void)p; 
+static void app_workspace_free(void *p)
+{
+    (void)p;
 }
 
 /**
+ * @internal
  * @brief Reset the workspace
  *
- * @return void
  */
 static void app_workspace_reset(void)
 {
@@ -143,6 +155,7 @@ static void app_workspace_reset(void)
 }
 
 /**
+ * @internal
  * @brief Release per-connection workspace allocations while keeping startup data.
  */
 static void app_workspace_reset_ephemeral(void)
@@ -189,6 +202,7 @@ static uint8_t g_request_buffer[REQUEST_BUFFER_SIZE];
 #define MAX_CERT_CHAIN_ENTRIES 8U
 #define MAX_ALPN_PROTOCOLS 8U
 #define MAX_ALPN_PROTOCOL_LEN 64U
+#define MAX_CONFIGURED_GROUPS 24U
 static const uint8_t *DEFAULT_ALPN_PROTOCOLS[] = { "http/1.1", "h2" };
 static const uint32_t DEFAULT_ALPN_PROTOCOL_COUNT =
     (uint32_t)(sizeof(DEFAULT_ALPN_PROTOCOLS) / sizeof(DEFAULT_ALPN_PROTOCOLS[0]));
@@ -225,6 +239,7 @@ static uint32_t g_https_tls13_ecdsa_matrix_n;
 
 #ifndef _WIN32
 /**
+ * @internal
  * @brief Extract the directory portion of a POSIX path.
  *
  * For example, "cert.pem" yields ".", and "/a/b.pem" yields "/a".
@@ -232,7 +247,6 @@ static uint32_t g_https_tls13_ecdsa_matrix_n;
  * @param[in] path Input path.
  * @param[out] dir Buffer for the directory result.
  * @param[in] dir_len Size of @p dir in bytes.
- * @return void
  */
 static void https_path_dirname(const uint8_t *path, uint8_t *dir, size_t dir_len)
 {
@@ -269,6 +283,7 @@ static void https_path_dirname(const uint8_t *path, uint8_t *dir, size_t dir_len
 }
 
 /**
+ * @internal
  * @brief Join the path
  *
  * @param[in] out The output to join the path into
@@ -284,6 +299,7 @@ static int https_join_path(uint8_t *out, size_t out_len, const uint8_t *dir, con
 }
 
 /**
+ * @internal
  * @brief Look for tls12_rsa.crt and tls12_rsa.key in a directory.
  *
  * If both files exist and are readable, writes full paths to @p out_cert and @p out_key.
@@ -322,6 +338,7 @@ static int https_try_tls12_rsa_in_dir(const uint8_t *dir,
 }
 
 /**
+ * @internal
  * @brief Auto-discover TLS 1.2 RSA cert/key next to the primary certificate.
  *
  * Used so ECDSA (or other non-RSA) deployments pick up tls12_rsa.* without
@@ -351,10 +368,11 @@ static int https_try_auto_tls12_rsa_paths(const uint8_t *cert_path,
 
 #if defined(__linux__)
 /**
+ * @internal
  * @brief Auto-discover TLS 1.2 RSA cert/key next to the Linux executable.
  *
  * Uses /proc/self/exe so ECDSA certs outside the build tree still pick up
- * binary/tls12_rsa.* .
+ * tls12_rsa.* next to the executable.
  *
  * @param[out] out_cert Buffer for certificate path.
  * @param[in] out_cert_len Size of @p out_cert.
@@ -384,6 +402,7 @@ static int https_try_tls12_rsa_next_to_linux_exe(uint8_t *out_cert,
 #endif /* __linux__ */
 
 /**
+ * @internal
  * @brief Look for tls12_rsa_pss.crt and tls12_rsa_pss.key in a directory.
  *
  * Optional RSASSA-PSS SPKI material beside the primary cert or https_server binary.
@@ -422,6 +441,7 @@ static int https_try_tls12_rsa_pss_in_dir(const uint8_t *dir,
 }
 
 /**
+ * @internal
  * @brief Try to get the TLS 1.2 RSA PSS paths
  *
  * @param[in] cert_path The certificate path to try to get the TLS 1.2 RSA PSS paths from
@@ -449,6 +469,7 @@ static int https_try_auto_tls12_rsa_pss_paths(const uint8_t *cert_path,
 #if defined(__linux__)
 
 /**
+ * @internal
  * @brief Try to get the TLS 1.2 RSA PSS paths next to the Linux executable
  *
  * @param[out] out_cert The output to try to get the TLS 1.2 RSA PSS paths next to the Linux executable into
@@ -502,13 +523,14 @@ static const uint8_t *https_x509_private_key_type_name(x509_private_key_type_t t
 }
 
 /**
+ * @internal
  * @brief Infer the leaf certificate public key type
  * Infer SPKI algorithm from parsed leaf certificate (must match --key type for TLS handshakes).
  *
  * @param[in] cert The certificate to infer the leaf certificate public key type from
  * @param[out] out The output to infer the leaf certificate public key type into
  * @return 1 on success, 0 on failure
- * 
+ *
  */
 static int https_infer_leaf_cert_public_key_type(const x509_certificate_t *cert,
                                                  x509_private_key_type_t *out)
@@ -536,10 +558,10 @@ static int https_infer_leaf_cert_public_key_type(const x509_certificate_t *cert,
 }
 
 /**
+ * @internal
  * @brief Close the client socket
  *
  * @param[in] sock The socket to close the client socket from
- * @return void
  */
 static void close_client_socket(socket_t sock)
 {
@@ -635,8 +657,12 @@ static const cipher_suite_entry_t CIPHER_NAME_TABLE[] = {
  */
 static const uint8_t *format_name(file_format_t format)
 {
-    if(format == FILE_FORMAT_PEM) return "pem";
-    if(format == FILE_FORMAT_DER) return "der";
+    if(format == FILE_FORMAT_PEM) {
+        return "pem";
+    }
+    if(format == FILE_FORMAT_DER) {
+        return "der";
+    }
     return "auto";
 }
 
@@ -648,10 +674,18 @@ static const uint8_t *format_name(file_format_t format)
  */
 static const uint8_t *server_key_kind_name(server_key_kind_t kind)
 {
-    if(kind == SERVER_KEY_KIND_RSA) return "RSA";
-    if(kind == SERVER_KEY_KIND_ECDSA) return "ECDSA";
-    if(kind == SERVER_KEY_KIND_ED25519) return "Ed25519";
-    if(kind == SERVER_KEY_KIND_ED448) return "Ed448";
+    if(kind == SERVER_KEY_KIND_RSA) {
+        return "RSA";
+    }
+    if(kind == SERVER_KEY_KIND_ECDSA) {
+        return "ECDSA";
+    }
+    if(kind == SERVER_KEY_KIND_ED25519) {
+        return "Ed25519";
+    }
+    if(kind == SERVER_KEY_KIND_ED448) {
+        return "Ed448";
+    }
     return "unknown";
 }
 
@@ -663,10 +697,18 @@ static const uint8_t *server_key_kind_name(server_key_kind_t kind)
  */
 static const uint8_t *tls_version_name(uint16_t version)
 {
-    if(version == TLS_VERSION_1_3) return "TLS 1.3";
-    if(version == TLS_VERSION_1_2) return "TLS 1.2";
-    if(version == TLS_VERSION_1_1) return "TLS 1.1";
-    if(version == TLS_VERSION_1_0) return "TLS 1.0";
+    if(version == TLS_VERSION_1_3) {
+        return "TLS 1.3";
+    }
+    if(version == TLS_VERSION_1_2) {
+        return "TLS 1.2";
+    }
+    if(version == TLS_VERSION_1_1) {
+        return "TLS 1.1";
+    }
+    if(version == TLS_VERSION_1_0) {
+        return "TLS 1.0";
+    }
     return "unknown";
 }
 
@@ -905,6 +947,7 @@ static const uint8_t *tls_hash_name(uint16_t suite)
 }
 
 /**
+ * @internal
  * @brief Parse the format argument
  *
  * @param[in] text The text to parse the format argument from
@@ -932,6 +975,7 @@ static int parse_format_arg(const uint8_t *text, file_format_t *format)
 }
 
 /**
+ * @internal
  * @brief Parse the port argument
  *
  * @param[in] text The text to parse the port argument from
@@ -950,7 +994,7 @@ static int parse_port_arg(const uint8_t *text, uint16_t *port)
     if(errno != 0 || (const uint8_t *)end == text || *end != '\0') {
         return 0;
     }
-    if(value < 1 || value > 65535) {
+    if(value < 0 || value > 65535) {
         return 0;
     }
     *port = (uint16_t)value;
@@ -978,6 +1022,7 @@ static uint8_t *trim_in_place(uint8_t *s)
 }
 
 /**
+ * @internal
  * @brief Parse the cipher token
  *
  * @param[in] token The token to parse the cipher token from
@@ -1011,6 +1056,7 @@ static int parse_cipher_token(const uint8_t *token, uint16_t *suite)
 }
 
 /**
+ * @internal
  * @brief Parse the cipher suite list
  *
  * @param[in] arg The argument to parse the cipher suite list from
@@ -1066,15 +1112,199 @@ static int parse_cipher_suite_list(const uint8_t *arg, uint16_t *out_suites, uin
     return (count > 0U) ? 1 : 0;
 }
 
+/**
+ * @internal
+ * @brief Parse group token.
+ * @param token Parameter.
+ * @param out_group Parameter.
+ * @return Status code or result value.
+ */
+static int parse_group_token(const char *token, uint16_t *out_group)
+{
+    if(token == NULL || out_group == NULL || token[0] == '\0') {
+        return 0;
+    }
+    if(token[0] == '0' && (token[1] == 'x' || token[1] == 'X')) {
+        char *end = NULL;
+        unsigned long value = strtoul(token + 2, &end, 16);
+        if(end != token + 2 && *end == '\0' && value <= 0xFFFFUL) {
+            *out_group = (uint16_t)value;
+            return 1;
+        }
+        return 0;
+    }
+    if(STR_CASE_EQ(token, "x25519")) { *out_group = TLS_NAMED_GROUP_X25519; return 1; }
+    if(STR_CASE_EQ(token, "x448")) { *out_group = TLS_NAMED_GROUP_X448; return 1; }
+    if(STR_CASE_EQ(token, "secp256r1") || STR_CASE_EQ(token, "p-256") ||
+       STR_CASE_EQ(token, "p256") || STR_CASE_EQ(token, "prime256v1")) {
+        *out_group = TLS_NAMED_GROUP_SECP256R1; return 1;
+    }
+    if(STR_CASE_EQ(token, "secp384r1") || STR_CASE_EQ(token, "p-384") ||
+       STR_CASE_EQ(token, "p384")) {
+        *out_group = TLS_NAMED_GROUP_SECP384R1; return 1;
+    }
+    if(STR_CASE_EQ(token, "secp521r1") || STR_CASE_EQ(token, "p-521") ||
+       STR_CASE_EQ(token, "p521")) {
+        *out_group = TLS_NAMED_GROUP_SECP521R1; return 1;
+    }
+    if(STR_CASE_EQ(token, "ffdhe2048")) { *out_group = TLS_NAMED_GROUP_FFDHE2048; return 1; }
+    if(STR_CASE_EQ(token, "ffdhe3072")) { *out_group = TLS_NAMED_GROUP_FFDHE3072; return 1; }
+    if(STR_CASE_EQ(token, "ffdhe4096")) { *out_group = TLS_NAMED_GROUP_FFDHE4096; return 1; }
+    if(STR_CASE_EQ(token, "ffdhe6144")) { *out_group = TLS_NAMED_GROUP_FFDHE6144; return 1; }
+    if(STR_CASE_EQ(token, "ffdhe8192")) { *out_group = TLS_NAMED_GROUP_FFDHE8192; return 1; }
+#if NOXTLS_FEATURE_TLS_ECDHE_BRAINPOOL
+    if(STR_CASE_EQ(token, "brainpoolp256r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP256R1_TLS13; return 1; }
+    if(STR_CASE_EQ(token, "brainpoolp384r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP384R1_TLS13; return 1; }
+    if(STR_CASE_EQ(token, "brainpoolp512r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP512R1_TLS13; return 1; }
+#endif
+#if NOXTLS_FEATURE_ML_KEM
+    if(STR_CASE_EQ(token, "mlkem512") || STR_CASE_EQ(token, "ml-kem-512")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM512; return 1;
+    }
+    if(STR_CASE_EQ(token, "mlkem768") || STR_CASE_EQ(token, "ml-kem-768")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM768; return 1;
+    }
+    if(STR_CASE_EQ(token, "mlkem1024") || STR_CASE_EQ(token, "ml-kem-1024")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM1024; return 1;
+    }
+    if(STR_CASE_EQ(token, "x25519_mlkem512") || STR_CASE_EQ(token, "x25519mlkem512")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM512; return 1;
+    }
+    if(STR_CASE_EQ(token, "x25519_mlkem768") || STR_CASE_EQ(token, "x25519mlkem768")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM768; return 1;
+    }
+    if(STR_CASE_EQ(token, "x25519_mlkem1024") || STR_CASE_EQ(token, "x25519mlkem1024")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM1024; return 1;
+    }
+#if NOXTLS_FEATURE_TLS13_ECDHE_MLKEM
+    if(STR_CASE_EQ(token, "secp256r1_mlkem768") || STR_CASE_EQ(token, "secp256r1mlkem768")) {
+        *out_group = TLS_NAMED_GROUP_SECP256R1_MLKEM768; return 1;
+    }
+    if(STR_CASE_EQ(token, "secp384r1_mlkem1024") || STR_CASE_EQ(token, "secp384r1mlkem1024")) {
+        *out_group = TLS_NAMED_GROUP_SECP384R1_MLKEM1024; return 1;
+    }
+#endif
+#endif
+#if NOXTLS_FEATURE_HQC
+    if(STR_CASE_EQ(token, "hqckem128")) { *out_group = TLS_NAMED_GROUP_HQCKEM128; return 1; }
+    if(STR_CASE_EQ(token, "hqckem192")) { *out_group = TLS_NAMED_GROUP_HQCKEM192; return 1; }
+    if(STR_CASE_EQ(token, "hqckem256")) { *out_group = TLS_NAMED_GROUP_HQCKEM256; return 1; }
+    if(STR_CASE_EQ(token, "hqckem192x25519")) { *out_group = TLS_NAMED_GROUP_HQCKEM192X25519; return 1; }
+    if(STR_CASE_EQ(token, "hqckem256x448")) { *out_group = TLS_NAMED_GROUP_HQCKEM256X448; return 1; }
+#endif
+    return 0;
+}
+
+/**
+ * @internal
+ * @brief Parse group list.
+ * @param arg Parameter.
+ * @param out_groups Parameter.
+ * @param out_count Parameter.
+ * @return Status code or result value.
+ */
+static int parse_group_list(const char *arg, uint16_t *out_groups, uint32_t *out_count)
+{
+    const char *p = arg;
+    uint32_t count = 0U;
+
+    if(arg == NULL || out_groups == NULL || out_count == NULL) {
+        return 0;
+    }
+    while(*p != '\0') {
+        const char *start;
+        const char *end;
+        char token[64];
+        size_t len;
+        uint16_t grp = 0U;
+
+        while(*p == ' ' || *p == '\t') {
+            p++;
+        }
+        start = p;
+        while(*p != '\0' && *p != ',' && *p != ':') {
+            p++;
+        }
+        end = p;
+        while(end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        len = (size_t)(end - start);
+        if(len == 0U || len >= sizeof(token) || count >= MAX_CONFIGURED_GROUPS) {
+            return 0;
+        }
+        memcpy(token, start, len);
+        token[len] = '\0';
+        if(!parse_group_token(token, &grp)) {
+            printf("ERROR: Unsupported or unknown group '%s'\n", token);
+            return 0;
+        }
+        out_groups[count++] = grp;
+        if(*p == ',' || *p == ':') {
+            p++;
+            if(*p == '\0') {
+                return 0;
+            }
+        }
+    }
+    *out_count = count;
+    return (count > 0U) ? 1 : 0;
+}
+
+/**
+ * @internal
+ * @brief Group is allowed.
+ * @param allowed Parameter.
+ * @param count Parameter.
+ * @param negotiated_group Parameter.
+ * @return Status code or result value.
+ */
+static int group_is_allowed(const uint16_t *allowed, uint32_t count, uint16_t negotiated_group)
+{
+    uint32_t i;
+    if(count == 0U || negotiated_group == 0U) {
+        return 1;
+    }
+    for(i = 0U; i < count; i++) {
+        if(allowed[i] == negotiated_group) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * @internal
+ * @brief Parse naccept arg.
+ * @param text Parameter.
+ * @param out_n Parameter.
+ * @return Status code or result value.
+ */
+static int parse_naccept_arg(const char *text, uint32_t *out_n)
+{
+    char *end = NULL;
+    unsigned long val;
+    if(text == NULL || out_n == NULL || text[0] == '\0' || text[0] == '-') {
+        return 0;
+    }
+    errno = 0;
+    val = strtoul(text, &end, 10);
+    if(errno != 0 || end == text || *end != '\0' || val == 0UL || val > 0xFFFFFFFFUL) {
+        return 0;
+    }
+    *out_n = (uint32_t)val;
+    return 1;
+}
+
 static noxtls_return_t load_certificate_with_format(x509_certificate_t *cert, const uint8_t *path, file_format_t format);
 
 /**
+ * @internal
  * @brief Free the certificate chain buffers
  *
  * @param[in] chain_data The data to free the certificate chain buffers from
  * @param[in] chain_lens The lengths of the certificate chain buffers to free the certificate chain buffers from
  * @param[in] chain_count The count of the certificate chain buffers to free the certificate chain buffers from
- * @return void
  */
 static void free_certificate_chain_buffers(uint8_t **chain_data, uint32_t *chain_lens, uint32_t chain_count)
 {
@@ -1093,6 +1323,7 @@ static void free_certificate_chain_buffers(uint8_t **chain_data, uint32_t *chain
 }
 
 /**
+ * @internal
  * @brief Load the certificate chain list
  *
  * @param[in] arg The argument to load the certificate chain list from
@@ -1195,6 +1426,7 @@ static int load_certificate_chain_list(const uint8_t *arg,
 }
 
 /**
+ * @internal
  * @brief Load the file bytes
  *
  * @param[in] path The path to load the file bytes from
@@ -1249,6 +1481,7 @@ static noxtls_return_t load_file_bytes(const uint8_t *path, uint8_t **out_buf, u
 }
 
 /**
+ * @internal
  * @brief Load the certificate with format
  *
  * @param[in] cert The certificate to load the certificate with format from
@@ -1283,6 +1516,7 @@ static noxtls_return_t load_certificate_with_format(x509_certificate_t *cert, co
 }
 
 /**
+ * @internal
  * @brief Load the private key with format
  *
  * @param[in] key The private key to load the private key with format from
@@ -1317,6 +1551,7 @@ static noxtls_return_t load_private_key_with_format(x509_private_key_t *key, con
 }
 
 /**
+ * @internal
  * @brief Parse the hex bytes
  *
  * @param[in] hex The hex to parse the hex bytes from
@@ -1359,6 +1594,7 @@ static int parse_hex_bytes(const uint8_t *hex, uint8_t *out, uint16_t *out_len, 
 }
 
 /**
+ * @internal
  * @brief Parse the TLS 1.3 PSK mode
  *
  * @param[in] text The text to parse the TLS 1.3 PSK mode from
@@ -1382,6 +1618,7 @@ static int parse_tls13_psk_mode(const uint8_t *text, uint8_t *mode)
 }
 
 /**
+ * @internal
  * @brief Parse the ALPN list
  *
  * @param[in] text The text to parse the ALPN list from
@@ -1452,15 +1689,15 @@ static int parse_alpn_list(const uint8_t *text,
 }
 
 /**
+ * @internal
  * @brief Print the usage
  *
  * @param[in] prog The program to print the usage from
- * @return void
  */
 static void print_usage(const uint8_t *prog)
 {
     printf("Usage: %s [port] [options]\n", prog);
-    printf("  port                   Listen port (default: %u)\n", (unsigned)DEFAULT_PORT);
+    printf("  port                   Listen port, 0 for any free one (default: %u)\n", (unsigned)DEFAULT_PORT);
     printf("  -if, --interface <ip>  Bind interface IPv4 (default: %s)\n", DEFAULT_BIND_IP);
     printf("  -v                     Enable standard debug output\n");
     printf("  -vv                    Enable full debug output (includes verbose TLS13 traces)\n");
@@ -1476,6 +1713,9 @@ static void print_usage(const uint8_t *prog)
     printf("  --tls12-key-format <fmt> Optional TLS 1.2 key format: auto|pem|der (default: auto)\n");
     printf("                         (Unix) If omitted: <dir-of-primary-cert>/tls12_rsa.crt|.key; on Linux also <dir-of-https_server-binary>/tls12_rsa.*\n");
     printf("  --cipher-suites <lst>  Comma-separated allowlist by name or hex id (e.g. TLS_AES_128_GCM_SHA256,0x1303)\n");
+    printf("  --groups <list>        Comma-separated supported key-exchange groups (e.g. x25519,secp256r1,x25519_mlkem768)\n");
+    printf("  --keylog <file>        Write NSS key log file (TLS 1.3/1.2 traffic secrets)\n");
+    printf("  --naccept <N>          Accept N connections then exit cleanly with status 0\n");
     printf("  --alpn <protocols>     Comma-separated ALPN protocols (default: http/1.1)\n");
     printf("  --tls13-psk-id <text>  Optional TLS 1.3 external PSK identity (for interop testing)\n");
     printf("  --tls13-psk-key <hex>  Optional TLS 1.3 external PSK key in hex (without 0x)\n");
@@ -1499,11 +1739,12 @@ static void print_usage(const uint8_t *prog)
     printf("  --help, -h             Show this help message\n");
     printf("\n");
     printf("Supported private key algorithms: RSA (TLS 1.2/1.3), ECDSA, Ed25519, Ed448 (TLS 1.3)\n");
-    printf("Generate an RSA self-signed cert for testing:\n");
-    printf("  openssl req -x509 -newkey rsa:2048 -keyout server.key -out server.crt -days 365 -nodes -subj /CN=localhost\n");
+    printf("Generate an RSA self-signed cert for testing (leaf cert with SAN):\n");
+    printf("  openssl req -x509 -newkey rsa:2048 -keyout server.key -out server.crt -days 365 -nodes -subj /CN=localhost -addext \"basicConstraints=CA:FALSE\" -addext \"subjectAltName=DNS:localhost,IP:127.0.0.1\"\n");
 }
 
 /**
+ * @internal
  * @brief Create the listen socket
  *
  * @param[in] port The port to create the listen socket from
@@ -1559,10 +1800,10 @@ static socket_t create_listen_socket(uint16_t port, const uint8_t *bind_ip)
 }
 
 /**
+ * @internal
  * @brief Configure the client socket timeouts
  *
  * @param[in] sock The socket to configure the client socket timeouts from
- * @return void
  */
 static void configure_client_socket_timeouts(socket_t sock)
 {
@@ -1580,6 +1821,7 @@ static void configure_client_socket_timeouts(socket_t sock)
 }
 
 /**
+ * @internal
  * @brief Send the HTTPS data
  *
  * @param[in] user_data The user data to send the HTTPS data from
@@ -1610,6 +1852,7 @@ static int32_t https_send_cb(void *user_data, const uint8_t *data, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Receive the HTTPS data
  *
  * @param[in] user_data The user data to receive the HTTPS data from
@@ -1640,6 +1883,7 @@ static int32_t https_recv_cb(void *user_data, uint8_t *data, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Check if the request is likely a plain HTTP request
  *
  * @param[in] sock The socket to check if the request is likely a plain HTTP request from
@@ -1658,24 +1902,42 @@ static int is_likely_plain_http_request(socket_t sock)
         return 0;
     }
 
-    if(memcmp(peek, "GET ", 4) == 0) return 1;
-    if(memcmp(peek, "POST ", 5) == 0) return 1;
-    if(memcmp(peek, "HEAD ", 5) == 0) return 1;
-    if(memcmp(peek, "PUT ", 4) == 0) return 1;
-    if(memcmp(peek, "PATCH ", 6) == 0) return 1;
-    if(memcmp(peek, "DELETE ", 7) == 0) return 1;
-    if(memcmp(peek, "OPTIONS ", 8) == 0) return 1;
-    if(memcmp(peek, "TRACE ", 6) == 0) return 1;
-    if(memcmp(peek, "CONNECT ", 8) == 0) return 1;
+    if(memcmp(peek, "GET ", 4) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "POST ", 5) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "HEAD ", 5) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "PUT ", 4) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "PATCH ", 6) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "DELETE ", 7) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "OPTIONS ", 8) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "TRACE ", 6) == 0) {
+        return 1;
+    }
+    if(memcmp(peek, "CONNECT ", 8) == 0) {
+        return 1;
+    }
 
     return 0;
 }
 
 /**
+ * @internal
  * @brief Send the HTTPS required response
  *
  * @param[in] sock The socket to send the HTTPS required response from
- * @return void
  */
 static void send_https_required_response(socket_t sock)
 {
@@ -1732,10 +1994,14 @@ static void send_https_required_response(socket_t sock)
  * @return 1 if the HTTP headers are complete, 0 otherwise
  */
 /**
+ * @internal
  * @brief True if @p buf looks like the start of an HTTP/1.x request method.
  *
  * Used so interleaved empty TLS app-data records do not flush a partial
  * "GET /..." buffer into the echo path (tlsfuzzer zero-length app data).
+ * @param buf Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
  */
 static int https_buf_looks_like_http_request(const uint8_t *buf, uint32_t len)
 {
@@ -1755,6 +2021,13 @@ static int https_buf_looks_like_http_request(const uint8_t *buf, uint32_t len)
     return 0;
 }
 
+/**
+ * @internal
+ * @brief Http headers complete.
+ * @param buf Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
+ */
 static int http_headers_complete(const uint8_t *buf, uint32_t len)
 {
     uint32_t i;
@@ -1776,6 +2049,7 @@ static int http_headers_complete(const uint8_t *buf, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Detect tlsfuzzer test_lengths.py echo probes.
  *
  * Sends non-HTTP probes as A*(n-1)+LF (1..2^14 bytes) or, with
@@ -1825,6 +2099,7 @@ static int https_buf_is_tls_lengths_echo_payload(const uint8_t *buf, uint32_t le
 }
 
 /**
+ * @internal
  * @brief Serve one request
  *
  * @param[in] tls_ctx The TLS context to serve the request from
@@ -1832,7 +2107,7 @@ static int https_buf_is_tls_lengths_echo_payload(const uint8_t *buf, uint32_t le
  * @param[in] body The body of the request
  * @param[in] body_len The length of the body of the request
  * @return The return code
- */ 
+ */
 static int serve_one_request(void *tls_ctx, int is_tls13, const uint8_t *body, size_t body_len)
 {
     noxtls_return_t rc;
@@ -1982,6 +2257,14 @@ fail:
     return -1;
 }
 
+/**
+ * @internal
+ * @brief Serve one request unified.
+ * @param conn Parameter.
+ * @param body Parameter.
+ * @param body_len Parameter.
+ * @return Status code or result value.
+ */
 static int serve_one_request_unified(noxtls_tls_connection_t *conn, const uint8_t *body, size_t body_len)
 {
     noxtls_return_t rc;
@@ -2089,6 +2372,16 @@ typedef enum {
     HTTPS_IO_UNIFIED = 2
 } https_io_kind_t;
 
+/**
+ * @internal
+ * @brief Https io recv.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ * @param buf Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
+ */
 static noxtls_return_t https_io_recv(https_io_kind_t kind,
                                      void *tls_ctx,
                                      noxtls_tls_connection_t *uconn,
@@ -2104,6 +2397,16 @@ static noxtls_return_t https_io_recv(https_io_kind_t kind,
     return noxtls_tls12_recv((tls12_context_t *)tls_ctx, buf, len);
 }
 
+/**
+ * @internal
+ * @brief Https io send.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ * @param buf Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
+ */
 static noxtls_return_t https_io_send(https_io_kind_t kind,
                                      void *tls_ctx,
                                      noxtls_tls_connection_t *uconn,
@@ -2119,6 +2422,13 @@ static noxtls_return_t https_io_send(https_io_kind_t kind,
     return noxtls_tls12_send((tls12_context_t *)tls_ctx, buf, len);
 }
 
+/**
+ * @internal
+ * @brief Https io close.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ */
 static void https_io_close(https_io_kind_t kind,
                            void *tls_ctx,
                            noxtls_tls_connection_t *uconn)
@@ -2134,6 +2444,14 @@ static void https_io_close(https_io_kind_t kind,
     (void)noxtls_tls12_close((tls12_context_t *)tls_ctx);
 }
 
+/**
+ * @internal
+ * @brief Https io peer half closed.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ * @return Status code or result value.
+ */
 static int https_io_peer_half_closed(https_io_kind_t kind,
                                      void *tls_ctx,
                                      noxtls_tls_connection_t *uconn)
@@ -2159,6 +2477,16 @@ static int https_io_peer_half_closed(https_io_kind_t kind,
     return (state == TLS_STATE_CLOSING || state == TLS_STATE_CLOSED) ? 1 : 0;
 }
 
+/**
+ * @internal
+ * @brief Https send html response.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ * @param body Parameter.
+ * @param body_len Parameter.
+ * @return Status code or result value.
+ */
 static int https_send_html_response(https_io_kind_t kind,
                                     void *tls_ctx,
                                     noxtls_tls_connection_t *uconn,
@@ -2212,10 +2540,17 @@ static int https_send_html_response(https_io_kind_t kind,
 }
 
 /**
+ * @internal
  * @brief tlsfuzzer interop session: echo non-HTTP app data, serve HTTP when requested.
  *
  * Returns when the peer closes the TLS connection or recv fails. Does not initiate
  * close_notify on its own, but replies with close_notify when the peer half-closes.
+ * @param kind Parameter.
+ * @param tls_ctx Parameter.
+ * @param uconn Parameter.
+ * @param http_body Parameter.
+ * @param http_body_len Parameter.
+ * @return Status code or result value.
  */
 static int serve_interop_session(https_io_kind_t kind,
                                  void *tls_ctx,
@@ -2319,6 +2654,7 @@ static int serve_interop_session(https_io_kind_t kind,
 }
 
 /**
+ * @internal
  * @brief Build the HTTP body
  *
  * @param[in] body_buf The buffer to build the HTTP body into
@@ -2380,6 +2716,7 @@ static int build_http_body(uint8_t *body_buf,
 }
 
 /**
+ * @internal
  * @brief Sync ECC public coordinates from the leaf certificate SPKI.
  *
  * OpenSSL-generated keys can disagree with NoxTLS's d*G reconstruction on some
@@ -2424,9 +2761,9 @@ static int https_sync_ecc_public_from_cert(ecc_key_t *ecc, const x509_certificat
 }
 
 /**
+ * @internal
  * @brief Free all loaded TLS 1.3 ECDSA matrix identity slots.
  *
- * @return void
  */
 static void https_tls13_ecdsa_matrix_free_all(void)
 {
@@ -2442,6 +2779,7 @@ static void https_tls13_ecdsa_matrix_free_all(void)
 }
 
 /**
+ * @internal
  * @brief Load the HTTPS TLS 1.3 ECDSA matrix
  *
  * @param[in] dir The directory to load the HTTPS TLS 1.3 ECDSA matrix from
@@ -2538,6 +2876,7 @@ static int https_tls13_ecdsa_matrix_load(const uint8_t *dir, file_format_t cert_
 }
 
 /**
+ * @internal
  * @brief Configure the ECDSA identities
  *
  * @param[in] ctx The context to configure the ECDSA identities from
@@ -2575,6 +2914,7 @@ static int https_tls13_configure_ecdsa_identities(tls13_context_t *ctx, ecc_key_
  * @return The return code
  */
 /**
+ * @internal
  * @brief Load the CA that client certificates must chain to into the global trust store.
  * @param ca_file Path to DER/PEM certificate file.
  * @return NOXTLS_RETURN_SUCCESS on success, failure code otherwise.
@@ -2608,6 +2948,12 @@ static noxtls_return_t https_server_load_client_ca(const uint8_t *ca_file)
     return rc;
 }
 
+/**
+ * @brief Main.
+ * @param argc Parameter.
+ * @param argv Parameter.
+ * @return Status code or result value.
+ */
 int main(int argc, char **argv)
 {
     uint16_t port = DEFAULT_PORT;
@@ -2626,6 +2972,11 @@ int main(int argc, char **argv)
     file_format_t tls12_key_format = FILE_FORMAT_AUTO;
     uint16_t configured_cipher_suites[MAX_CIPHER_SUITES];
     uint32_t configured_cipher_suite_count = 0;
+    uint16_t configured_groups[MAX_CONFIGURED_GROUPS];
+    uint32_t configured_group_count = 0;
+    const uint8_t *keylog_file = NULL;
+    uint32_t max_accepts = 0;
+    uint32_t accepted_connections = 0;
     uint8_t alpn_protocol_bufs[MAX_ALPN_PROTOCOLS][MAX_ALPN_PROTOCOL_LEN];
     const uint8_t *alpn_protocol_ptrs[MAX_ALPN_PROTOCOLS];
     uint32_t configured_alpn_count = DEFAULT_ALPN_PROTOCOL_COUNT;
@@ -2776,6 +3127,34 @@ int main(int argc, char **argv)
                 print_usage(argv[0]);
                 goto cleanup;
             }
+        } else if((strcmp(argv[i], "--groups") == 0 || strcmp(argv[i], "-groups") == 0) && i + 1 < argc) {
+            if(!parse_group_list(argv[++i], configured_groups, &configured_group_count)) {
+                printf("ERROR: Invalid --groups value.\n");
+                print_usage((const uint8_t *)argv[0]);
+                goto cleanup;
+            }
+        } else if(strncmp(argv[i], "--groups=", 9) == 0) {
+            if(!parse_group_list(argv[i] + 9, configured_groups, &configured_group_count)) {
+                printf("ERROR: Invalid --groups value.\n");
+                print_usage((const uint8_t *)argv[0]);
+                goto cleanup;
+            }
+        } else if((strcmp(argv[i], "--keylog") == 0 || strcmp(argv[i], "-keylog") == 0) && i + 1 < argc) {
+            keylog_file = (const uint8_t *)argv[++i];
+        } else if(strncmp(argv[i], "--keylog=", 9) == 0) {
+            keylog_file = (const uint8_t *)(argv[i] + 9);
+        } else if((strcmp(argv[i], "--naccept") == 0 || strcmp(argv[i], "-naccept") == 0) && i + 1 < argc) {
+            if(!parse_naccept_arg(argv[++i], &max_accepts)) {
+                printf("ERROR: Invalid --naccept value (expected positive integer).\n");
+                print_usage((const uint8_t *)argv[0]);
+                goto cleanup;
+            }
+        } else if(strncmp(argv[i], "--naccept=", 10) == 0) {
+            if(!parse_naccept_arg(argv[i] + 10, &max_accepts)) {
+                printf("ERROR: Invalid --naccept value (expected positive integer).\n");
+                print_usage((const uint8_t *)argv[0]);
+                goto cleanup;
+            }
         } else if(noxtls_u8_strcmp(argv[i], "--alpn") == 0 && i + 1 < argc) {
             alpn_list_text = argv[++i];
         } else if(noxtls_u8_strcmp(argv[i], "--tls13-psk-id") == 0 && i + 1 < argc) {
@@ -2886,6 +3265,9 @@ int main(int argc, char **argv)
     if(debug_log_file != NULL && noxtls_debug_set_log_file(debug_log_file) != 0) {
         printf("ERROR: Failed to open debug log file '%s'\n", debug_log_file);
         goto cleanup;
+    }
+    if(keylog_file != NULL && keylog_file[0] != '\0') {
+        noxtls_tls13_set_keylog_file(keylog_file);
     }
 
     if(load_certificate_with_format(&cert, cert_file, cert_format) != NOXTLS_RETURN_SUCCESS) {
@@ -3121,10 +3503,27 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
+    if(port == 0U) {
+        /* Port 0 takes any free port: report the one in use. */
+        struct sockaddr_in bound;
+#ifdef _WIN32
+        int bound_len = (int)sizeof(bound);
+#else
+        socklen_t bound_len = (socklen_t)sizeof(bound);
+#endif
+        memset(&bound, 0, sizeof(bound));
+        if(getsockname(listen_sock, (struct sockaddr *)&bound, &bound_len) != 0) {
+            printf("ERROR: Failed to query the listen port\n");
+            goto cleanup;
+        }
+        port = ntohs(bound.sin_port);
+    }
+
     printf("HTTPS server (NoxTLS %s) listening on https://%s:%u/\n",
            HTTPS_SERVER_APP_VERSION,
            bind_ip,
            (unsigned)port);
+    (void)fflush(stdout);
     printf("Certificate: %s (%s)\n", cert_file, format_name(cert_format));
     if(server_cert_chain_count > 0U) {
         printf("Certificate chain: %u intermediate certificate(s)\n", (unsigned)server_cert_chain_count);
@@ -3137,6 +3536,23 @@ int main(int argc, char **argv)
     }
     if(debug_log_file != NULL) {
         printf("Debug log file: %s\n", debug_log_file);
+    }
+    if(keylog_file != NULL) {
+        printf("Keylog file: %s\n", (const char *)keylog_file);
+#if !NOXTLS_FEATURE_KEYLOG
+        printf("WARNING: NOXTLS_FEATURE_KEYLOG=0 in this build; keylog file will not be written\n");
+#endif
+    }
+    if(configured_group_count > 0U) {
+        printf("Configured supported groups (%u):", (unsigned)configured_group_count);
+        for(i = 0; i < (int)configured_group_count; i++) {
+            printf(" %s(0x%04X)", (const char *)tls_group_name(configured_groups[i]),
+                   (unsigned)configured_groups[i]);
+        }
+        printf("\n");
+    }
+    if(max_accepts > 0U) {
+        printf("Max accepted connections (--naccept): %u\n", (unsigned)max_accepts);
     }
     printf("Private key algorithm: %s\n", server_key_kind_name(server_key_kind));
     if(server_key_kind != SERVER_KEY_KIND_RSA) {
@@ -3185,10 +3601,16 @@ int main(int argc, char **argv)
         }
     }
     printf("Press Ctrl+C to stop.\n\n");
+    (void)fflush(stdout);
 
     g_app_workspace_persistent_off = g_app_workspace_off;
     exit_code = 0;
     for(;;) {
+        if(max_accepts > 0U && accepted_connections >= max_accepts) {
+            printf("Reached --naccept limit (%u); exiting cleanly.\n", (unsigned)max_accepts);
+            (void)fflush(stdout);
+            break;
+        }
         struct sockaddr_in client_addr;
 #ifdef _WIN32
         int client_len = sizeof(client_addr);
@@ -3199,6 +3621,7 @@ int main(int argc, char **argv)
         if(client_sock == INVALID_SOCKET_VALUE) {
             continue;
         }
+        accepted_connections++;
         configure_client_socket_timeouts(client_sock);
 
         {
@@ -3392,6 +3815,16 @@ int main(int argc, char **argv)
                         if(negotiated_version == TLS_VERSION_1_3) {
                             negotiated_suite = tls13_ctx.cipher_suite;
                             tls13_group = tls13_ctx.selected_kex_group;
+                            if(!group_is_allowed(configured_groups, configured_group_count, tls13_group)) {
+                                printf("ERROR: Negotiated group %s (0x%04X) not in --groups allowlist; closing\n",
+                                       (const char *)tls_group_name(tls13_group), (unsigned)tls13_group);
+                                noxtls_tls13_close(&tls13_ctx);
+                                noxtls_tls13_context_free(&tls13_ctx);
+                                noxtls_tls12_context_free(&tls12_ctx);
+                                noxtls_tls_context_free(&base_ctx);
+                                close_client_socket(client_sock);
+                                continue;
+                            }
                         } else if(negotiated_version == TLS_VERSION_1_2) {
                             negotiated_suite = tls12_ctx.cipher_suite;
                         }
@@ -3536,6 +3969,14 @@ int main(int argc, char **argv)
 
                     suite = tls13_ctx.cipher_suite;
                     group = tls13_ctx.selected_kex_group;
+                    if(!group_is_allowed(configured_groups, configured_group_count, group)) {
+                        printf("ERROR: Negotiated group %s (0x%04X) not in --groups allowlist; closing\n",
+                               (const char *)tls_group_name(group), (unsigned)group);
+                        noxtls_tls13_close(&tls13_ctx);
+                        noxtls_tls13_context_free(&tls13_ctx);
+                        close_client_socket(client_sock);
+                        continue;
+                    }
                     printf("TLS handshake complete: version=TLS 1.3 suite=%s (0x%04X)\n",
                            tls_cipher_suite_name(suite),
                            (unsigned)suite);
@@ -3619,6 +4060,14 @@ int main(int argc, char **argv)
                     if(ver == TLS_VERSION_1_3) {
                         suite = uconn.ver.tls13.cipher_suite;
                         group = uconn.ver.tls13.selected_kex_group;
+                        if(!group_is_allowed(configured_groups, configured_group_count, group)) {
+                            printf("ERROR: Negotiated group %s (0x%04X) not in --groups allowlist; closing\n",
+                                   (const char *)tls_group_name(group), (unsigned)group);
+                            noxtls_tls_connection_close(&uconn);
+                            noxtls_tls_connection_free(&uconn);
+                            close_client_socket(client_sock);
+                            continue;
+                        }
                     } else if(ver == TLS_VERSION_1_2) {
                         suite = uconn.ver.tls12.cipher_suite;
                     }
@@ -3782,6 +4231,16 @@ int main(int argc, char **argv)
                     if(negotiated_version == TLS_VERSION_1_3) {
                         negotiated_suite = tls13_ctx.cipher_suite;
                         tls13_group = tls13_ctx.selected_kex_group;
+                        if(!group_is_allowed(configured_groups, configured_group_count, tls13_group)) {
+                            printf("ERROR: Negotiated group %s (0x%04X) not in --groups allowlist; closing\n",
+                                   (const char *)tls_group_name(tls13_group), (unsigned)tls13_group);
+                            noxtls_tls13_close(&tls13_ctx);
+                            noxtls_tls13_context_free(&tls13_ctx);
+                            noxtls_tls12_context_free(&tls12_ctx);
+                            noxtls_tls_context_free(&base_ctx);
+                            close_client_socket(client_sock);
+                            continue;
+                        }
                     } else if(negotiated_version == TLS_VERSION_1_2) {
                         negotiated_suite = tls12_ctx.cipher_suite;
                     }

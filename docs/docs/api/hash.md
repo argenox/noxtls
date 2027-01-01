@@ -139,33 +139,13 @@ int main(void)
 void noxtls_add_padding_length(uint8_t * data, uint32_t block_size, uint64_t length, uint8_t length_size);
 ```
 
-Write a big-endian message bit length into the tail of a padding block.
-
-Internal helper shared by the SHA-1, SHA-2 and other Merkle-Damgard hashes. Applications do not need it. The bit length is length times 8. If length_size is larger than 8, the leading bytes of the field are set to zero. The call does nothing if data is NULL, block_size or length_size is 0, or length_size is larger than block_size.
-
-**Parameters:**
-
-- `data` (in, out): Block buffer of block_size bytes. Only the last length_size bytes are written.
-- `block_size` (in): Size of data in bytes (64 for SHA-256, 128 for SHA-512).
-- `length` (in): Message length in bytes.
-- `length_size` (in): Size of the length field in bytes (8 or 16).
-
 ### `noxtls_add_padding_length_little`
 
 ```c
 void noxtls_add_padding_length_little(uint8_t * data, uint32_t block_size, uint64_t length, uint8_t length_size);
 ```
 
-Write a little-endian message bit length into the tail of a padding block.
-
-Internal helper for MD4, MD5 and RIPEMD-160 style padding. Applications do not need it. The bit length is length times 8. The call does nothing if data is NULL, block_size or length_size is 0, or length_size is larger than block_size.
-
-**Parameters:**
-
-- `data` (in, out): Block buffer of block_size bytes. Only the last length_size bytes are written.
-- `block_size` (in): Size of data in bytes.
-- `length` (in): Message length in bytes.
-- `length_size` (in): Size of the length field in bytes (8).
+Adds padding length to the data (little-endian length field)
 
 ### `noxtls_print_hash`
 
@@ -173,14 +153,14 @@ Internal helper for MD4, MD5 and RIPEMD-160 style padding. Applications do not n
 void noxtls_print_hash(const uint8_t * hash, uint16_t len);
 ```
 
-Print a digest as lowercase hex followed by a newline.
-
-Output goes through noxtls_debug_printf. The call does nothing if hash is NULL or len is 0.
+Print the hash
 
 **Parameters:**
 
-- `hash` (in): Digest bytes, len readable bytes.
-- `len` (in): Number of bytes to print.
+- `hash` (in): The hash to print.
+- `len` (in): The length of the hash.
+
+**Returns:** void
 
 ### `noxtls_sha_init`
 
@@ -188,16 +168,7 @@ Output goes through noxtls_debug_printf. The call does nothing if hash is NULL o
 noxtls_return_t noxtls_sha_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo);
 ```
 
-Start a hash computation with the algorithm selected at run time.
-
-Stores algo in the context and calls the matching per-algorithm init function. Use this entry point when the digest is chosen by configuration or negotiation. Every noxtls_hash_algos_t value is accepted if its feature flag is enabled in the build.
-
-**Parameters:**
-
-- `ctx` (out): Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
-- `algo` (in): One of the NOXTLS_HASH_ identifiers, for example NOXTLS_HASH_SHA_256.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL. NOXTLS_RETURN_NOT_SUPPORTED if algo is unknown or its algorithm is disabled in this build.
+Initialize SHA dispatcher Feature-gated #else arms may be compile-time unreachable (2.1).
 
 ### `noxtls_sha_update`
 
@@ -205,17 +176,7 @@ Stores algo in the context and calls the matching per-algorithm init function. U
 noxtls_return_t noxtls_sha_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into a computation started with noxtls_sha_init.
-
-May be called any number of times before noxtls_sha_finish.
-
-**Parameters:**
-
-- `ctx` (in, out): Context initialised by noxtls_sha_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. Must not be NULL, even when len is 0.
-- `len` (in): Number of bytes in data.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or data is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the algorithm stored in ctx is unknown or disabled in this build. Otherwise the code returned by the per-algorithm update function.
+Update SHA dispatcher
 
 ### `noxtls_sha_finish`
 
@@ -223,14 +184,13 @@ May be called any number of times before noxtls_sha_finish.
 noxtls_return_t noxtls_sha_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 ```
 
-Finish a computation started with noxtls_sha_init and write the digest.
+Finish SHA dispatcher
 
-The digest length depends on the algorithm stored in the context: 16 bytes for MD4 and MD5, 20 for SHA-1 and RIPEMD-160, 28 for SHA-224, SHA-512/224 and SHA3-224, 32 for SHA-256, SHA-512/256, SHA3-256 and BLAKE2s-256, 48 for SHA-384 and SHA3-384, 64 for SHA-512, SHA3-512 and BLAKE2b-512. Initialise the context again before reuse.
+### `noxtls_sha_clone`
 
-**Parameters:**
+```c
+noxtls_return_t noxtls_sha_clone(noxtls_sha_ctx_t * dst, const noxtls_sha_ctx_t * src);
+```
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives the digest. Caller-allocated. A 64-byte buffer fits every algorithm. Must not be NULL.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the algorithm stored in ctx is unknown or disabled in this build. Otherwise the code returned by the per-algorithm finish function.
+Copy a hash context, including buffered data (transcript forks). Works for every algorithm noxtls_sha_init() accepts, and for contexts set up with the per-algorithm MD4/MD5/SHA-1/SHA-224/256/RIPEMD-160 init functions. Contexts hold no pointers, so the two are independent afterwards.
 

@@ -31,6 +31,11 @@
 
 #include "noxtls_stm32wb_bus.h"
 
+/**
+ * @brief Stm32wb bus rd.
+ * @param addr Parameter addr.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_stm32wb_bus_rd(uint32_t addr)
 {
     /* cppcheck-suppress [misra-c2012-11.4, misra-c2012-11.6] ; MMIO access, see file header */
@@ -39,6 +44,11 @@ uint32_t noxtls_stm32wb_bus_rd(uint32_t addr)
     return *reg;
 }
 
+/**
+ * @brief Stm32wb bus wr.
+ * @param addr Parameter addr.
+ * @param value Parameter value.
+ */
 void noxtls_stm32wb_bus_wr(uint32_t addr, uint32_t value)
 {
     /* cppcheck-suppress [misra-c2012-11.4, misra-c2012-11.6] ; MMIO access, see file header */

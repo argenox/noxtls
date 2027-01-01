@@ -1,7 +1,7 @@
 ---
 sidebar_position: 8
 title: "DTLS 1.3"
-description: How to run DTLS 1.3 with NoxTLS over UDP, including datagram callbacks, retransmission timing, cookies, connection IDs and single-association servers.
+description: DTLS 1.3 guide for NoxTLS - RFC 9147 unified header, Connection ID, ACKs, retransmission, and TLS 1.3 handshake over UDP.
 keywords:
   - noxtls
   - dtls 1.3
@@ -14,7 +14,7 @@ keywords:
 
 DTLS 1.3 brings the TLS 1.3 handshake model to datagram transports such as UDP. NoxTLS exposes DTLS 1.3 through the TLS 1.3 context and send/receive APIs, with DTLS-specific record handling, retransmission, replay protection, ACKs, and Connection ID support underneath.
 
-Use [noxtls_dtls13_context_init](./api/dtls13.md#noxtls_dtls13_context_init) to initialize a [tls13_context_t](./api/tls13.md#tls13_context_t) for datagram operation, then configure the shared [DTLS API](./api/dtls.md) before calling the normal TLS 1.3 client or server handshake functions.
+Use [noxtls_dtls13_context_init](./api/dtls13#noxtls_dtls13_context_init) to initialize a [tls13_context_t](./api/tls13#tls13_context_t) for datagram operation, then configure the shared [DTLS API](./api/dtls) before calling the normal TLS 1.3 client or server handshake functions.
 
 ## Features
 
@@ -33,106 +33,29 @@ Use [noxtls_dtls13_context_init](./api/dtls13.md#noxtls_dtls13_context_init) to 
 | KeyUpdate | Independent read and write epoch tracking during application traffic |
 | Anti-amplification | Configurable server-side response limits until the peer is validated |
 
-## Typical setup
-
-The example is a complete translation unit for a DTLS 1.3 server that serves one peer on a connected UDP socket and authenticates with an external PSK. A certificate-based server sets `ctx->server_cert` and a private key instead of the PSK, exactly as for TLS 1.3.
+## Typical Setup
 
 ```c
-#include "noxtls_common.h"
-#include "noxtls_tls_common.h"
-#include "noxtls_dtls_common.h"
-#include "noxtls_tls13.h"
+tls13_context_t ctx;
 
-/* One datagram per call. recv returns 0 when nothing arrived within its timeout. */
-extern int32_t udp_send_cb(void *user, const uint8_t *data, uint32_t len);
-extern int32_t udp_recv_cb(void *user, uint8_t *data, uint32_t len);
-extern uint64_t now_ms_cb(void *user);              /* monotonic milliseconds */
+noxtls_dtls13_context_init(&ctx, TLS_ROLE_CLIENT);
+noxtls_tls_set_io_callbacks(&ctx.base.base, send_cb, recv_cb, user_data);
+noxtls_dtls_set_mtu(&ctx.base, 1200);
+dtls_set_retransmit(&ctx.base, 1000, 2000, 5);
 
-noxtls_return_t dtls13_serve_one(tls13_context_t *ctx, void *udp,
-                                 const uint8_t *peer_addr, uint32_t peer_addr_len,
-                                 const uint8_t *identity, uint16_t identity_len,
-                                 const uint8_t *key, uint16_t key_len,
-                                 uint32_t max_polls)
-{
-    uint8_t buf[512];
-    uint32_t len = sizeof(buf);
-    noxtls_return_t rc = noxtls_dtls13_context_init(ctx, TLS_ROLE_SERVER);
-
-    if (rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    (void)noxtls_tls_set_io_callbacks(&ctx->base.base, udp_send_cb, udp_recv_cb, udp);
-    (void)noxtls_tls_set_time_callback(&ctx->base.base, now_ms_cb);
-    (void)noxtls_dtls_set_mtu(&ctx->base, 1200U);
-    (void)dtls_set_retransmit(&ctx->base, 1000U, 2000U, 5U);   /* 1 s, doubling, 5 attempts */
-
-    /* Bind the cookie to the peer address so that it cannot be replayed from another one. */
-    (void)noxtls_dtls_set_peer_identity(&ctx->base, peer_addr, peer_addr_len);
-
-    rc = tls13_set_external_psk(ctx, identity, identity_len, key, key_len,
-                                TLS13_PSK_KE_MODE_PSK_DHE_KE);
-
-    /* Handshake: TIMEOUT means "no datagram yet", so poll again until your deadline. */
-    while (rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_tls13_accept(ctx);
-        if (rc == NOXTLS_RETURN_SUCCESS) {
-            break;
-        }
-        if ((rc == NOXTLS_RETURN_TIMEOUT) && (max_polls > 0U)) {
-            max_polls -= 1U;
-            rc = NOXTLS_RETURN_SUCCESS;
-        }
-    }
-
-    /* Echo one message. */
-    while (rc == NOXTLS_RETURN_SUCCESS) {
-        len = sizeof(buf);
-        rc = noxtls_tls13_recv(ctx, buf, &len);
-        if ((rc == NOXTLS_RETURN_TIMEOUT) && (max_polls > 0U)) {
-            max_polls -= 1U;
-            rc = NOXTLS_RETURN_SUCCESS;
-            continue;
-        }
-        if ((rc == NOXTLS_RETURN_SUCCESS) && (len > 0U)) {
-            rc = noxtls_tls13_send(ctx, buf, len);
-            break;
-        }
-    }
-
-    (void)noxtls_tls13_close(ctx);
-    (void)noxtls_tls13_context_free(ctx);
-    return rc;
-}
+noxtls_tls13_connect(&ctx);
+noxtls_tls13_send(&ctx, data, data_len);
 ```
 
-A client is the same with `TLS_ROLE_CLIENT` and [noxtls_tls13_connect](./api/tls13.md#noxtls_tls13_connect). A complete client is in the [DTLS 1.3 API reference](./api/dtls13.md#minimal-example).
+Servers use the same DTLS initialization call with `TLS_ROLE_SERVER`, configure certificate and key material as they would for TLS 1.3, and then call [noxtls_tls13_accept](./api/tls13#noxtls_tls13_accept).
 
-## Datagram callbacks and timing
+## Transport Model
 
-The callbacks have the same signatures as for TLS, with datagram semantics:
+NoxTLS keeps transport ownership with the caller. The DTLS stack calls the configured send and receive callbacks with complete datagram payloads and expects the application to preserve peer association in `user_data`, such as a connected UDP socket or a socket plus peer address.
 
-| Callback | Contract |
-|----------|----------|
-| Send | Send `len` bytes as one datagram. Return `len`, or a negative value on error. |
-| Receive | Return one whole datagram, at most `len` bytes. Return 0 when no datagram arrived within your receive timeout. Return a negative value on error. |
-| Time | Return monotonic milliseconds. Set it with `noxtls_tls_set_time_callback()`. |
+Before the peer is validated, servers can use [noxtls_dtls_set_anti_amplification_limit](./api/dtls#noxtls_dtls_set_anti_amplification_limit). A peer is considered validated after cookie validation or by explicitly calling [noxtls_dtls_mark_validated](./api/dtls#noxtls_dtls_mark_validated) when the application has out-of-band address validation.
 
-Retransmission is driven by the receive callback returning 0:
-
-1. When a flight is outstanding and the receive callback returns 0, the library reads the time callback.
-2. If the retransmission timer has not expired, the call returns `NOXTLS_RETURN_TIMEOUT`. Call the handshake function again.
-3. If it has expired, the library resends the flight, backs the timer off and waits again.
-4. After `max_attempts` unanswered retransmissions the library stops resending and keeps returning `NOXTLS_RETURN_TIMEOUT`. It does not close the association. Your own handshake deadline ends it.
-
-Choose a receive timeout that is shorter than the retransmission timer, for example 100 to 250 ms for a 1 second timer, so that the timer is checked often enough. Without a time callback the library cannot measure elapsed time, and every 0 return from the receive callback counts as an expired timer.
-
-`dtls_set_retransmit(&ctx->base, timeout_ms, backoff, max_attempts)` sets the initial timer, the back-off factor in thousandths (2000 doubles the timer) and the attempt budget. The defaults are 1000 ms and 4 attempts. The backed-off timer is capped at 60 seconds. With DTLS 1.3 ACKs the timer adapts to the measured round-trip time.
-
-Source: `dtls_read_datagram()` in `noxtls-lib/tls/noxtls_dtls_common.c`.
-
-Size the receive buffer of your callback for the largest datagram: `noxtls_dtls_datagram_max(&ctx->base)` returns it.
-
-## Single-association servers
+## Single-Association Servers
 
 A server that holds one association at a time and admits clients itself (for example a
 device that must not lose its current session to a stray ClientHello) can take the
@@ -161,7 +84,6 @@ suite and group as `noxtls_dtls13_stateless_hrr()`. The cookie format and its ch
 (expiry, address binding, single use) belong to the application.
 
 ```c
-/* Fragment: return values of the first two calls are not checked here for brevity. */
 /* First ClientHello (no cookie): answer statelessly. */
 noxtls_dtls13_client_hello_hash(ch1, ch1_len, ch1_hash);
 /* ... build a cookie that carries ch1_hash and binds the peer address ... */
@@ -176,8 +98,8 @@ if(noxtls_dtls13_ch2_binder_check(ch2, ch2_len, ch1_hash, suite, 0U, identity, i
 }
 ```
 
-## API references
+## API References
 
-- [DTLS common API](./api/dtls.md): MTU, retransmission, ACK limits, cookies, replay helpers, and base context.
-- [DTLS 1.3 API](./api/dtls13.md): DTLS 1.3 initialization and the TLS 1.3 APIs used with datagram transport.
-- [TLS 1.3 API](./api/tls13.md): handshake, data, PSK, 0-RTT, session tickets, ALPN, SNI, and certificate APIs.
+- [DTLS common API](./api/dtls) - MTU, retransmission, ACK limits, cookies, replay helpers, and base context.
+- [DTLS 1.3 API](./api/dtls13) - DTLS 1.3 initialization and the TLS 1.3 APIs used with datagram transport.
+- [TLS 1.3 API](./api/tls13) - handshake, data, PSK, 0-RTT, session tickets, ALPN, SNI, and certificate APIs.

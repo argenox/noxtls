@@ -409,6 +409,12 @@ static void noxtls_efr32_st_record(noxtls_efr32_selftest_t *res, uint32_t bit, u
     }
 }
 
+/**
+ * @brief Efr32 selftest.
+ * @param result Parameter result.
+ * @param disable_failed Parameter disable_failed.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_selftest(noxtls_efr32_selftest_t *result, uint8_t disable_failed)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NULL;

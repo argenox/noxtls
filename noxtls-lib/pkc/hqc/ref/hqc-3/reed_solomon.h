@@ -181,7 +181,7 @@ static const uint8_t eval_alpha_pow[PARAM_K][PARAM_T] = {
     {0x1B, 0x5E, 0xB3, 0xE4, 0x94, 0xE8, 0x20, 0x4D, 0x35, 0x91, 0x9F, 0x1D, 0x04, 0x6C, 0x63, 0xFA}};
 
 static void reed_solomon_encode(uint64_t* cdw, const uint64_t* msg);
-static void reed_solomon_decode(uint64_t* msg, uint64_t* cdw);
+static void reed_solomon_decode(uint64_t* msg, const uint64_t* cdw);
 
 
 #endif  // HQC_REED_SOLOMON_H

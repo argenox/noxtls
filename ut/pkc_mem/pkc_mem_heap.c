@@ -45,7 +45,8 @@
  * The test fails if an operation fails, leaks, has no threshold, or exceeds its
  * peak/held threshold. Thresholds live in g_thresholds below (measured + 10 %, rounded
  * up). Regenerate them with `pkc_mem_heap --print-thresholds`, which prints the rows
- * ready to paste (thresholds are then not enforced). Operations of features or curves
+ * ready to paste (thresholds are then not enforced). Builds with
+ * NOXTLS_FEATURE_KEYGEN_PCT take some keygen rows from g_pct_thresholds. Operations of features or curves
  * that are compiled out are skipped; table rows for them are ignored.
  */
 
@@ -158,6 +159,19 @@ static const pkc_mem_threshold_t g_thresholds[] = {
     { "ffdhe2048_keygen", 6768U, 0U },
     { "ffdhe2048_shared", 6486U, 0U },
 };
+
+#if NOXTLS_FEATURE_KEYGEN_PCT
+/* With the pairwise consistency test, EC key generation also signs and verifies
+ * with the new pair. These rows replace the ones above for those operations only
+ * (same rule: measured + 10 %, rounded up); everything else keeps the default. */
+static const pkc_mem_threshold_t g_pct_thresholds[] = {
+    { "p256_keygen", 2262U, 36U },
+    { "p384_keygen", 4145U, 53U },
+    { "p384_keygen_ecdh", 4145U, 53U },
+    { "p521_keygen", 1734U, 80U },
+    { "p521_keygen_ecdh", 1734U, 80U },
+};
+#endif
 
 /* ------------------------------------------------------------------ allocator wrappers */
 void *pkc_mem_pool_malloc_at(size_t size, const char *file, uint32_t line, const char *function);
@@ -680,6 +694,13 @@ static int op_ffdhe_shared(void)
 static const pkc_mem_threshold_t *find_threshold(const char *name)
 {
     size_t i;
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    for(i = 0U; i < (sizeof(g_pct_thresholds) / sizeof(g_pct_thresholds[0])); i++) {
+        if(strcmp(g_pct_thresholds[i].name, name) == 0) {
+            return &g_pct_thresholds[i];
+        }
+    }
+#endif
     for(i = 0U; i < (sizeof(g_thresholds) / sizeof(g_thresholds[0])); i++) {
         if(strcmp(g_thresholds[i].name, name) == 0) {
             return &g_thresholds[i];

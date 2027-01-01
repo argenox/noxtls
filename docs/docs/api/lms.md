@@ -310,7 +310,7 @@ Generates a key pair. The top tree is derived from I and SEED as in RFC 8554 App
 - `private_key`: at least `NOXTLS_HSS_PRIVATE_KEY_LEN` bytes; receives the blob with counter 0.
 
 Pass NULL for both in production; the library then uses an AES-256 CTR_DRBG seeded from the
-configured entropy source (see [DRBG](./drbg.md)). Explicit `seed` and `id` exist for known
+configured entropy source (see [DRBG](/docs/api/drbg)). Explicit `seed` and `id` exist for known
 answer tests (RFC 8554 and ACVP vectors). Never reuse a seed for a second key: the same seed gives the
 same one-time keys.
 

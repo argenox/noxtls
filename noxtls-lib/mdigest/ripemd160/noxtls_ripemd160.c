@@ -14,7 +14,7 @@
 * CONTACT: info@argenox.com
 *
 *
-* File:    noxtls_md5.h
+* File:    noxtls_ripemd160.c
 * Summary: Message Digest Algorithm 5 (MD5)
 * Defined in RFC 1321
 *
@@ -388,11 +388,17 @@ noxtls_return_t noxtls_ripemd160_verify(const uint8_t * data, uint32_t len, cons
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
     noxtls_secure_zero(out, sizeof(out));
-    if ((noxtls_ripemd160_init(&ctx) == NOXTLS_RETURN_SUCCESS) &&
-        (noxtls_ripemd160_update(&ctx, data, len) == NOXTLS_RETURN_SUCCESS) &&
-        (noxtls_ripemd160_finish(&ctx, out) == NOXTLS_RETURN_SUCCESS) &&
-        (noxtls_ct_equal(out, expected, (size_t)HASH_RIPEMD160_OUT_LEN) != 0)) {
-        rc = NOXTLS_RETURN_SUCCESS;
+    noxtls_return_t hrc = noxtls_ripemd160_init(&ctx);
+    if (hrc == NOXTLS_RETURN_SUCCESS) {
+        hrc = noxtls_ripemd160_update(&ctx, data, len);
+    }
+    if (hrc == NOXTLS_RETURN_SUCCESS) {
+        hrc = noxtls_ripemd160_finish(&ctx, out);
+    }
+    if (hrc == NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_ct_equal(out, expected, (size_t)HASH_RIPEMD160_OUT_LEN) != 0) {
+            rc = NOXTLS_RETURN_SUCCESS;
+        }
     }
     /* The context and digest describe the (possibly secret) input. */
     noxtls_secure_zero(&ctx, sizeof(ctx));

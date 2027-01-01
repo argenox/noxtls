@@ -11,96 +11,53 @@
 *
 * See the LICENSE file in the project root for full details.
 * CONTACT: info@argenox.com
-* 
 *
-* File:    main.c
-* Summary: AES Utility Main Application
 *
-*/
+* File:    aes_main.c
+* Summary: AES Utility Main Application (Encrypt & Decrypt)
+*
+*****************************************************************************/
 
 /**
  * @file aes_main.c
  * @brief AES encryption/decryption command-line utility (ECB, CBC, CTR, CFB, OFB, XTS, GCM).
  * @defgroup noxtls_app_aes AES utility
- * @details
- * Command-line tool for AES encrypt/decrypt. Requires algorithm (128, 192, 256),
- * key and optional IV/tweak depending on mode.
- * Parameters: command (encrypt/decrypt), algorithm, key, mode, IV as needed, input data.
- * Options:
- *   -k <hex_key>   Encryption key in hex (required). 128: 32 hex chars, 192: 48, 256: 64.
- *   -m <mode>      ecb, cbc, ctr, cfb, ofb, xts, gcm (default: ecb).
- *   -i <hex_iv>    IV/tweak in hex (required for cbc, ctr, cfb, ofb, xts; gcm uses 12-byte nonce).
- *   -d             Debug mode.
- *   -h             Interpret input as hex string.
- *   -v             Version.
- * @example
- * AES-128 ECB encrypt (key and plaintext in hex):
- *   aes -k 2b7e151628aed2a6abf7158809cf4f3c -m ecb -h 6bc1bee22e409f96e93d7e117393172a
- * AES-256 CBC with IV:
- *   aes -k 603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4 -m cbc -i 000102030405060708090a0b0c0d0e0f -h <hex_plaintext>
- * Show usage:
- *   aes
  */
 
-/* MUST be the FIRST #include: app-local noxtls_config.h (project policy)
- * MSVC searches the directory of the including header first for "..."
- * style includes; if a library header pulls in "noxtls_config.h" before
- * this app does, the top-level config wins. Hoisting our local one
- * here ensures _NOXTLS_CONFIG_H_ is set from THIS file. */
+/* MUST be the FIRST #include: app-local noxtls_config.h (project policy) */
 #include "noxtls_config.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <limits.h>
-#include <errno.h>
 #ifdef _WIN32
-#define strcasecmp _stricmp
+#define strcasecmp  _stricmp
 #define strncasecmp _strnicmp
-#include "noxtls-lib/common/getopt_win.h"
-#else
-#include <unistd.h>
 #endif
 
-#include "noxtls-lib/common/noxtls_memory.h"
-#include "noxtls-lib/common/noxtls_memory_compat.h"
-#include "handlers.h"
-#include "string_common.h"
+#include "noxtls-lib/common/noxtls_version.h"
+#include "noxtls-lib/common/noxtls_ct.h"
+#include "noxtls-lib/common/string_common.h"
 #include "noxtls-lib/mdigest/noxtls_hash.h"
 #include "noxtls-lib/encryption/aes/noxtls_aes.h"
+#if NOXTLS_FEATURE_AES_GCM
 #include "noxtls-lib/encryption/aes/noxtls_aes_gcm.h"
-#include "noxtls_ct.h"
+#endif
 
-/* ============================================================================
- * Application-private static workspace (per project policy)
- * ============================================================================
- *
- * Every application owns a large statically-allocated workspace buffer; all
- * dynamic allocations made by this translation unit are served out of it via
- * a simple bump arena. The buffer's size lives in this app's noxtls_config.h
- * (NOXTLS_APP_STATIC_BUFFER_SIZE) so it can be tuned independently per app.
- *
- * free() is a no-op; the whole arena is released en-masse via
- * app_workspace_reset() (e.g. between commands) which also wipes any
- * transient secret material that may have been allocated.
- */
-static uint8_t  g_app_workspace[NOXTLS_APP_STATIC_BUFFER_SIZE];
-static size_t   g_app_workspace_off = 0U;
+/* Application-private static workspace (per project policy). */
+static uint8_t g_app_workspace[NOXTLS_APP_STATIC_BUFFER_SIZE];
+static size_t  g_app_workspace_off = 0U;
 #define APP_WORKSPACE_ALIGN ((size_t)16U)
 
-/**
- * @brief Allocate workspace
- *
- * @param[in] n The size to allocate
- * @return The pointer to the allocated workspace
- */
 static void *app_workspace_alloc(size_t n)
 {
     size_t off = (g_app_workspace_off + (APP_WORKSPACE_ALIGN - 1U)) &
                  ~(APP_WORKSPACE_ALIGN - 1U);
-    if(n == 0U || off > sizeof(g_app_workspace) ||
-       n > sizeof(g_app_workspace) - off) {
+    if((n == 0U) || (off > sizeof(g_app_workspace)) ||
+       (n > (sizeof(g_app_workspace) - off))) {
         return NULL;
     }
     g_app_workspace_off = off + n;
@@ -108,996 +65,718 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
- * @brief Free the workspace
- *
- * @param[in] p The pointer to the workspace to free
+ * @internal
+ * @brief App workspace free.
+ * @param p Parameter.
  */
-static void app_workspace_free(void *p) 
-{ 
-    (void)p; 
+static NOXTLS_UNUSED_ATTR void app_workspace_free(void *p)
+{
+    (void)p;
 }
 
 /**
- * @brief Reset the workspace
- *
- * @return The pointer to the workspace to reset
+ * @internal
+ * @brief App workspace reset.
  */
 static void app_workspace_reset(void)
 {
     if(g_app_workspace_off > 0U) {
-        memset(g_app_workspace, 0, g_app_workspace_off);
+        noxtls_secure_zero(g_app_workspace, g_app_workspace_off);
     }
     g_app_workspace_off = 0U;
 }
 
-/* Redirect malloc()/free() in this translation unit to the static workspace.
- * Library and standard headers have already been pulled in above; they
- * declared malloc/free as plain functions and are unaffected. App code below
- * uses these macros transparently. */
 #undef malloc
 #undef free
 #define malloc(n) app_workspace_alloc(n)
 #define free(p)   app_workspace_free(p)
 
-#define APP_VERSION_MAJOR 0
-#define APP_VERSION_MINOR 1
-#define APP_VERSION_BUILD 4
-#define NOXTLS_AES_GCM_IV_LENGTH 12
-#define NOXTLS_AES_GCM_TAG_LENGTH 16
+#define AES_CLI_GCM_IV_LENGTH  12U
+#define AES_CLI_GCM_TAG_LENGTH 16U
 
-int aes_128_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv);
-int aes_256_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv);
-int aes_192_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv);
+static uint8_t debug_lvl = 0U;
 
-void print_usage(const uint8_t * name);
-static int parse_offset_value(const uint8_t * value, size_t * offset);
-static int read_binary_file(const uint8_t * path, uint8_t ** buffer, size_t * length);
-static int write_binary_file(const uint8_t * path, const uint8_t * buffer, size_t length);
-static int aes_encrypt_buffer(
-    const uint8_t * data,
-    uint32_t len,
-    const uint8_t * key,
-    uint32_t key_len,
-    noxtls_aes_mode_t mode,
-    uint8_t * iv,
-    uint8_t ** output,
-    uint32_t * output_len,
-    uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH],
-    int * has_tag);
-
-uint8_t debug_lvl = 0;
-
-/* Custom handler type for AES that includes key, mode, and IV */
-typedef int (*aes_handler_func_t)(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv);
-
-typedef struct {
-    uint8_t algo[32];
-    aes_handler_func_t handler;
-} aes_handlers_t;
-
-aes_handlers_t aes_handlers[] = {
-    {"128", aes_128_handler},
-    {"192", aes_192_handler},
-    {"256", aes_256_handler}
-};
+void print_usage(const uint8_t *name);
+void print_version(void);
 
 /**
- * @brief Print the usage information
- *
- * @param[in] name The name of the program
- * @return void
+ * @brief Print usage.
+ * @param name Parameter.
  */
-void print_usage(const uint8_t * name)
+void print_usage(const uint8_t *name)
 {
-    printf( "usage: %s [command] <parameters>\n", name);
-    printf("\nSupported Commands\n\n");
-
-    size_t i = 0;
-    printf("\nSupported Algorithms\n\n");
-
-    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++)
-    {
-        printf("%s  \t\t\t\n", aes_handlers[i].algo);
-    }
-
-    printf("\n\n");
-
-    printf("\nCommandline Switches\n\n");
-
-    printf("-k <hex_key>\t\tEncryption key in hexadecimal format (required)\n");
-    printf("-m <mode>\t\tCipher mode: ecb, cbc, ctr, cfb, ofb, xts, gcm (default: ecb)\n");
-    printf("-i <hex_iv>\t\tInitialization Vector/Tweak in hexadecimal format (required for cbc, ctr, cfb, ofb, xts, gcm)\n");
-    printf("-d \t\t\tEnable debug mode\n");
-    printf("-h \t\t\tInterpret input data as hexadecimal string\n");
-    printf("-f <file>\t\tRead plaintext/ciphertext input from file\n");
-    printf("-s <offset>\t\tStart encryption at byte offset when using -f\n");
-    printf("-o <file>\t\tWrite encrypted output to file when using -f\n");
-    printf("-v \t\t\tVersion Information\n");
-
-    printf("\nKey Sizes:\n");
-    printf("  AES-128: 16 bytes (32 hex characters)\n");
-    printf("  AES-192: 24 bytes (48 hex characters)\n");
-    printf("  AES-256: 32 bytes (64 hex characters)\n");
-    
-    printf("\nCipher Modes:\n");
-    printf("  ecb - Electronic Codebook (no IV required)\n");
-    printf("  cbc - Cipher Block Chaining (IV required: 16 bytes = 32 hex characters)\n");
-    printf("  ctr - Counter Mode (IV required: 16 bytes = 32 hex characters)\n");
-    printf("  cfb - Cipher Feedback (IV required: 16 bytes = 32 hex characters)\n");
-    printf("  ofb - Output Feedback (IV required: 16 bytes = 32 hex characters)\n");
-    printf("  xts - XEX-based Tweaked CodeBook with ciphertext Stealing (tweak required: 16 bytes = 32 hex characters)\n");
-    printf("  gcm - Galois/Counter Mode (nonce required: 12 bytes = 24 hex characters)\n");
-
-    printf("\n\n");
+    const char *prog = (name != NULL) ? (const char *)name : "aes";
+    printf("usage: %s <128|192|256> [options] [data...]\n\n", prog);
+    printf("Options:\n");
+    printf("  -k <hex_key>    Encryption key in hexadecimal (required)\n");
+    printf("  -m <mode>       Cipher mode: ecb, cbc, ctr, cfb, ofb, xts, gcm (default: ecb)\n");
+    printf("  -i <hex_iv>     IV/tweak (16B) or GCM nonce (12B) in hexadecimal\n");
+    printf("  -d              Decrypt mode (default: encrypt)\n");
+    printf("  --tag <hex>     16-byte GCM authentication tag for decrypt (default: last 16B)\n");
+    printf("  -h              After algorithm: interpret input data as hexadecimal\n");
+    printf("  -f <file>       Read input from file\n");
+    printf("  -s <offset>     Start processing at byte offset when using -f\n");
+    printf("  -o <file>       Write binary output to file when using -f\n");
+    printf("  -D, --debug     Enable debug output\n");
+    printf("  -v, --version   Version information\n");
+    printf("  --help          Show this help\n\n");
+    printf("Key Sizes:\n");
+    printf("  128: 16 bytes (32 hex chars)\n");
+    printf("  192: 24 bytes (48 hex chars)\n");
+    printf("  256: 32 bytes (64 hex chars)\n\n");
 }
 
 /**
- * @brief Parse the offset value
- *
- * @param[in] value The value to parse the offset value from
- * @param[out] offset The offset to parse the offset value into
- * @return The return code
+ * @brief Print version.
  */
-static int parse_offset_value(const uint8_t * value, size_t * offset)
+void print_version(void)
 {
-    char * endptr = NULL;
-    unsigned long long parsed = 0;
+    printf("NoxTLS AES v%s\n", NOXTLS_VERSION_STRING);
+    printf("Build %s %s\n", __DATE__, __TIME__);
+    printf("Copyright (c) 2019-2026 Argenox Technologies LLC. All Rights Reserved.\n");
+}
 
-    if(value == NULL || offset == NULL || value[0] == '\0') {
+/**
+ * @internal
+ * @brief Parse offset value.
+ * @param value Parameter.
+ * @param offset Parameter.
+ * @return Status code or result value.
+ */
+static int parse_offset_value(const char *value, size_t *offset)
+{
+    char *endptr = NULL;
+    unsigned long long parsed;
+    if((value == NULL) || (offset == NULL) || (value[0] == '\0') || (value[0] == '-')) {
         return -1;
     }
-
     errno = 0;
-    parsed = strtoull((const char *)value, &endptr, 0);
-    if(errno != 0 || (const uint8_t *)endptr == value || *endptr != '\0') {
+    parsed = strtoull(value, &endptr, 0);
+    if((errno != 0) || (endptr == value) || (*endptr != '\0')) {
         return -1;
     }
-
     *offset = (size_t)parsed;
     return 0;
 }
 
 /**
- * @brief Read the binary file
- *
- * @param[in] path The path to read the binary file from
- * @param[out] buffer The buffer to read the binary file into
- * @param[out] length The length of the buffer to read the binary file into
- * @return The return code
+ * @internal
+ * @brief Read binary file.
+ * @param path Parameter.
+ * @param buffer Parameter.
+ * @param length Parameter.
+ * @return Status code or result value.
  */
-static int read_binary_file(const uint8_t * path, uint8_t ** buffer, size_t * length)
+static int read_binary_file(const char *path, uint8_t **buffer, size_t *length)
 {
-    FILE * file = NULL;
-    long file_size = 0;
-    uint8_t * file_buffer = NULL;
-
-    if(path == NULL || buffer == NULL || length == NULL) {
-        return -1;
-    }
+    FILE *file;
+    long file_size;
+    uint8_t *file_buffer;
 
     file = fopen(path, "rb");
     if(file == NULL) {
         return -1;
     }
-
-    if(fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
+    if(fseek(file, 0L, SEEK_END) != 0) {
+        (void)fclose(file);
         return -1;
     }
-
     file_size = ftell(file);
-    if(file_size < 0) {
-        fclose(file);
+    if(file_size < 0L) {
+        (void)fclose(file);
         return -1;
     }
-
-    if(fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
+    if(fseek(file, 0L, SEEK_SET) != 0) {
+        (void)fclose(file);
         return -1;
     }
-
-    file_buffer = malloc((size_t)file_size);
-    if(file_size > 0 && file_buffer == NULL) {
-        fclose(file);
+    file_buffer = (uint8_t *)malloc((file_size == 0L) ? 1U : (size_t)file_size);
+    if(file_buffer == NULL) {
+        (void)fclose(file);
         return -1;
     }
-
-    if(file_size > 0) {
-        size_t read_count = fread(file_buffer, 1, (size_t)file_size, file);
-        if(read_count != (size_t)file_size) {
-            free(file_buffer);
-            fclose(file);
+    if(file_size > 0L) {
+        if(fread(file_buffer, 1U, (size_t)file_size, file) != (size_t)file_size) {
+            (void)fclose(file);
             return -1;
         }
     }
-
-    fclose(file);
+    (void)fclose(file);
     *buffer = file_buffer;
     *length = (size_t)file_size;
     return 0;
 }
 
 /**
- * @brief Write the binary file
- *
- * @param[in] path The path to write the binary file to
- * @param[in] buffer The buffer to write the binary file to
- * @param[in] length The length of the buffer to write the binary file to
- * @return The return code
+ * @internal
+ * @brief Write binary file.
+ * @param path Parameter.
+ * @param buffer Parameter.
+ * @param length Parameter.
+ * @return Status code or result value.
  */
-static int write_binary_file(const uint8_t * path, const uint8_t * buffer, size_t length)
+static int write_binary_file(const char *path, const uint8_t *buffer, size_t length)
 {
-    FILE * file = NULL;
-
-    if(path == NULL || (buffer == NULL && length > 0)) {
-        return -1;
-    }
-
-    file = fopen(path, "wb");
+    FILE *file = fopen(path, "wb");
     if(file == NULL) {
         return -1;
     }
-
-    if(length > 0) {
-        size_t write_count = fwrite(buffer, 1, length, file);
-        if(write_count != length) {
-            fclose(file);
-            return -1;
-        }
+    if((length > 0U) && (fwrite(buffer, 1U, length, file) != length)) {
+        (void)fclose(file);
+        return -1;
     }
-
-    fclose(file);
+    (void)fclose(file);
     return 0;
 }
 
 /**
- * @brief AES encrypt buffer
- *
- * @param[in] data The data to encrypt
- * @param[in] len The length of the data to encrypt
- * @param[in] key The key to use for the encryption
- * @param[in] key_len The length of the key to use for the encryption
- * @param[in] mode The mode to use for the encryption
- * @param[in] iv The IV to use for the encryption
- * @param[out] output The output to encrypt the data into
- * @param[out] output_len The length of the output to encrypt the data into
- * @param[out] tag The tag to use for the encryption
- * @param[out] has_tag Whether the encryption has a tag
- * @return The return code
+ * @internal
+ * @brief Parse hex buf.
+ * @param hex Parameter.
+ * @param out Parameter.
+ * @param out_len Parameter.
+ * @return Status code or result value.
  */
-static int aes_encrypt_buffer(
-    const uint8_t * data,
-    uint32_t len,
-    const uint8_t * key,
-    uint32_t key_len,
-    noxtls_aes_mode_t mode,
-    uint8_t * iv,
-    uint8_t ** output,
-    uint32_t * output_len,
-    uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH],
-    int * has_tag)
+static int parse_hex_buf(const char *hex, uint8_t **out, uint32_t *out_len)
 {
-    uint16_t key_bits = 0;
-    uint32_t encrypt_len = 0;
-    uint8_t * padded_data = NULL;
-    uint8_t * encrypted = NULL;
-    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    size_t hlen = strlen(hex);
+    uint8_t *buf;
+    int parsed;
 
-    if(data == NULL || key == NULL || output == NULL || output_len == NULL || has_tag == NULL) {
+    if((hlen % 2U) != 0U) {
         return -1;
     }
-
-    if(key_len == 16) {
-        key_bits = NOXTLS_AES_128_BIT;
-    } else if(key_len == 24) {
-        key_bits = NOXTLS_AES_192_BIT;
-    } else if(key_len == 32) {
-        key_bits = NOXTLS_AES_256_BIT;
-    } else {
+    buf = (uint8_t *)malloc((hlen / 2U == 0U) ? 1U : (hlen / 2U));
+    if(buf == NULL) {
         return -1;
     }
-
-    *output = NULL;
-    *output_len = 0;
-    *has_tag = 0;
-
-    if(mode == NOXTLS_AES_GCM) {
-        encrypted = malloc(len);
-        if(encrypted == NULL && len > 0) {
-            return -1;
-        }
-
-        rc = noxtls_aes_gcm_encrypt((uint8_t *)key, key_bits, iv, NULL, 0, data, len, encrypted, tag);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            free(encrypted);
-            return -1;
-        }
-
-        *output = encrypted;
-        *output_len = len;
-        *has_tag = 1;
+    if(hlen == 0U) {
+        *out = buf;
+        *out_len = 0U;
         return 0;
     }
-
-    if(mode == NOXTLS_AES_CTR || mode == NOXTLS_AES_CFB || mode == NOXTLS_AES_OFB || mode == NOXTLS_AES_XTS) {
-        encrypt_len = len;
-    } else {
-        encrypt_len = ((len + NOXTLS_AES_BLOCK_LENGTH - 1) / NOXTLS_AES_BLOCK_LENGTH) * NOXTLS_AES_BLOCK_LENGTH;
-    }
-
-    padded_data = malloc(encrypt_len);
-    encrypted = malloc(encrypt_len);
-    if((padded_data == NULL || encrypted == NULL) && encrypt_len > 0) {
-        free(padded_data);
-        free(encrypted);
+    parsed = noxtls_hex_string_to_bytes((const uint8_t *)hex, buf, hlen / 2U);
+    if((parsed < 0) || ((size_t)parsed != (hlen / 2U))) {
         return -1;
     }
-
-    if(encrypt_len > 0) {
-        memset(padded_data, 0, encrypt_len);
-        memcpy(padded_data, data, len);
-    }
-
-    rc = noxtls_aes_encrypt_data((uint8_t *)key, padded_data, encrypt_len, iv, encrypted, key_bits, mode);
-    free(padded_data);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        free(encrypted);
-        return -1;
-    }
-
-    *output = encrypted;
-    *output_len = encrypt_len;
+    *out = buf;
+    *out_len = (uint32_t)parsed;
     return 0;
 }
 
 /**
- * @brief Print the version information
- *
- * @return void
+ * @internal
+ * @brief Aes process buffer.
+ * @param decrypt_mode Parameter.
+ * @param data Parameter.
+ * @param len Parameter.
+ * @param key Parameter.
+ * @param key_bits Parameter.
+ * @param mode Parameter.
+ * @param iv Parameter.
+ * @param explicit_tag Parameter.
+ * @param output Parameter.
+ * @param output_len Parameter.
+ * @param tag Parameter.
+ * @param has_tag Parameter.
+ * @return Status code or result value.
  */
-void print_version(void)
+static int aes_process_buffer(
+    int decrypt_mode,
+    const uint8_t *data,
+    uint32_t len,
+    const uint8_t *key,
+    noxtls_aes_type_t key_bits,
+    noxtls_aes_mode_t mode,
+    const uint8_t *iv,
+    const uint8_t *explicit_tag,
+    uint8_t **output,
+    uint32_t *output_len,
+    uint8_t tag[AES_CLI_GCM_TAG_LENGTH],
+    int *has_tag)
 {
-    printf("NoxTLS AES v%u.%u.%u\n", (unsigned int)APP_VERSION_MAJOR, (unsigned int)APP_VERSION_MINOR, (unsigned int)APP_VERSION_BUILD);
-    printf("Build %s %s\n", __DATE__, __TIME__);
-    printf("Copyright (c) 2019-2026 Argenox Technologies LLC. All Rights Reserved.\n");
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    *output = NULL;
+    *output_len = 0U;
+    *has_tag = 0;
+
+#if NOXTLS_FEATURE_AES_GCM
+    if(mode == NOXTLS_AES_GCM) {
+        if(decrypt_mode == 0) {
+            uint8_t *ct = (uint8_t *)malloc((len == 0U) ? 1U : (size_t)len);
+            if(ct == NULL) {
+                return -1;
+            }
+            rc = noxtls_aes_gcm_encrypt(key, key_bits, iv, NULL, 0U, data, len, ct, tag);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return -1;
+            }
+            *output = ct;
+            *output_len = len;
+            *has_tag = 1;
+            return 0;
+        } else {
+            const uint8_t *use_tag;
+            uint32_t ct_len;
+            uint8_t *pt;
+            if(explicit_tag != NULL) {
+                use_tag = explicit_tag;
+                ct_len = len;
+            } else {
+                if(len < AES_CLI_GCM_TAG_LENGTH) {
+                    fprintf(stderr, "Error: GCM ciphertext must include 16-byte tag or pass --tag\n");
+                    return -1;
+                }
+                ct_len = len - AES_CLI_GCM_TAG_LENGTH;
+                use_tag = data + ct_len;
+            }
+            pt = (uint8_t *)malloc((ct_len == 0U) ? 1U : (size_t)ct_len);
+            if(pt == NULL) {
+                return -1;
+            }
+            rc = noxtls_aes_gcm_decrypt(key, key_bits, iv, NULL, 0U, data, ct_len, use_tag, pt);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                fprintf(stderr, "Error: AES-GCM authentication failed\n");
+                return -1;
+            }
+            *output = pt;
+            *output_len = ct_len;
+            return 0;
+        }
+    }
+#else
+    (void)explicit_tag;
+    (void)tag;
+    if(mode == NOXTLS_AES_GCM) {
+        fprintf(stderr, "Error: AES-GCM is disabled in this build\n");
+        return -1;
+    }
+#endif
+
+#if NOXTLS_FEATURE_AES_XTS
+    if(mode == NOXTLS_AES_XTS) {
+        uint8_t *out_buf = (uint8_t *)malloc((len == 0U) ? 1U : (size_t)len);
+        if(out_buf == NULL) {
+            return -1;
+        }
+        rc = (decrypt_mode != 0)
+            ? noxtls_aes_decrypt_xts(key, data, len, iv, out_buf, key_bits)
+            : noxtls_aes_encrypt_xts(key, data, len, iv, out_buf, key_bits);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
+        *output = out_buf;
+        *output_len = len;
+        return 0;
+    }
+#else
+    if(mode == NOXTLS_AES_XTS) {
+        fprintf(stderr, "Error: AES-XTS is disabled in this build\n");
+        return -1;
+    }
+#endif
+
+    if(decrypt_mode != 0) {
+        noxtls_aes_context_t ctx;
+        uint32_t ulen = 0U;
+        uint32_t flen = 0U;
+        uint8_t *out_buf;
+
+        if(((mode == NOXTLS_AES_ECB) || (mode == NOXTLS_AES_CBC)) &&
+           ((len % NOXTLS_AES_BLOCK_LENGTH) != 0U)) {
+            fprintf(stderr, "Error: ciphertext length must be a multiple of 16 bytes for ECB/CBC\n");
+            return -1;
+        }
+        out_buf = (uint8_t *)malloc((size_t)len + NOXTLS_AES_BLOCK_LENGTH);
+        if(out_buf == NULL) {
+            return -1;
+        }
+        rc = noxtls_aes_init(&ctx, key, iv, key_bits, mode, NOXTLS_AES_OP_DECRYPT);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_aes_update(&ctx, data, len, out_buf, &ulen);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_aes_final(&ctx, out_buf + ulen, &flen);
+        } else {
+            noxtls_aes_free(&ctx);
+        }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
+        *output = out_buf;
+        *output_len = ulen + flen;
+        return 0;
+    } else {
+        uint32_t enc_len = len;
+        uint8_t *padded = NULL;
+        uint8_t *out_buf = NULL;
+
+        if((mode == NOXTLS_AES_ECB) || (mode == NOXTLS_AES_CBC)) {
+            enc_len = ((len + NOXTLS_AES_BLOCK_LENGTH - 1U) / NOXTLS_AES_BLOCK_LENGTH) * NOXTLS_AES_BLOCK_LENGTH;
+        }
+        padded = (uint8_t *)malloc((enc_len == 0U) ? 1U : (size_t)enc_len);
+        out_buf = (uint8_t *)malloc((enc_len == 0U) ? 1U : (size_t)enc_len);
+        if((padded == NULL) || (out_buf == NULL)) {
+            return -1;
+        }
+        if(enc_len > 0U) {
+            memset(padded, 0, (size_t)enc_len);
+            if(len > 0U) {
+                memcpy(padded, data, (size_t)len);
+            }
+        }
+        rc = noxtls_aes_encrypt_data(key, padded, enc_len, iv, out_buf, key_bits, mode);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
+        *output = out_buf;
+        *output_len = enc_len;
+        return 0;
+    }
 }
 
 /**
- * @brief Main function
- *
- * @param[in] argc The number of arguments
- * @param[in] argv The arguments
- * @return The exit status
+ * @internal
+ * @brief Print hex line.
+ * @param data Parameter.
+ * @param len Parameter.
+ */
+static void print_hex_line(const uint8_t *data, uint32_t len)
+{
+    static const char hex_chars[] = "0123456789abcdef";
+    uint32_t i;
+    for(i = 0U; i < len; i += 1U) {
+        (void)fputc(hex_chars[(data[i] >> 4U) & 0x0FU], stdout);
+        (void)fputc(hex_chars[data[i] & 0x0FU], stdout);
+    }
+    (void)fputc('\n', stdout);
+}
+
+/**
+ * @brief Main.
+ * @param argc Parameter.
+ * @param argv Parameter.
+ * @return Status code or result value.
  */
 int main(int argc, char **argv)
 {
-    size_t i = 0;
-    uint32_t data_length = 0;
-    uint8_t * data_buffer = NULL;
-    int argc_skip = 0;
-    const uint8_t * input_file_path = NULL;
-    const uint8_t * output_file_path = NULL;
-    size_t file_offset = 0;
+    noxtls_aes_type_t key_bits = NOXTLS_AES_128_BIT;
+    uint32_t expected_key_len = 16U;
+    noxtls_aes_mode_t cipher_mode = NOXTLS_AES_ECB;
+    int decrypt_mode = 0;
+    int input_is_hex = 0;
+    const char *input_file_path = NULL;
+    const char *output_file_path = NULL;
+    size_t file_offset = 0U;
+    uint8_t *key_buffer = NULL;
+    uint32_t key_length = 0U;
+    uint8_t *iv_buffer = NULL;
+    uint32_t iv_length = 0U;
+    uint8_t *tag_buffer = NULL;
+    uint32_t tag_length = 0U;
+    uint8_t *data_buffer = NULL;
+    uint32_t data_length = 0U;
+    int arg_idx = 2;
+    int data_start_idx = -1;
+    int rc = 1;
 
-    input_data_type_t type = INPUT_DATA_TYPE_STRING;
-    uint8_t * key_buffer = NULL;
-    uint32_t key_length = 0;
-    int key_specified = 0;
-    noxtls_aes_mode_t cipher_mode = NOXTLS_AES_ECB;  /* Default to ECB */
-    uint8_t * iv_buffer = NULL;
-    uint32_t iv_length = 0;
-    int iv_specified = 0;
+    app_workspace_reset();
 
-    aes_handler_func_t function_handler = NULL;
-
-    /* Check if algorithm is specified as first argument */
     if(argc < 2) {
-        printf("No algorithm specified\n");
-        print_usage(argv[0]);
-        return -1;
+        fprintf(stderr, "Error: no algorithm specified\n");
+        print_usage((const uint8_t *)argv[0]);
+        goto done;
+    }
+    if((strcmp(argv[1], "-v") == 0) || (strcmp(argv[1], "--version") == 0)) {
+        print_version();
+        rc = 0;
+        goto done;
+    }
+    if((strcmp(argv[1], "-h") == 0) || (strcmp(argv[1], "--help") == 0)) {
+        print_usage((const uint8_t *)argv[0]);
+        rc = 0;
+        goto done;
     }
 
-    
-    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++)
-    {
-        if(strncasecmp(argv[1], aes_handlers[i].algo, noxtls_u8_strlen(aes_handlers[i].algo)) == 0)
-        {
-            function_handler = aes_handlers[i].handler;
+    if(strcmp(argv[1], "128") == 0) {
+        key_bits = NOXTLS_AES_128_BIT;
+        expected_key_len = 16U;
+    } else if(strcmp(argv[1], "192") == 0) {
+        key_bits = NOXTLS_AES_192_BIT;
+        expected_key_len = 24U;
+    } else if(strcmp(argv[1], "256") == 0) {
+        key_bits = NOXTLS_AES_256_BIT;
+        expected_key_len = 32U;
+    } else {
+        fprintf(stderr, "Error: unknown AES algorithm '%s' (expected 128, 192, or 256)\n", argv[1]);
+        print_usage((const uint8_t *)argv[0]);
+        goto done;
+    }
+
+    while(arg_idx < argc) {
+        const char *arg = argv[arg_idx];
+        if(arg[0] != '-') {
+            data_start_idx = arg_idx;
             break;
         }
+        if(strcmp(arg, "--help") == 0) {
+            print_usage((const uint8_t *)argv[0]);
+            rc = 0;
+            goto done;
+        } else if((strcmp(arg, "-v") == 0) || (strcmp(arg, "--version") == 0)) {
+            print_version();
+            rc = 0;
+            goto done;
+        } else if(strcmp(arg, "-d") == 0) {
+            decrypt_mode = 1;
+            arg_idx++;
+        } else if((strcmp(arg, "-D") == 0) || (strcmp(arg, "--debug") == 0)) {
+            debug_lvl = 1U;
+            arg_idx++;
+        } else if((strcmp(arg, "-h") == 0) || (strcmp(arg, "-hex") == 0)) {
+            input_is_hex = 1;
+            arg_idx++;
+        } else if(strcmp(arg, "-k") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -k requires a hex key\n");
+                goto done;
+            }
+            if(parse_hex_buf(argv[arg_idx + 1], &key_buffer, &key_length) != 0) {
+                fprintf(stderr, "Error: invalid hex key\n");
+                goto done;
+            }
+            arg_idx += 2;
+        } else if(strcmp(arg, "-i") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -i requires a hex IV/nonce\n");
+                goto done;
+            }
+            if(parse_hex_buf(argv[arg_idx + 1], &iv_buffer, &iv_length) != 0) {
+                fprintf(stderr, "Error: invalid hex IV/nonce\n");
+                goto done;
+            }
+            arg_idx += 2;
+        } else if(strcmp(arg, "--tag") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: --tag requires a 16-byte hex tag\n");
+                goto done;
+            }
+            if((parse_hex_buf(argv[arg_idx + 1], &tag_buffer, &tag_length) != 0) ||
+               (tag_length != AES_CLI_GCM_TAG_LENGTH)) {
+                fprintf(stderr, "Error: --tag must be 16 bytes (32 hex chars)\n");
+                goto done;
+            }
+            arg_idx += 2;
+        } else if(strcmp(arg, "-m") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -m requires a mode\n");
+                goto done;
+            }
+            if(strcasecmp(argv[arg_idx + 1], "ecb") == 0) {
+                cipher_mode = NOXTLS_AES_ECB;
+            } else if(strcasecmp(argv[arg_idx + 1], "cbc") == 0) {
+                cipher_mode = NOXTLS_AES_CBC;
+            } else if(strcasecmp(argv[arg_idx + 1], "ctr") == 0) {
+                cipher_mode = NOXTLS_AES_CTR;
+            } else if(strcasecmp(argv[arg_idx + 1], "cfb") == 0) {
+                cipher_mode = NOXTLS_AES_CFB;
+            } else if(strcasecmp(argv[arg_idx + 1], "ofb") == 0) {
+                cipher_mode = NOXTLS_AES_OFB;
+            } else if(strcasecmp(argv[arg_idx + 1], "xts") == 0) {
+                cipher_mode = NOXTLS_AES_XTS;
+            } else if(strcasecmp(argv[arg_idx + 1], "gcm") == 0) {
+                cipher_mode = NOXTLS_AES_GCM;
+            } else {
+                fprintf(stderr, "Error: unknown mode '%s'\n", argv[arg_idx + 1]);
+                goto done;
+            }
+            arg_idx += 2;
+        } else if(strcmp(arg, "-f") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -f requires an input file path\n");
+                goto done;
+            }
+            input_file_path = argv[arg_idx + 1];
+            arg_idx += 2;
+        } else if(strcmp(arg, "-o") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -o requires an output file path\n");
+                goto done;
+            }
+            output_file_path = argv[arg_idx + 1];
+            arg_idx += 2;
+        } else if(strcmp(arg, "-s") == 0) {
+            if(arg_idx + 1 >= argc) {
+                fprintf(stderr, "Error: -s requires an offset value\n");
+                goto done;
+            }
+            if(parse_offset_value(argv[arg_idx + 1], &file_offset) != 0) {
+                fprintf(stderr, "Error: invalid offset '%s'\n", argv[arg_idx + 1]);
+                goto done;
+            }
+            arg_idx += 2;
+        } else {
+            fprintf(stderr, "Error: unknown option '%s'\n", arg);
+            goto done;
+        }
     }
 
-    if(function_handler == NULL) {
-        printf("No algorithm specified\n");
-        print_usage(argv[0]);
-        return -1;
+    if(key_buffer == NULL) {
+        fprintf(stderr, "Error: key not specified (use -k <hex_key>)\n");
+        goto done;
     }
-    else {
-        argc_skip = 2;  /* Skip program name (argv[0]) and algorithm (argv[1]) */
+    if(key_length != expected_key_len) {
+        fprintf(stderr, "Error: key length mismatch for AES-%s (expected %u bytes, got %u)\n",
+                argv[1], (unsigned int)expected_key_len, (unsigned int)key_length);
+        goto done;
     }
-
-    /* Manually parse options after the algorithm argument */
-    int arg_idx = 2;  /* Start after program name (0) and algorithm (1) */
-    while (arg_idx < argc)
-    {
-        if (argv[arg_idx][0] == '-')
-        {
-            if (noxtls_u8_strcmp(argv[arg_idx], "-d") == 0)
-            {
-                debug_lvl = 1;
-                printf("Debug LVL = %d\n", debug_lvl);
-                argc_skip++;
-                arg_idx++;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-h") == 0)
-            {
-                type = INPUT_DATA_TYPE_HEX;
-                argc_skip++;
-                arg_idx++;
-                /* -h expects a value, but we'll use the next argument as hex data */
-                break;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-k") == 0)
-            {
-                /* -k expects a hex key as the next argument */
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -k option requires a hex key\n");
-                    return -1;
-                }
-                arg_idx++;
-                argc_skip += 2;  /* Skip both -k and the key value */
-                
-                /* Parse hex key */
-                size_t key_hex_len = noxtls_u8_strlen(argv[arg_idx]);
-                int parsed_len;
-                key_buffer = malloc(key_hex_len * sizeof(uint8_t));
-                if(key_buffer == NULL) {
-                    printf("Error: Memory allocation failed\n");
-                    return -1;
-                }
-                memset(key_buffer, 0, key_hex_len * sizeof(uint8_t));
-                parsed_len = noxtls_hex_string_to_bytes(argv[arg_idx], key_buffer, key_hex_len);
-                if(parsed_len < 0) {
-                    printf("Error: invalid hex key\n");
-                    free(key_buffer);
-                    return -1;
-                }
-                key_length = (uint32_t)parsed_len;
-                key_specified = 1;
-                
-                if(debug_lvl > 0) {
-                    printf("Key specified: %u bytes\n", (unsigned int)key_length);
-                }
-                arg_idx++;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-m") == 0)
-            {
-                /* -m expects a mode name as the next argument */
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -m option requires a mode (ecb, cbc, ctr, cfb, ofb, xts, gcm)\n");
-                    return -1;
-                }
-                arg_idx++;
-                argc_skip += 2;  /* Skip both -m and the mode value */
-                
-                /* Parse mode */
-                if (strcasecmp(argv[arg_idx], "ecb") == 0) {
-                    cipher_mode = NOXTLS_AES_ECB;
-                }
-                else if (strcasecmp(argv[arg_idx], "cbc") == 0) {
-                    cipher_mode = NOXTLS_AES_CBC;
-                }
-                else if (strcasecmp(argv[arg_idx], "ctr") == 0) {
-                    cipher_mode = NOXTLS_AES_CTR;
-                }
-                else if (strcasecmp(argv[arg_idx], "cfb") == 0) {
-                    cipher_mode = NOXTLS_AES_CFB;
-                }
-                else if (strcasecmp(argv[arg_idx], "ofb") == 0) {
-                    cipher_mode = NOXTLS_AES_OFB;
-                }
-                else if (strcasecmp(argv[arg_idx], "xts") == 0) {
-                    cipher_mode = NOXTLS_AES_XTS;
-                }
-                else if (strcasecmp(argv[arg_idx], "gcm") == 0) {
-                    cipher_mode = NOXTLS_AES_GCM;
-                }
-                else {
-                    printf("Error: Unknown mode '%s'. Supported modes: ecb, cbc, ctr, cfb, ofb, xts, gcm\n", argv[arg_idx]);
-                    return -1;
-                }
-                
-                if(debug_lvl > 0) {
-                    printf("Mode specified: %s\n", argv[arg_idx]);
-                }
-                arg_idx++;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-i") == 0)
-            {
-                /* -i expects a hex IV as the next argument */
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -i option requires a hex IV\n");
-                    return -1;
-                }
-                arg_idx++;
-                argc_skip += 2;  /* Skip both -i and the IV value */
-                
-                /* Parse hex IV */
-                size_t iv_hex_len = noxtls_u8_strlen(argv[arg_idx]);
-                int parsed_len;
-                iv_buffer = malloc(iv_hex_len * sizeof(uint8_t));
-                if(iv_buffer == NULL) {
-                    printf("Error: Memory allocation failed\n");
-                    return -1;
-                }
-                memset(iv_buffer, 0, iv_hex_len * sizeof(uint8_t));
-                parsed_len = noxtls_hex_string_to_bytes(argv[arg_idx], iv_buffer, iv_hex_len);
-                if(parsed_len < 0) {
-                    printf("Error: invalid hex IV\n");
-                    free(iv_buffer);
-                    if(key_buffer) free(key_buffer);
-                    return -1;
-                }
-                iv_length = (uint32_t)parsed_len;
-                iv_specified = 1;
-                
-                if(debug_lvl > 0) {
-                    printf("IV specified: %u bytes\n", (unsigned int)iv_length);
-                }
-                arg_idx++;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-f") == 0)
-            {
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -f option requires an input file path\n");
-                    return -1;
-                }
-                input_file_path = argv[arg_idx + 1];
-                argc_skip += 2;
-                arg_idx += 2;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-o") == 0)
-            {
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -o option requires an output file path\n");
-                    return -1;
-                }
-                output_file_path = argv[arg_idx + 1];
-                argc_skip += 2;
-                arg_idx += 2;
-            }
-            else if (noxtls_u8_strcmp(argv[arg_idx], "-s") == 0)
-            {
-                if (arg_idx + 1 >= argc)
-                {
-                    printf("Error: -s option requires an offset value\n");
-                    return -1;
-                }
-                if(parse_offset_value(argv[arg_idx + 1], &file_offset) != 0) {
-                    printf("Error: invalid offset '%s'\n", argv[arg_idx + 1]);
-                    return -1;
-                }
-                argc_skip += 2;
-                arg_idx += 2;
-            }
-            else
-            {
-                /* Unknown option, skip it */
-                argc_skip++;
-                arg_idx++;
-            }
-        }
-        else
-        {
-            /* First non-option argument, this is where data starts */
-            break;
-        }
-    }
-    (void)arg_idx;
-
-    if(input_file_path == NULL && type == INPUT_DATA_TYPE_STRING)
-    {
-        int j = 0;
-        size_t total_str_len = 0;
-        size_t need_len = 0;
-
-        /* Each argument is copied with a trailing separator; refuse input that
-         * does not fit the fixed 4096-byte buffer instead of overrunning it. */
-        for(j = argc_skip; j <= (argc - 1); j++)
-        {
-            size_t arg_len = noxtls_u8_strlen(argv[j]);
-            if(arg_len >= (size_t)(4096U - need_len)) {
-                printf("Error: input too long (max 4095 bytes)\n");
-                if(key_buffer) free(key_buffer);
-                if(iv_buffer) free(iv_buffer);
-                return -1;
-            }
-            need_len += arg_len + 1U;
-        }
-
-        data_buffer = malloc(4096 * sizeof(uint8_t));
-        if(data_buffer == NULL) {
-            printf("Error");
-            return -1;
-        }
-        memset(data_buffer, 0, 4096 * sizeof(uint8_t));
-
-        if(debug_lvl > 0) {
-            printf("argc: %d    argc_skip=%d\n",argc ,argc_skip);
-        }
-
-        for(j = argc_skip; j <= (argc - 1); j++)
-        {
-            size_t str_len = noxtls_u8_strlen(argv[j]); /* Space */
-            if(debug_lvl > 0) {
-                printf("j=%d  %s\n", j, argv[j]);
-            }
-
-            memcpy(&data_buffer[total_str_len], argv[j], str_len);
-            total_str_len += str_len;
-            data_buffer[total_str_len++] = ' ';
-        }
-
-        if(total_str_len > 0)
-            total_str_len -= 1; /* Remove null at the end of the string */        
-
-        if(total_str_len > UINT32_MAX) {
-            printf("Error: input too long\n");
-            return -1;
-        }
-        data_length = (uint32_t)total_str_len; /* remove null terminator */
-
-        if(debug_lvl > 0) {
-            printf("total_str_len: %zu \n", total_str_len);
-        }
-    }
-    else if(input_file_path == NULL && type == INPUT_DATA_TYPE_HEX)
-    {
-        if(argc_skip >= argc) {
-            printf("Error: missing hex input\n");
-            return -1;
-        }
-        size_t hex_len = noxtls_u8_strlen(argv[argc_skip]);
-        int parsed_len;
-        
-        if(debug_lvl > 0) {
-            printf("Hex\n");
-            printf("Expected hex string: %s\n",argv[argc_skip]);
-            printf("Hex string length: %zu\n", noxtls_u8_strlen(argv[argc_skip]));
-        }
-
-        data_buffer = malloc(hex_len * sizeof(uint8_t));
-
-        if(data_buffer == NULL) {
-            printf("Error");
-            return -1;
-        }
-
-        memset(data_buffer, 0, hex_len * sizeof(uint8_t));
-
-        parsed_len = noxtls_hex_string_to_bytes(argv[argc_skip], data_buffer, hex_len);
-        if(parsed_len < 0) {
-            printf("Error: invalid hex input\n");
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            free(data_buffer);
-            return -1;
-        }
-        data_length = (uint32_t)parsed_len;
-
-    }    
-
-    /* Validate key if specified */
-    if(key_specified) {
-        uint32_t expected_key_len = 0;
-        if(noxtls_u8_strcmp(argv[1], "128") == 0) {
-            expected_key_len = 16;  /* AES-128: 16 bytes */
-        }
-        else if(noxtls_u8_strcmp(argv[1], "192") == 0) {
-            expected_key_len = 24;  /* AES-192: 24 bytes */
-        }
-        else if(noxtls_u8_strcmp(argv[1], "256") == 0) {
-            expected_key_len = 32;  /* AES-256: 32 bytes */
-        }
-        
-        if(key_length != expected_key_len) {
-            printf("Error: Key length mismatch. Expected %u bytes for AES-%s, got %u bytes\n", 
-                   expected_key_len, argv[1], key_length);
-            if(key_buffer) free(key_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
-        }
-    }
-    else {
-        printf("Error: Key not specified. Use -k <hex_key> to provide the encryption key.\n");
-        if(data_buffer) free(data_buffer);
-        return -1;
-    }
-    
-    /* Validate IV for modes that require it */
     if(cipher_mode != NOXTLS_AES_ECB) {
-        if(!iv_specified) {
-            printf("Error: IV/tweak required for mode. Use -i <hex_iv> to provide the IV.\n");
-            if(key_buffer) free(key_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+        if(iv_buffer == NULL) {
+            fprintf(stderr, "Error: IV/nonce required for this mode (use -i <hex_iv>)\n");
+            goto done;
         }
         if(cipher_mode == NOXTLS_AES_GCM) {
-            if(iv_length != NOXTLS_AES_GCM_IV_LENGTH) {
-                printf("Error: GCM nonce must be 12 bytes (24 hex characters), got %u bytes\n", (unsigned int)iv_length);
-                if(key_buffer) free(key_buffer);
-                if(iv_buffer) free(iv_buffer);
-                if(data_buffer) free(data_buffer);
-                return -1;
+            if(iv_length != AES_CLI_GCM_IV_LENGTH) {
+                fprintf(stderr, "Error: GCM nonce must be 12 bytes (24 hex chars)\n");
+                goto done;
             }
         } else if(iv_length != NOXTLS_AES_BLOCK_LENGTH) {
-            printf("Error: IV must be 16 bytes (32 hex characters), got %u bytes\n", (unsigned int)iv_length);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+            fprintf(stderr, "Error: IV must be 16 bytes (32 hex chars)\n");
+            goto done;
         }
     }
 
     if(input_file_path != NULL) {
-        uint8_t * file_buffer = NULL;
-        size_t file_length = 0;
-        size_t output_length = 0;
-        uint8_t * encrypted_buffer = NULL;
-        uint8_t * output_buffer = NULL;
-        uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH] = {0};
+        uint8_t *file_buf = NULL;
+        size_t file_len = 0U;
+        uint8_t *proc_buf = NULL;
+        uint32_t proc_len = 0U;
+        uint8_t gcm_tag[AES_CLI_GCM_TAG_LENGTH];
         int has_tag = 0;
-        uint32_t encrypted_length = 0;
+        size_t out_total;
+        uint8_t *out_all;
 
         if(output_file_path == NULL) {
-            printf("Error: -o <file> is required when using -f <file>\n");
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+            fprintf(stderr, "Error: -o <file> is required when using -f <file>\n");
+            goto done;
+        }
+        if(read_binary_file(input_file_path, &file_buf, &file_len) != 0) {
+            fprintf(stderr, "Error: failed to read input file '%s'\n", input_file_path);
+            goto done;
+        }
+        if(file_offset > file_len) {
+            fprintf(stderr, "Error: offset %zu is beyond end of file\n", file_offset);
+            goto done;
+        }
+        if((file_len - file_offset) > (size_t)UINT32_MAX) {
+            fprintf(stderr, "Error: input region too large\n");
+            goto done;
         }
 
-        if(read_binary_file(input_file_path, &file_buffer, &file_length) != 0) {
-            printf("Error: failed to read input file '%s'\n", input_file_path);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+        if(aes_process_buffer(decrypt_mode,
+                              file_buf + file_offset, (uint32_t)(file_len - file_offset),
+                              key_buffer, key_bits, cipher_mode, iv_buffer, tag_buffer,
+                              &proc_buf, &proc_len, gcm_tag, &has_tag) != 0) {
+            fprintf(stderr, "Error: AES %s failed\n", (decrypt_mode != 0) ? "decryption" : "encryption");
+            goto done;
         }
 
-        if(file_offset > file_length) {
-            printf("Error: offset %zu is beyond end of file (%zu bytes)\n", file_offset, file_length);
-            free(file_buffer);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+        out_total = file_offset + (size_t)proc_len + ((has_tag != 0) ? AES_CLI_GCM_TAG_LENGTH : 0U);
+        out_all = (uint8_t *)malloc((out_total == 0U) ? 1U : out_total);
+        if(out_all == NULL) {
+            fprintf(stderr, "Error: memory allocation failed\n");
+            goto done;
         }
-
-        if((file_length - file_offset) > UINT32_MAX) {
-            printf("Error: input region too large\n");
-            free(file_buffer);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+        if(file_offset > 0U) {
+            memcpy(out_all, file_buf, file_offset);
         }
+        if(proc_len > 0U) {
+            memcpy(out_all + file_offset, proc_buf, (size_t)proc_len);
+        }
+        if(has_tag != 0) {
+            memcpy(out_all + file_offset + proc_len, gcm_tag, AES_CLI_GCM_TAG_LENGTH);
+        }
+        if(write_binary_file(output_file_path, out_all, out_total) != 0) {
+            fprintf(stderr, "Error: failed writing output file '%s'\n", output_file_path);
+            goto done;
+        }
+        printf("%s %u bytes from offset %zu into %s\n",
+               (decrypt_mode != 0) ? "Decrypted" : "Encrypted",
+               (unsigned int)(file_len - file_offset), file_offset, output_file_path);
+        rc = 0;
+        goto done;
+    }
 
-        if((file_length - file_offset) > 0) {
-            if(aes_encrypt_buffer(
-                   &file_buffer[file_offset],
-                   (uint32_t)(file_length - file_offset),
-                   key_buffer,
-                   key_length,
-                   cipher_mode,
-                   iv_buffer,
-                   &encrypted_buffer,
-                   &encrypted_length,
-                   tag,
-                   &has_tag) != 0) {
-                printf("Error: AES encryption failed\n");
-                free(file_buffer);
-                if(key_buffer) free(key_buffer);
-                if(iv_buffer) free(iv_buffer);
-                if(data_buffer) free(data_buffer);
-                return -1;
+    if(data_start_idx < 0) {
+        fprintf(stderr, "Error: missing input data\n");
+        goto done;
+    }
+
+    if(input_is_hex != 0) {
+        if(parse_hex_buf(argv[data_start_idx], &data_buffer, &data_length) != 0) {
+            fprintf(stderr, "Error: invalid hex input\n");
+            goto done;
+        }
+    } else {
+        int j;
+        size_t total = 0U;
+        for(j = data_start_idx; j < argc; j++) {
+            total += strlen(argv[j]) + ((j < (argc - 1)) ? 1U : 0U);
+        }
+        if(total > (size_t)UINT32_MAX) {
+            fprintf(stderr, "Error: input too long\n");
+            goto done;
+        }
+        data_buffer = (uint8_t *)malloc((total == 0U) ? 1U : total);
+        if(data_buffer == NULL) {
+            fprintf(stderr, "Error: memory allocation failed\n");
+            goto done;
+        }
+        total = 0U;
+        for(j = data_start_idx; j < argc; j++) {
+            size_t alen = strlen(argv[j]);
+            memcpy(data_buffer + total, argv[j], alen);
+            total += alen;
+            if(j < (argc - 1)) {
+                data_buffer[total++] = (uint8_t)' ';
             }
         }
+        data_length = (uint32_t)total;
+    }
 
-        output_length = file_offset + encrypted_length + (has_tag ? NOXTLS_AES_GCM_TAG_LENGTH : 0U);
-        output_buffer = malloc(output_length);
-        if(output_buffer == NULL && output_length > 0) {
-            printf("Error: Memory allocation failed\n");
-            free(encrypted_buffer);
-            free(file_buffer);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
+    {
+        uint8_t *out_buf = NULL;
+        uint32_t out_len = 0U;
+        uint8_t gcm_tag[AES_CLI_GCM_TAG_LENGTH];
+        int has_tag = 0;
+
+        if(debug_lvl > 0U) {
+            printf("AES-%s %s: %u bytes, mode=%u\n", argv[1],
+                   (decrypt_mode != 0) ? "decrypt" : "encrypt",
+                   (unsigned int)data_length, (unsigned int)cipher_mode);
+        }
+        if(aes_process_buffer(decrypt_mode, data_buffer, data_length,
+                              key_buffer, key_bits, cipher_mode, iv_buffer, tag_buffer,
+                              &out_buf, &out_len, gcm_tag, &has_tag) != 0) {
+            fprintf(stderr, "Error: AES %s failed\n", (decrypt_mode != 0) ? "decryption" : "encryption");
+            goto done;
         }
 
-        if(file_offset > 0) {
-            memcpy(output_buffer, file_buffer, file_offset);
+        if(decrypt_mode != 0) {
+            printf("Decrypted data (hex): ");
+            print_hex_line(out_buf, out_len);
+        } else {
+            printf("Encrypted data:\n");
+            print_hex_line(out_buf, out_len);
+            if(has_tag != 0) {
+                printf("Tag:\n");
+                print_hex_line(gcm_tag, AES_CLI_GCM_TAG_LENGTH);
+            }
         }
-        if(encrypted_length > 0) {
-            memcpy(output_buffer + file_offset, encrypted_buffer, encrypted_length);
-        }
-        if(has_tag) {
-            memcpy(output_buffer + file_offset + encrypted_length, tag, NOXTLS_AES_GCM_TAG_LENGTH);
-        }
-
-        if(write_binary_file(output_file_path, output_buffer, output_length) != 0) {
-            printf("Error: failed to write output file '%s'\n", output_file_path);
-            free(output_buffer);
-            free(encrypted_buffer);
-            free(file_buffer);
-            if(key_buffer) free(key_buffer);
-            if(iv_buffer) free(iv_buffer);
-            if(data_buffer) free(data_buffer);
-            return -1;
-        }
-
-        printf("Encrypted %u bytes from offset %zu into %s\n", (unsigned int)(file_length - file_offset), file_offset, output_file_path);
-        if(has_tag) {
-            printf("Appended GCM tag:\n");
-            noxtls_print_hash(tag, NOXTLS_AES_GCM_TAG_LENGTH);
-        }
-
-        free(output_buffer);
-        free(encrypted_buffer);
-        free(file_buffer);
-    }
-    else if(function_handler != NULL) {
-        function_handler(data_buffer, data_length, key_buffer, key_length, cipher_mode, iv_buffer);
+        rc = 0;
     }
 
-    /* Cleanup */
-    if(key_buffer) free(key_buffer);
-    if(iv_buffer) free(iv_buffer);
-    if(data_buffer) free(data_buffer);
-
-    return 0;
-}
-
-/**
- * @brief AES-128 handler
- *
- * @param[in] data The data to encrypt
- * @param[in] len The length of the data to encrypt
- * @param[in] key The key to use for the encryption
- * @param[in] key_len The length of the key to use for the encryption
- * @param[in] mode The mode to use for the encryption
- * @param[in] iv The IV to use for the encryption
- * @return The exit status
- */
-int aes_128_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv)
-{
-    uint8_t * output = NULL;
-    uint32_t output_len = 0;
-    uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH] = {0};
-    int has_tag = 0;
-
-    if(debug_lvl > 0)
-        printf("%s - %u bytes data, %u bytes key, mode=%d\n", __func__, (unsigned int)len, (unsigned int)key_len, mode);
-
-    if(key_len != 16) {
-        printf("Error: AES-128 requires a 16-byte (32 hex characters) key\n");
-        return -1;
-    }
-
-    if(aes_encrypt_buffer(data, len, key, key_len, mode, iv, &output, &output_len, tag, &has_tag) != 0) {
-        printf("Error: AES encryption failed\n");
-        return -1;
-    }
-
-    printf("Encrypted data:\n");
-    if(output_len > UINT16_MAX) {
-        printf("Error: output too large to display\n");
-    } else {
-        noxtls_print_hash(output, (uint16_t)output_len);
-    }
-    if(has_tag) {
-        printf("Tag:\n");
-        noxtls_print_hash(tag, NOXTLS_AES_GCM_TAG_LENGTH);
-    }
-
-    free(output);
-    return 0;
-}
-
-/**
- * @brief AES-192 handler
- *
- * @param[in] data The data to encrypt
- * @param[in] len The length of the data to encrypt
- * @param[in] key The key to use for the encryption
- * @param[in] key_len The length of the key to use for the encryption
- * @param[in] mode The mode to use for the encryption
- * @param[in] iv The IV to use for the encryption
- * @return The exit status
- */
-int aes_192_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv)
-{
-    uint8_t * output = NULL;
-    uint32_t output_len = 0;
-    uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH] = {0};
-    int has_tag = 0;
-
-    if(debug_lvl > 0)
-        printf("%s - %u bytes data, %u bytes key, mode=%d\n", __func__, (unsigned int)len, (unsigned int)key_len, mode);
-
-    if(key_len != 24) {
-        printf("Error: AES-192 requires a 24-byte (48 hex characters) key\n");
-        return -1;
-    }
-
-    if(aes_encrypt_buffer(data, len, key, key_len, mode, iv, &output, &output_len, tag, &has_tag) != 0) {
-        printf("Error: AES encryption failed\n");
-        return -1;
-    }
-
-    printf("Encrypted data:\n");
-    if(output_len > UINT16_MAX) {
-        printf("Error: output too large to display\n");
-    } else {
-        noxtls_print_hash(output, (uint16_t)output_len);
-    }
-    if(has_tag) {
-        printf("Tag:\n");
-        noxtls_print_hash(tag, NOXTLS_AES_GCM_TAG_LENGTH);
-    }
-
-    free(output);
-    return 0;
-}
-
-/**
- * @brief AES-256 handler
- *
- * @param[in] data The data to encrypt
- * @param[in] len The length of the data to encrypt
- * @param[in] key The key to use for the encryption
- * @param[in] key_len The length of the key to use for the encryption
- * @param[in] mode The mode to use for the encryption
- * @param[in] iv The IV to use for the encryption
- * @return The exit status
- */
-int aes_256_handler(const uint8_t * data, uint32_t len, uint8_t * key, uint32_t key_len, noxtls_aes_mode_t mode, uint8_t * iv)
-{
-    uint8_t * output = NULL;
-    uint32_t output_len = 0;
-    uint8_t tag[NOXTLS_AES_GCM_TAG_LENGTH] = {0};
-    int has_tag = 0;
-
-    if(debug_lvl > 0)
-        printf("%s - %u bytes data, %u bytes key, mode=%d\n", __func__, (unsigned int)len, (unsigned int)key_len, mode);
-
-    if(key_len != 32) {
-        printf("Error: AES-256 requires a 32-byte (64 hex characters) key\n");
-        return -1;
-    }
-
-    if(aes_encrypt_buffer(data, len, key, key_len, mode, iv, &output, &output_len, tag, &has_tag) != 0) {
-        printf("Error: AES encryption failed\n");
-        return -1;
-    }
-
-    printf("Encrypted data:\n");
-    if(output_len > UINT16_MAX) {
-        printf("Error: output too large to display\n");
-    } else {
-        noxtls_print_hash(output, (uint16_t)output_len);
-    }
-    if(has_tag) {
-        printf("Tag:\n");
-        noxtls_print_hash(tag, NOXTLS_AES_GCM_TAG_LENGTH);
-    }
-
-    free(output);
-    return 0;
+done:
+    app_workspace_reset();
+    return rc;
 }

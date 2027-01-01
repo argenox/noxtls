@@ -137,6 +137,16 @@ static noxtls_return_t noxtls_efr32_ecc_run(const noxtls_efr32_se_cmd_t *cmd)
     return noxtls_efr32_se_run(cmd, (uint32_t)NOXTLS_EFR32_CONFIG_SE_PK_TIMEOUT_US);
 }
 
+/**
+ * @brief Efr32 se ecc mul.
+ * @param size Parameter size.
+ * @param scalar Parameter scalar.
+ * @param px Parameter px.
+ * @param py Parameter py.
+ * @param rx Parameter rx.
+ * @param ry Parameter ry.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_ecc_mul(uint32_t size, const uint8_t *scalar, const uint8_t *px, const uint8_t *py,
                                         uint8_t *rx, uint8_t *ry)
 {
@@ -192,6 +202,15 @@ noxtls_return_t noxtls_efr32_se_ecc_mul(uint32_t size, const uint8_t *scalar, co
     return rc;
 }
 
+/**
+ * @brief Efr32 se ecdsa sign.
+ * @param size Parameter size.
+ * @param d Parameter d.
+ * @param hash Parameter hash.
+ * @param r Parameter r.
+ * @param s Parameter s.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_ecdsa_sign(uint32_t size, const uint8_t *d, const uint8_t *hash, uint8_t *r, uint8_t *s)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -238,6 +257,16 @@ noxtls_return_t noxtls_efr32_se_ecdsa_sign(uint32_t size, const uint8_t *d, cons
     return rc;
 }
 
+/**
+ * @brief Efr32 se ecdsa verify.
+ * @param size Parameter size.
+ * @param qx Parameter qx.
+ * @param qy Parameter qy.
+ * @param hash Parameter hash.
+ * @param r Parameter r.
+ * @param s Parameter s.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_ecdsa_verify(uint32_t size, const uint8_t *qx, const uint8_t *qy, const uint8_t *hash,
                                              const uint8_t *r, const uint8_t *s)
 {

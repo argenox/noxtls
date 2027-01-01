@@ -27,6 +27,7 @@
  * RFC 5280 Section 4.1/4.2 structure, ITU-T X.690 (08/2015) DER rules.
  */
 
+#include <stddef.h>
 #include <string.h>
 
 #include "noxtls_x509_ext.h"
@@ -51,7 +52,6 @@
  * @param[in] expected_tag Required identifier octet.
  * @param[out] value Start of the content octets.
  * @param[out] value_len Content length.
- *
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_BAD_DATA.
  */
 static noxtls_return_t x509_ext_read_tlv(const uint8_t **pos,
@@ -61,21 +61,28 @@ static noxtls_return_t x509_ext_read_tlv(const uint8_t **pos,
                                          uint32_t *value_len)
 {
     const uint8_t *p = *pos;
+    ptrdiff_t avail;
     uint32_t remaining;
     uint32_t length;
     uint8_t first;
 
-    if((p > end) || ((uint32_t)(end - p) < X509_EXT_TLV_HEADER_MIN) || (p[0] != expected_tag)) {
+    if(p > end) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+
+    avail = end - p;
+    if((avail < (ptrdiff_t)X509_EXT_TLV_HEADER_MIN) || (p[0] != expected_tag)) {
         return NOXTLS_RETURN_BAD_DATA;
     }
 
     first = p[1];
     p += X509_EXT_TLV_HEADER_MIN;
-    remaining = (uint32_t)(end - p);
+    avail = end - p;
+    remaining = (uint32_t)avail;
     if((first & X509_EXT_LENGTH_LONG_FORM) == 0U) {
         length = first;
     } else {
-        uint32_t count = (uint32_t)(first & X509_EXT_LENGTH_COUNT_MASK);
+        uint32_t count = (uint32_t)first & (uint32_t)X509_EXT_LENGTH_COUNT_MASK;
         uint32_t i;
 
         /* X.690 10.1: indefinite form is forbidden in DER. */
@@ -117,7 +124,6 @@ static noxtls_return_t x509_ext_read_tlv(const uint8_t **pos,
  *
  * @param[in] oid OID content octets.
  * @param[in] oid_len Length of @p oid.
- *
  * @return 1 when every sub-identifier is minimally encoded and terminated, else 0.
  */
 static int x509_ext_oid_is_valid(const uint8_t *oid, uint32_t oid_len)
@@ -142,6 +148,14 @@ static int x509_ext_oid_is_valid(const uint8_t *oid, uint32_t oid_len)
     return 1;
 }
 
+/**
+ * @brief Start iterating a raw Extensions DER value (SEQUENCE OF Extension).
+ *
+ * @param[out] iter Iterator to initialize.
+ * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when @p extensions_len is 0.
+ * @param[in] extensions_len Length of @p extensions_der; 0 yields an empty iterator.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA when the outer SEQUENCE is malformed or has trailing bytes.
+ */
 noxtls_return_t noxtls_x509_extension_iter_init_der(noxtls_x509_extension_iter_t *iter,
                                                     const uint8_t *extensions_der,
                                                     uint32_t extensions_len)
@@ -183,6 +197,13 @@ noxtls_return_t noxtls_x509_extension_iter_init_der(noxtls_x509_extension_iter_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Start iterating the extensions of a parsed certificate.
+ *
+ * @param[out] iter Iterator to initialize.
+ * @param[in] cert Parsed certificate; a certificate without extensions yields an empty iterator.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_FAILED when the certificate is not parsed, or NOXTLS_RETURN_BAD_DATA for malformed DER.
+ */
 noxtls_return_t noxtls_x509_extension_iter_init(noxtls_x509_extension_iter_t *iter,
                                                 const x509_certificate_t *cert)
 {
@@ -192,7 +213,7 @@ noxtls_return_t noxtls_x509_extension_iter_init(noxtls_x509_extension_iter_t *it
 
     iter->next = NULL;
     iter->end = NULL;
-    if(cert->parsed == 0) {
+    if(cert->parsed == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -203,6 +224,14 @@ noxtls_return_t noxtls_x509_extension_iter_init(noxtls_x509_extension_iter_t *it
     return noxtls_x509_extension_iter_init_der(iter, cert->extensions, cert->extensions_len);
 }
 
+/**
+ * @brief Decode the next extension with strict DER checks.
+ *
+ * @param[in,out] iter Iterator state; left at the end after an error.
+ * @param[out] ext Decoded extension (valid only when @p has_ext is 1).
+ * @param[out] has_ext Set to 1 when @p ext was filled, 0 at the end of the list.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA.
+ */
 noxtls_return_t noxtls_x509_extension_iter_next(noxtls_x509_extension_iter_t *iter,
                                                 noxtls_x509_extension_t *ext,
                                                 int *has_ext)
@@ -226,7 +255,7 @@ noxtls_return_t noxtls_x509_extension_iter_next(noxtls_x509_extension_iter_t *it
         return NOXTLS_RETURN_SUCCESS;
     }
 
-    memset(&decoded, 0, sizeof(decoded));
+    (void)memset(&decoded, 0, sizeof(decoded));
     start = iter->next;
     pos = start;
     rc = x509_ext_read_tlv(&pos, iter->end, NOXTLS_X509_EXT_TAG_SEQUENCE, &body, &body_len);
@@ -264,13 +293,30 @@ noxtls_return_t noxtls_x509_extension_iter_next(noxtls_x509_extension_iter_t *it
     decoded.value = field;
     decoded.value_len = field_len;
     decoded.der = start;
-    decoded.der_len = (uint32_t)(pos - start);
+    {
+        ptrdiff_t der_diff = pos - start;
+        decoded.der_len = (uint32_t)der_diff;
+    }
     iter->next = pos;
     *ext = decoded;
     *has_ext = 1;
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Find one extension by exact OID in a raw Extensions DER value.
+ *
+ * The whole list is validated, and a second instance of the same OID is
+ * rejected (RFC 5280 Section 4.2).
+ *
+ * @param[in] extensions_der Extensions SEQUENCE TLV, or NULL when @p extensions_len is 0.
+ * @param[in] extensions_len Length of @p extensions_der.
+ * @param[in] oid OID content octets to match.
+ * @param[in] oid_len Length of @p oid (must be non-zero).
+ * @param[out] ext Matching extension (valid only when @p found is 1).
+ * @param[out] found Set to 1 when the extension is present, 0 otherwise.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM, or NOXTLS_RETURN_BAD_DATA for malformed DER or duplicates.
+ */
 noxtls_return_t noxtls_x509_extensions_find_der(const uint8_t *extensions_der,
                                                 uint32_t extensions_len,
                                                 const uint8_t *oid,
@@ -294,7 +340,7 @@ noxtls_return_t noxtls_x509_extensions_find_der(const uint8_t *extensions_der,
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
-    memset(&match, 0, sizeof(match));
+    (void)memset(&match, 0, sizeof(match));
     rc = noxtls_x509_extension_iter_init_der(&iter, extensions_der, extensions_len);
     while(rc == NOXTLS_RETURN_SUCCESS) {
         rc = noxtls_x509_extension_iter_next(&iter, &current, &has_ext);
@@ -325,6 +371,16 @@ noxtls_return_t noxtls_x509_extensions_find_der(const uint8_t *extensions_der,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Find one extension by exact OID in a parsed certificate.
+ *
+ * @param[in] cert Parsed certificate.
+ * @param[in] oid OID content octets to match.
+ * @param[in] oid_len Length of @p oid (must be non-zero).
+ * @param[out] ext Matching extension; pointers alias @p cert storage.
+ * @param[out] found Set to 1 when the extension is present, 0 otherwise.
+ * @return As noxtls_x509_extensions_find_der(), plus NOXTLS_RETURN_FAILED for an unparsed certificate.
+ */
 noxtls_return_t noxtls_x509_certificate_find_extension(const x509_certificate_t *cert,
                                                        const uint8_t *oid,
                                                        uint32_t oid_len,
@@ -336,7 +392,7 @@ noxtls_return_t noxtls_x509_certificate_find_extension(const x509_certificate_t 
     }
 
     *found = 0;
-    if(cert->parsed == 0) {
+    if(cert->parsed == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -345,6 +401,18 @@ noxtls_return_t noxtls_x509_certificate_find_extension(const x509_certificate_t 
                                            oid, oid_len, ext, found);
 }
 
+/**
+ * @brief Test whether an OID lies strictly below an arc.
+ *
+ * Both values are OID content octets. The arc must end on a sub-identifier
+ * boundary (last octet below 0x80) so byte prefix matching is exact.
+ *
+ * @param[in] oid OID content octets.
+ * @param[in] oid_len Length of @p oid.
+ * @param[in] arc Arc content octets.
+ * @param[in] arc_len Length of @p arc.
+ * @return 1 when @p oid has @p arc as a proper prefix, else 0.
+ */
 int noxtls_x509_oid_is_under_arc(const uint8_t *oid,
                                  uint32_t oid_len,
                                  const uint8_t *arc,

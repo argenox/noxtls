@@ -12,6 +12,10 @@
 
 #include "vendor/st/noxtls_stm32_accel.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 noxtls_return_t noxtls_stm32_gcm_encrypt(noxtls_stm32_accel_family_t family,
                                           const uint8_t *key,
                                           noxtls_aes_type_t type,
@@ -42,5 +46,9 @@ int noxtls_stm32_gcm_support_status(void);
 #define NOXTLS_STM32_GCM_STATUS_H7_NO_CRYP     3
 #define NOXTLS_STM32_GCM_STATUS_H7_UNSUPPORTED 4
 #define NOXTLS_STM32_GCM_STATUS_NOT_STM32H7    5
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_STM32_GCM_CORE_H_ */

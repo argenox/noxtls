@@ -113,6 +113,14 @@ static noxtls_return_t noxtls_stm32wb_port_block(const uint8_t *key, const uint8
     return rc;
 }
 
+/**
+ * @brief Aes accel port encrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
                                                      uint8_t *output,
@@ -121,6 +129,14 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_block(const uint8_t *key,
     return noxtls_stm32wb_port_block(key, data, output, type, 0U);
 }
 
+/**
+ * @brief Aes accel port decrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_port_decrypt_block(const uint8_t *key,
                                                      const uint8_t *data,
                                                      uint8_t *output,
@@ -129,6 +145,15 @@ noxtls_return_t noxtls_aes_accel_port_decrypt_block(const uint8_t *key,
     return noxtls_stm32wb_port_block(key, data, output, type, 1U);
 }
 
+/**
+ * @brief Aes accel port encrypt blocks.
+ * @param key Parameter key.
+ * @param input Parameter input.
+ * @param output Parameter output.
+ * @param block_count Parameter block_count.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
                                                       const uint8_t *input,
                                                       uint8_t *output,
@@ -150,6 +175,18 @@ noxtls_return_t noxtls_aes_accel_port_encrypt_blocks(const uint8_t *key,
     return rc;
 }
 
+/**
+ * @brief Aes mode accel port.
+ * @param mode Parameter mode.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param iv Parameter iv.
+ * @param input Parameter input.
+ * @param len Parameter len.
+ * @param output Parameter output.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode,
                                             uint8_t decrypt,
                                             const uint8_t *key,
@@ -192,6 +229,19 @@ noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode,
     return rc;
 }
 
+/**
+ * @brief Aes gcm encrypt accel port.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param plaintext Parameter plaintext.
+ * @param plaintext_len Parameter plaintext_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param tag Parameter tag.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
                                                    noxtls_aes_type_t type,
                                                    const uint8_t *nonce,
@@ -207,6 +257,19 @@ noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
                                    (plaintext == ciphertext) ? 1U : 0U);
 }
 
+/**
+ * @brief Aes gcm decrypt accel port.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param ciphertext_len Parameter ciphertext_len.
+ * @param tag Parameter tag.
+ * @param plaintext Parameter plaintext.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_gcm_decrypt_accel_port(const uint8_t *key,
                                                    noxtls_aes_type_t type,
                                                    const uint8_t *nonce,
@@ -230,6 +293,21 @@ noxtls_return_t noxtls_aes_gcm_decrypt_accel_port(const uint8_t *key,
     return rc;
 }
 
+/**
+ * @brief Aes ccm encrypt accel port.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param nonce_len Parameter nonce_len.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param plaintext Parameter plaintext.
+ * @param plaintext_len Parameter plaintext_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param tag Parameter tag.
+ * @param tag_len Parameter tag_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
                                                   const uint8_t *nonce, uint32_t nonce_len,
                                                   const uint8_t *aad, uint32_t aad_len,
@@ -243,6 +321,21 @@ noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes
                                    (plaintext == ciphertext) ? 1U : 0U);
 }
 
+/**
+ * @brief Aes ccm decrypt accel port.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param nonce_len Parameter nonce_len.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param ciphertext_len Parameter ciphertext_len.
+ * @param tag Parameter tag.
+ * @param tag_len Parameter tag_len.
+ * @param plaintext Parameter plaintext.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_ccm_decrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
                                                   const uint8_t *nonce, uint32_t nonce_len,
                                                   const uint8_t *aad, uint32_t aad_len,

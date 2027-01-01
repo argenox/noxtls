@@ -62,6 +62,9 @@ static const noxtls_bn_platform_ops_t s_noxtls_stm32wb_bn_ops = {
     &noxtls_stm32wb_bn_mod_exp
 };
 
+/**
+ * @brief Stm32wb bn register.
+ */
 void noxtls_stm32wb_bn_register(void)
 {
     noxtls_bn_platform_register(&s_noxtls_stm32wb_bn_ops);

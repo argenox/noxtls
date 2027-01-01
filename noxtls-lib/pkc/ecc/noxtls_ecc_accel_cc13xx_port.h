@@ -31,7 +31,12 @@
 #define NOXTLS_ECC_ACCEL_CC13XX_PORT_H
 #include "noxtls_ecc.h"
 
-/** @brief Validate exact secp256r1 inputs and the returned finite public point.
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Validate exact secp256r1 inputs and the returned finite public point.
  *
  * @param[out] result Caller-owned output, cleared on failure.
  * @param[in] scalar Exactly 32 big-endian bytes, in the interval [1,n-1].
@@ -47,5 +52,10 @@
  */
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
     const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif
 /** @} */

@@ -1,0 +1,163 @@
+# Automated Constant-Time Verification (Valgrind TIMECOP/ctgrind + dudect)
+
+name: Constant-Time Verification
+
+on:
+  push:
+    branches: [master, main, 'rc_*']
+    paths:
+      - 'noxtls-lib/**'
+      - 'noxtls_*.h'
+      - 'CMakeLists.txt'
+      - 'tests/ct/**'
+      - '.github/workflows/constant-time.yml'
+  pull_request:
+    branches: [master, main, 'rc_*']
+    paths:
+      - 'noxtls-lib/**'
+      - 'noxtls_*.h'
+      - 'CMakeLists.txt'
+      - 'tests/ct/**'
+      - '.github/workflows/constant-time.yml'
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      dudect_samples:
+        description: 'Samples per class for dudect Welch t-test'
+        required: false
+        default: '5000'
+        type: string
+      dudect_threshold:
+        description: 'Hard failure |t| threshold for dudect'
+        required: false
+        default: '10.0'
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: constant-time-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ct-timecop-valgrind:
+    name: TIMECOP / ctgrind (Valgrind Memcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools and Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build valgrind
+
+      - name: Configure and build noxtls_ct_timecop (-O2 -g)
+        run: |
+          cmake -S tests/ct -B build-ct-timecop -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_FLAGS="-O2 -g" \
+            -DNOXTLS_CT_VALGRIND=ON \
+            -DNOXTLS_SIDECHANNEL_PROFILE=constant_time_strict
+          cmake --build build-ct-timecop --target noxtls_ct_timecop
+
+      - name: Run Valgrind TIMECOP on deterministic constant-time cases
+        run: |
+          set -euo pipefail
+          BIN="./build-ct-timecop/noxtls_ct_timecop"
+          SUPP="tests/ct/valgrind_ct.supp"
+
+          STRICT_CASES=(
+            ct_primitives
+            ed25519
+            ed448
+            mlkem_decaps
+            hqc_decaps
+          )
+
+          DECLASSIFY_CASES=(
+            aes_gcm
+            chacha20_poly1305
+            x25519
+            x448
+            ecc_ecdh
+            ecc_ecdsa
+            rsa_pkcs1_oaep
+          )
+
+          FAILURES=0
+          SUMMARY=""
+
+          for c in "${STRICT_CASES[@]}"; do
+            echo "=== Valgrind TIMECOP (strict): ${c} ==="
+            if valgrind --error-exitcode=1 --leak-check=no --track-origins=yes "${BIN}" "${c}"; then
+              SUMMARY="${SUMMARY}\n  PASS  ${c} (strict)"
+            else
+              SUMMARY="${SUMMARY}\n  FAIL  ${c} (strict)"
+              FAILURES=$((FAILURES + 1))
+            fi
+          done
+
+          for c in "${DECLASSIFY_CASES[@]}"; do
+            echo "=== Valgrind TIMECOP (narrow public-verdict declassification): ${c} ==="
+            if valgrind --error-exitcode=1 --leak-check=no --track-origins=yes \
+                 --suppressions="${SUPP}" "${BIN}" "${c}"; then
+              SUMMARY="${SUMMARY}\n  PASS  ${c} (public-verdict supp)"
+            else
+              SUMMARY="${SUMMARY}\n  FAIL  ${c} (public-verdict supp)"
+              FAILURES=$((FAILURES + 1))
+            fi
+          done
+
+          echo ""
+          echo "=== TIMECOP Deterministic CT Summary ==="
+          printf "%b\n" "${SUMMARY}"
+          if [ "${FAILURES}" -ne 0 ]; then
+            echo "TIMECOP FAILED: ${FAILURES} case(s) reported secret-dependent control flow or memory access."
+            exit 1
+          fi
+
+      - name: Run rejection-sampling PQC cases (functional gate + advisory Valgrind log)
+        run: |
+          set -euo pipefail
+          BIN="./build-ct-timecop/noxtls_ct_timecop"
+
+          for c in mldsa_sign falcon_sign; do
+            echo "=== Functional check: ${c} ==="
+            "${BIN}" "${c}"
+            echo "=== Valgrind TIMECOP (advisory, rejection sampling): ${c} ==="
+            valgrind --error-exitcode=0 --leak-check=no --track-origins=yes "${BIN}" "${c}" || true
+          done
+
+  ct-dudect-timing:
+    name: dudect Statistical Timing (Welch's t-test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build
+
+      - name: Configure and build noxtls_ct_dudect (-O2)
+        run: |
+          cmake -S tests/ct -B build-ct-dudect -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-O2" \
+            -DNOXTLS_CT_VALGRIND=OFF \
+            -DNOXTLS_SIDECHANNEL_PROFILE=constant_time_strict
+          cmake --build build-ct-dudect --target noxtls_ct_dudect
+
+      - name: Run dudect Welch's t-test suite
+        run: |
+          SAMPLES="${{ github.event.inputs.dudect_samples || '5000' }}"
+          THRESHOLD="${{ github.event.inputs.dudect_threshold || '10.0' }}"
+          ./build-ct-dudect/noxtls_ct_dudect --samples "${SAMPLES}" --threshold "${THRESHOLD}"

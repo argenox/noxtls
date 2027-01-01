@@ -29,7 +29,6 @@
 #include "noxtls_des.h"
 #include "noxtls_des_internal.h"
 #include "noxtls_common.h"
-#include "noxtls_ct.h"
 
 #if NOXTLS_FEATURE_DES
 
@@ -46,18 +45,16 @@ noxtls_return_t noxtls_des_encrypt_cbc(const uint8_t *key,
 {
     uint32_t cur = 0U;
     uint8_t block[NOXTLS_DES_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_DES_BLOCK_LENGTH];
     const uint8_t *prev = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_DES_BLOCK_LENGTH;
 
     if ((key == NULL) || (data == NULL) || (output == NULL) || ((data_len % block_sz) != 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    prev = iv;
-    if (prev == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        prev = zero_iv;
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
     }
+    prev = iv;
     for (cur = 0U; cur < data_len; cur += block_sz) {
         uint32_t i = 0U;
         for (i = 0U; i < block_sz; i += 1U) {
@@ -80,18 +77,16 @@ noxtls_return_t noxtls_des_decrypt_cbc(const uint8_t *key,
 {
     uint32_t cur = 0U;
     uint8_t block[NOXTLS_DES_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_DES_BLOCK_LENGTH];
     const uint8_t *prev = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_DES_BLOCK_LENGTH;
 
     if ((key == NULL) || (data == NULL) || (output == NULL) || ((data_len % block_sz) != 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    prev = iv;
-    if (prev == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        prev = zero_iv;
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
     }
+    prev = iv;
     for (cur = 0U; cur < data_len; cur += block_sz) {
         uint32_t i = 0U;
         (void)noxtls_des_decrypt_block_internal(key, &data[cur], block);
@@ -115,7 +110,6 @@ noxtls_return_t des3_encrypt_cbc(const uint8_t *key,
 {
     uint32_t cur = 0U;
     uint8_t block[NOXTLS_DES_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_DES_BLOCK_LENGTH];
     const uint8_t *prev = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_DES_BLOCK_LENGTH;
 
@@ -123,11 +117,10 @@ noxtls_return_t des3_encrypt_cbc(const uint8_t *key,
         ((key_len != 16U) && (key_len != 24U)) || ((data_len % block_sz) != 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    prev = iv;
-    if (prev == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        prev = zero_iv;
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
     }
+    prev = iv;
     for (cur = 0U; cur < data_len; cur += block_sz) {
         uint32_t i = 0U;
         for (i = 0U; i < block_sz; i += 1U) {
@@ -151,7 +144,6 @@ noxtls_return_t des3_decrypt_cbc(const uint8_t *key,
 {
     uint32_t cur = 0U;
     uint8_t block[NOXTLS_DES_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_DES_BLOCK_LENGTH];
     const uint8_t *prev = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_DES_BLOCK_LENGTH;
 
@@ -159,11 +151,10 @@ noxtls_return_t des3_decrypt_cbc(const uint8_t *key,
         ((key_len != 16U) && (key_len != 24U)) || ((data_len % block_sz) != 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
-    prev = iv;
-    if (prev == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        prev = zero_iv;
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
     }
+    prev = iv;
     for (cur = 0U; cur < data_len; cur += block_sz) {
         uint32_t i = 0U;
         (void)noxtls_des3_decrypt_block(key, key_len, &data[cur], block);

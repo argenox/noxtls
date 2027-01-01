@@ -23,6 +23,7 @@ set(ERROR_SOURCES aes_accel_errors_ut.c
     "${ERROR_LIB}/encryption/aes/noxtls_aes_xts.c"
     "${ERROR_LIB}/encryption/aes/noxtls_aes_ccm.c"
     "${ERROR_LIB}/encryption/aes/noxtls_aes_gcm.c"
+    "${ERROR_LIB}/encryption/aead/noxtls_ghash.c"
     "${ERROR_LIB}/encryption/aes/noxtls_aes_cmac.c"
     "${ERROR_LIB}/drbg/noxtls_drbg.c"
     "${ERROR_LIB}/common/noxtls_ct.c"
@@ -49,6 +50,8 @@ foreach(profile IN ITEMS software nordic stm32 hardware_only)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endif()
     set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    # UTNox assertions use typeof; strict C11 only has the __typeof__ spelling.
+    target_compile_definitions(${target} PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:typeof=__typeof__>)
     add_test(NAME ${target} COMMAND ${target} RUN_ALL)
 endforeach()
 

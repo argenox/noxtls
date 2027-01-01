@@ -136,6 +136,11 @@ typedef uint32_t noxtls_return_t;
 #define NOXTLS_RETURN_BUFFER_TOO_SMALL               ((noxtls_return_t)43U) /**< An output or scratch buffer is smaller than the result needs. */
 #define NOXTLS_RETURN_AUTH_FAILED                    ((noxtls_return_t)44U) /**< An authentication check failed (for example a PSK binder). */
 #define NOXTLS_RETURN_BAD_STATE                      ((noxtls_return_t)45U) /**< The call is not valid in the current connection state. */
+#define NOXTLS_RETURN_SERVER_NAME_REQUIRED             ((noxtls_return_t)46U) /**< Client has no server name to verify and did not opt out; a raw-public-key client with a pinned peer key needs no server name. */
+#define NOXTLS_RETURN_CERT_VERIFY_PURPOSE             ((noxtls_return_t)47U) /**< Certificate may not be used for this purpose (basic constraints, extended key usage or key usage). */
+#define NOXTLS_RETURN_TLS_EMPTY_HANDSHAKE_RECORD      ((noxtls_return_t)48U) /**< Record layer: a handshake record with no content (unexpected_message). */
+#define NOXTLS_RETURN_IN_PROGRESS                    ((noxtls_return_t)90U) /**< Restartable operation: budget used up, call again. */
+#define NOXTLS_RETURN_WANT_ASYNC                      ((noxtls_return_t)91U) /**< Asynchronous private-key operation pending, call again. */
 
 /** @} */
 

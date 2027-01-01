@@ -103,6 +103,11 @@ static uint32_t noxtls_stm32wb_key_reg(uint32_t idx)
     return NOXTLS_STM32WB_CONFIG_AES1_BASE + off;
 }
 
+/**
+ * @brief Stm32wb aes account.
+ * @param rc Parameter rc.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_aes_account(noxtls_return_t rc)
 {
     if (rc == NOXTLS_RETURN_SUCCESS) {
@@ -118,11 +123,20 @@ noxtls_return_t noxtls_stm32wb_aes_account(noxtls_return_t rc)
     return rc;
 }
 
+/**
+ * @brief Stm32wb aes stats.
+ * @return Operation result or status value.
+ */
 const noxtls_stm32wb_aes_stats_t *noxtls_stm32wb_aes_stats(void)
 {
     return &s_noxtls_stm32wb_aes_stats;
 }
 
+/**
+ * @brief Stm32wb aes cr.
+ * @param clear Parameter clear.
+ * @param set Parameter set.
+ */
 void noxtls_stm32wb_aes_cr(uint32_t clear, uint32_t set)
 {
     uint32_t cr = noxtls_stm32wb_bus_rd(NOXTLS_STM32WB_CONFIG_AES1_BASE + NOXTLS_STM32WB_AES_CR);
@@ -131,6 +145,10 @@ void noxtls_stm32wb_aes_cr(uint32_t clear, uint32_t set)
     noxtls_stm32wb_bus_wr(NOXTLS_STM32WB_CONFIG_AES1_BASE + NOXTLS_STM32WB_AES_CR, cr);
 }
 
+/**
+ * @brief Stm32wb aes load iv.
+ * @param iv Parameter iv.
+ */
 void noxtls_stm32wb_aes_load_iv(const uint8_t *iv)
 {
     uint32_t i;
@@ -143,6 +161,14 @@ void noxtls_stm32wb_aes_load_iv(const uint8_t *iv)
     }
 }
 
+/**
+ * @brief Stm32wb aes open.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param cr Parameter cr.
+ * @param iv Parameter iv.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_aes_open(const uint8_t *key, uint32_t key_len, uint32_t cr, const uint8_t *iv)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -180,6 +206,9 @@ noxtls_return_t noxtls_stm32wb_aes_open(const uint8_t *key, uint32_t key_len, ui
     return rc;
 }
 
+/**
+ * @brief Stm32wb aes close.
+ */
 void noxtls_stm32wb_aes_close(void)
 {
     uint32_t i;
@@ -195,6 +224,10 @@ void noxtls_stm32wb_aes_close(void)
     noxtls_stm32wb_unlock(NOXTLS_STM32WB_RES_AES1);
 }
 
+/**
+ * @brief Stm32wb aes put.
+ * @param blk Parameter blk.
+ */
 void noxtls_stm32wb_aes_put(const uint8_t *blk)
 {
     uint32_t i;
@@ -205,6 +238,10 @@ void noxtls_stm32wb_aes_put(const uint8_t *blk)
     }
 }
 
+/**
+ * @brief Stm32wb aes get.
+ * @param blk Parameter blk.
+ */
 void noxtls_stm32wb_aes_get(uint8_t *blk)
 {
     uint32_t i;
@@ -215,6 +252,10 @@ void noxtls_stm32wb_aes_get(uint8_t *blk)
     }
 }
 
+/**
+ * @brief Stm32wb aes wait.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_aes_wait(void)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -352,6 +393,18 @@ static noxtls_return_t noxtls_stm32wb_aes_ctr(const uint8_t *iv, const uint8_t *
     return rc;
 }
 
+/**
+ * @brief Stm32wb aes crypt.
+ * @param mode Parameter mode.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param iv Parameter iv.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_aes_crypt(noxtls_stm32wb_aes_mode_t mode,
                                          uint8_t decrypt,
                                          const uint8_t *key,

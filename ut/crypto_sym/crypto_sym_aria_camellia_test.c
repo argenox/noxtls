@@ -272,17 +272,165 @@ static void test_cipher(const cs_cipher_t *c, uint32_t part)
     }
 }
 
+/* Failed init and failed final must leave no key or schedule in the context (#143). */
+#if NOXTLS_FEATURE_ARIA
+static void test_aria_context_wipes(void)
+{
+    uint8_t key[32];
+    uint8_t iv[16];
+    uint8_t out[32];
+    uint32_t olen = 0U;
+    uint32_t mode;
+
+    cs_section("ARIA context wipes");
+    cs_fill(key, sizeof(key), CS_AC_KEY_SEED);
+    cs_fill(iv, sizeof(iv), CS_AC_IV_SEED);
+    for (mode = (uint32_t)NOXTLS_ARIA_CTR; mode <= (uint32_t)NOXTLS_ARIA_OFB; mode += 1U) {
+        CHECK_RC(aria_s_init(key, NULL, 0U, mode, 0U), NOXTLS_RETURN_INVALID_PARAM);
+        CHECK(cs_all_zero(&g_aria_ctx, sizeof(g_aria_ctx)) != 0);
+    }
+    CHECK_RC(aria_s_init(key, iv, 0U, 99U, 0U), NOXTLS_RETURN_INVALID_MODE);
+    CHECK(cs_all_zero(&g_aria_ctx, sizeof(g_aria_ctx)) != 0);
+
+    /* Truncated ciphertext at final. */
+    CHECK_RC(aria_s_init(key, iv, 0U, (uint32_t)NOXTLS_ARIA_CBC, (uint32_t)NOXTLS_ARIA_OP_DECRYPT),
+             NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(aria_s_update(key, 5U, out, &olen), NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(aria_s_final(out, &olen), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
+    CHECK(cs_all_zero(&g_aria_ctx, sizeof(g_aria_ctx)) != 0);
+
+    /* Pending padding block with no output buffer. */
+    CHECK_RC(aria_s_init(key, iv, 0U, (uint32_t)NOXTLS_ARIA_CBC, (uint32_t)NOXTLS_ARIA_OP_ENCRYPT),
+             NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(aria_s_update(key, 5U, out, &olen), NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(aria_s_final(NULL, &olen), NOXTLS_RETURN_NULL);
+    CHECK(cs_all_zero(&g_aria_ctx, sizeof(g_aria_ctx)) != 0);
+}
+#endif
+
+#if NOXTLS_FEATURE_CAMELLIA
+static void test_camellia_context_wipes(void)
+{
+    uint8_t key[32];
+    uint8_t iv[16];
+    uint8_t out[32];
+    uint32_t olen = 0U;
+    uint32_t mode;
+
+    cs_section("Camellia context wipes");
+    cs_fill(key, sizeof(key), CS_AC_KEY_SEED);
+    cs_fill(iv, sizeof(iv), CS_AC_IV_SEED);
+    for (mode = (uint32_t)NOXTLS_CAMELLIA_CTR; mode <= (uint32_t)NOXTLS_CAMELLIA_OFB; mode += 1U) {
+        CHECK_RC(cam_s_init(key, NULL, 0U, mode, 0U), NOXTLS_RETURN_INVALID_PARAM);
+        CHECK(cs_all_zero(&g_cam_ctx, sizeof(g_cam_ctx)) != 0);
+    }
+    CHECK_RC(cam_s_init(key, iv, 0U, 99U, 0U), NOXTLS_RETURN_INVALID_MODE);
+    CHECK(cs_all_zero(&g_cam_ctx, sizeof(g_cam_ctx)) != 0);
+
+    CHECK_RC(cam_s_init(key, iv, 0U, (uint32_t)NOXTLS_CAMELLIA_CBC, (uint32_t)NOXTLS_CAMELLIA_OP_DECRYPT),
+             NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(cam_s_update(key, 5U, out, &olen), NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(cam_s_final(out, &olen), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
+    CHECK(cs_all_zero(&g_cam_ctx, sizeof(g_cam_ctx)) != 0);
+
+    CHECK_RC(cam_s_init(key, iv, 0U, (uint32_t)NOXTLS_CAMELLIA_CBC, (uint32_t)NOXTLS_CAMELLIA_OP_ENCRYPT),
+             NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(cam_s_update(key, 5U, out, &olen), NOXTLS_RETURN_SUCCESS);
+    CHECK_RC(cam_s_final(NULL, &olen), NOXTLS_RETURN_NULL);
+    CHECK(cs_all_zero(&g_cam_ctx, sizeof(g_cam_ctx)) != 0);
+}
+
+/* A NULL IV must be rejected, not treated as an all-zero IV (#144). */
+static void test_camellia_null_iv(void)
+{
+    uint8_t key[32];
+    uint8_t in[32];
+    uint8_t out[32];
+    uint32_t m;
+
+    cs_section("Camellia one-shot NULL IV");
+    cs_fill(key, sizeof(key), CS_AC_KEY_SEED);
+    cs_fill(in, sizeof(in), CS_AC_MSG_SEED);
+    for (m = 1U; m < CS_MODES; m += 1U) {
+        (void)memset(out, 0xEE, sizeof(out));
+        CHECK_RC(k_camellia.enc[m](key, in, sizeof(in), NULL, out, 0U), NOXTLS_RETURN_NULL);
+        CHECK_RC(k_camellia.dec[m](key, in, sizeof(in), NULL, out, 0U), NOXTLS_RETURN_NULL);
+        CHECK_RC(k_camellia.enc_data(key, in, sizeof(in), NULL, out, 0U, m), NOXTLS_RETURN_NULL);
+        CHECK_RC(k_camellia.dec_data(key, in, sizeof(in), NULL, out, 0U, m), NOXTLS_RETURN_NULL);
+        CHECK(cs_all_byte(out, sizeof(out), 0xEEU) != 0);
+    }
+}
+#endif
+
+#if NOXTLS_FEATURE_ARIA
+/* The ARIA CBC one-shots reject a NULL IV (#175). */
+static void test_aria_null_iv(void)
+{
+    static const uint8_t key[16] = { 1U };
+    static const uint8_t in[32] = { 2U };
+    uint8_t out[48];
+
+    cs_section("ARIA CBC one-shot NULL IV");
+    (void)memset(out, 0xEE, sizeof(out));
+    CHECK_RC(noxtls_aria_encrypt_cbc(key, in, sizeof(in), NULL, out, NOXTLS_ARIA_128_BIT), NOXTLS_RETURN_NULL);
+    CHECK_RC(noxtls_aria_decrypt_cbc(key, in, sizeof(in), NULL, out, NOXTLS_ARIA_128_BIT), NOXTLS_RETURN_NULL);
+    CHECK(cs_all_byte(out, sizeof(out), 0xEEU) != 0);
+}
+#endif
+
+/* The incremental CBC init rejects a NULL IV and leaves no key material (#176). */
+#if NOXTLS_FEATURE_ARIA || NOXTLS_FEATURE_CAMELLIA
+static void test_cbc_init_null_iv(void)
+{
+    static const uint8_t key[16] = { 3U };
+    int op;
+
+    cs_section("CBC init NULL IV");
+    for (op = 0; op < 2; op++) {
+#if NOXTLS_FEATURE_ARIA
+        noxtls_aria_context_t aria;
+        (void)memset(&aria, 0xEE, sizeof(aria));
+        CHECK_RC(noxtls_aria_init(&aria, key, NULL, NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_CBC,
+                                  (op == 0) ? NOXTLS_ARIA_OP_ENCRYPT : NOXTLS_ARIA_OP_DECRYPT),
+                 NOXTLS_RETURN_INVALID_PARAM);
+        CHECK(cs_all_byte((const uint8_t *)&aria, sizeof(aria), 0U) != 0);
+#endif
+#if NOXTLS_FEATURE_CAMELLIA
+        noxtls_camellia_context_t cam;
+        (void)memset(&cam, 0xEE, sizeof(cam));
+        CHECK_RC(noxtls_camellia_init(&cam, key, NULL, NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_CBC,
+                                      (op == 0) ? NOXTLS_CAMELLIA_OP_ENCRYPT : NOXTLS_CAMELLIA_OP_DECRYPT),
+                 NOXTLS_RETURN_INVALID_PARAM);
+        CHECK(cs_all_byte((const uint8_t *)&cam, sizeof(cam), 0U) != 0);
+#endif
+    }
+}
+#endif
+
 int main(void)
 {
 #if NOXTLS_FEATURE_ARIA
     test_cipher(&k_aria, (uint32_t)CRYPTO_SYM_PART);
+    if (CRYPTO_SYM_PART == 0) {
+        test_aria_context_wipes();
+        test_aria_null_iv();
+    }
 #else
     (void)printf("SKIP ARIA: NOXTLS_FEATURE_ARIA is off\n");
 #endif
 #if NOXTLS_FEATURE_CAMELLIA
     test_cipher(&k_camellia, (uint32_t)CRYPTO_SYM_PART);
+    if (CRYPTO_SYM_PART == 0) {
+        test_camellia_context_wipes();
+        test_camellia_null_iv();
+    }
 #else
     (void)printf("SKIP Camellia: NOXTLS_FEATURE_CAMELLIA is off\n");
+#endif
+#if NOXTLS_FEATURE_ARIA || NOXTLS_FEATURE_CAMELLIA
+    if (CRYPTO_SYM_PART == 0) {
+        test_cbc_init_null_iv();
+    }
 #endif
     return cs_finish((CRYPTO_SYM_PART == 0) ? "crypto_sym_aria_camellia_test" : "crypto_sym_aria_camellia_inplace_test");
 }

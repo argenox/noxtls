@@ -169,6 +169,17 @@ REGISTER_TEST(dtls_reassembly_budget)
     reasm_fill(3U);
     UTNOX_EQUALS(noxtls_dtls_context_init(&ctx, TLS_ROLE_SERVER, DTLS_VERSION_1_2), NOXTLS_RETURN_SUCCESS);
 
+    /* Before the peer is authenticated nothing this large is held at all. */
+    if(big > (uint32_t)NOXTLS_DTLS_HELLO_REASSEMBLY_MAX_BYTES) {
+        UTNOX_EQUALS(reasm_feed(&ctx, g_msg, 1U, big, 0U, 16U, &out, &out_len), NOXTLS_RETURN_SUCCESS);
+        for(uint32_t i = 0U; i < DTLS_REASSEMBLY_QUEUE_SIZE; ++i) {
+            UTNOX_EQUALS(ctx.reassembly_queue[i].active, 0U);
+        }
+    }
+
+    /* The budget applies to an authenticated peer (a protected read epoch). */
+    ctx.read_connection_epoch = 1U;
+
     /* Three partial future messages: only two fit in the budget, the third is dropped. */
     for(uint16_t seq = 1U; seq <= 3U; ++seq) {
         UTNOX_EQUALS(reasm_feed(&ctx, g_msg, seq, big, 0U, 16U, &out, &out_len), NOXTLS_RETURN_SUCCESS);

@@ -85,6 +85,11 @@ static uint8_t noxtls_efr32_se_take(void)
     return ok;
 }
 
+/**
+ * @brief Efr32 engine lock bind.
+ * @param ops Parameter ops.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_engine_lock_bind(const noxtls_efr32_engine_lock_t *ops)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -113,6 +118,10 @@ noxtls_return_t noxtls_efr32_engine_lock_bind(const noxtls_efr32_engine_lock_t *
     return rc;
 }
 
+/**
+ * @brief Efr32 aes acquire.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_aes_acquire(void)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -131,6 +140,9 @@ noxtls_return_t noxtls_efr32_aes_acquire(void)
     return rc;
 }
 
+/**
+ * @brief Efr32 aes release.
+ */
 void noxtls_efr32_aes_release(void)
 {
     if (s_noxtls_efr32_lock.aes_release != NULL) {
@@ -139,6 +151,10 @@ void noxtls_efr32_aes_release(void)
     (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_AES, 0U);
 }
 
+/**
+ * @brief Efr32 se acquire.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_acquire(void)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -170,6 +186,9 @@ noxtls_return_t noxtls_efr32_se_acquire(void)
     return rc;
 }
 
+/**
+ * @brief Efr32 se release.
+ */
 void noxtls_efr32_se_release(void)
 {
     if (s_noxtls_efr32_lock.se_release != NULL) {
@@ -178,6 +197,10 @@ void noxtls_efr32_se_release(void)
     (void)noxtls_efr32_flag_op(NOXTLS_EFR32_UNIT_SE, 0U);
 }
 
+/**
+ * @brief Efr32 se set hung.
+ * @param hung Parameter hung.
+ */
 void noxtls_efr32_se_set_hung(uint8_t hung)
 {
     uint8_t val = (hung != 0U) ? 1U : 0U;
@@ -211,6 +234,10 @@ void noxtls_efr32_se_set_hung(uint8_t hung)
     }
 }
 
+/**
+ * @brief Efr32 se is hung.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_se_is_hung(void)
 {
 #if defined(__GNUC__) || defined(__clang__)

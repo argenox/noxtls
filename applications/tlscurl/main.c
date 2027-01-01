@@ -1,8 +1,20 @@
-﻿/*
+﻿/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
 * This file is part of the NoxTLS Library.
 *
- * SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
- */
+* Alternatively, this file may be used under the terms of a
+* commercial license from Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+* File:    main.c
+* Summary: HTTPS test client with curl-like request options and TLS diagnostics.
+*
+*****************************************************************************/
 #ifdef _MSC_VER
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
@@ -44,6 +56,7 @@ static const uint8_t s_app_cert_end[] = { (uint8_t)'-',(uint8_t)'-',(uint8_t)'-'
 typedef SOCKET socket_t;
 #define CLOSESOCK closesocket
 #define TLSCURL_SOCKERR() ((int)WSAGetLastError())
+#define TLSCURL_STR_CASE_EQ(a, b) (_stricmp((const char *)(a), (const char *)(b)) == 0)
 #else
 #include <netdb.h>
 #include <sys/socket.h>
@@ -53,13 +66,17 @@ typedef int socket_t;
 #define INVALID_SOCKET (-1)
 #define CLOSESOCK close
 #define TLSCURL_SOCKERR() (errno)
+#define TLSCURL_STR_CASE_EQ(a, b) (strcasecmp((const char *)(a), (const char *)(b)) == 0)
 #endif
 
 #include "noxtls_common.h"
+#include "noxtls_memory.h"
 #include "noxtls-lib/certs/certificates.h"
 #include "noxtls-lib/certs/noxtls_x509.h"
+#include "noxtls-lib/certs/noxtls_x509_pin.h"
+#include "noxtls-lib/pkc/ecc/noxtls_ecc.h"
+#include "noxtls-lib/pkc/rsa/noxtls_rsa.h"
 #include "noxtls_ct.h"
-#include "noxtls-lib/mdigest/sha256/noxtls_sha256.h"
 #include "noxtls-lib/tls/noxtls_tls12.h"
 #include "noxtls-lib/tls/noxtls_tls13.h"
 #include "noxtls-lib/tls/noxtls_tls_common.h"
@@ -103,20 +120,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace
- * 
+ *
  * @param[in] p The pointer to the workspace to free.
- * @return void
  */
-static void app_workspace_free(void *p) 
-{ 
-    (void)p; 
+static void app_workspace_free(void *p)
+{
+    (void)p;
 }
 
 /**
+ * @internal
  * @brief Reset the workspace
- * 
- * @return void
+ *
  */
 static void app_workspace_reset(void)
 {
@@ -160,11 +177,43 @@ typedef struct {
     uint32_t count;
 } tlscurl_headers_t;
 
+#define TLSCURL_MAX_ALPN_PROTOCOLS    8U
+#define TLSCURL_MAX_ALPN_PROTOCOL_LEN 64U
+#define TLSCURL_MAX_GROUPS            24U
+
+typedef struct {
+    int loaded;
+    x509_certificate_t cert;
+    x509_private_key_t key_x509;
+#if NOXTLS_FEATURE_RSA
+    rsa_key_t rsa_key;
+    int rsa_loaded;
+#endif
+#if NOXTLS_FEATURE_ECC
+    ecc_key_t ecc_key;
+    int ecc_loaded;
+#endif
+    uint8_t ed25519_seed[32];
+    uint8_t ed448_seed[57];
+    int ed25519_loaded;
+    int ed448_loaded;
+#if NOXTLS_FEATURE_ML_DSA
+    const uint8_t *mldsa_sk;
+    noxtls_mldsa_param_t mldsa_param;
+    int mldsa_loaded;
+#endif
+} tlscurl_client_identity_t;
+
 typedef struct {
     const uint8_t *url;
     const uint8_t *ca_file;
     const uint8_t *crl_file;
+    const uint8_t *cert_file;
+    const uint8_t *key_file;
+    const uint8_t *sni_override;
     const uint8_t *pin_sha256;
+    const uint8_t *alpn;
+    const uint8_t *groups_arg;
     const uint8_t *method;
     const uint8_t *data_arg;
     const uint8_t *data_file;
@@ -175,10 +224,12 @@ typedef struct {
     tls_mode_t tls_mode;
     uint8_t prefer_chacha;
     uint8_t strict_hostname;
+    uint8_t show_certs;
     int verbose;
 } tlscurl_config_t;
 
 /**
+ * @internal
  * @brief Return 1 if the last socket error is transient (retryable).
  * @param err Platform socket error code.
  * @return 1 for retryable conditions, 0 otherwise.
@@ -198,6 +249,7 @@ static int tlscurl_sockerr_is_retryable(int err)
 }
 
 /**
+ * @internal
  * @brief Print usage text for tlscurl.
  * @param prog Program name (argv[0]).
  */
@@ -216,10 +268,18 @@ static void tlscurl_print_usage(const uint8_t *prog)
     printf("      --data-file <path>     Read body from file (max %u bytes)\n",
            (unsigned)TLSCURL_MAX_BODY_FILE_BYTES);
     printf("  -o, --output <path>        Write response body to file (- for stdout)\n");
-    printf("      --ca <path>            Trust anchor PEM/DER (required unless localhost default)\n");
+    printf("      --ca <path>            Trust anchor PEM/DER or multi-cert PEM bundle (required unless localhost default)\n");
+    printf("      --cert <path>          Client certificate PEM/DER for mTLS authentication\n");
+    printf("      --key <path>           Client private key PEM/DER for mTLS authentication\n");
+    printf("      --sni, -servername <h> Override TLS SNI hostname (defaults to URL host)\n");
     printf("      --crl <path>           Optional CRL PEM/DER for revocation checks\n");
     printf("      --pin-sha256 <pin>     Expected SPKI SHA-256 pin (base64 or sha256/base64)\n");
-    printf("      --tls12|--tls13|--auto TLS version selection (default tls12; auto tries 1.3 then 1.2)\n");
+    printf("      --alpn <p1,p2,...>     Offer comma-separated ALPN protocols (for example h2,http/1.1)\n");
+    printf("      --groups <g1,g2,...>   Supported key-exchange groups (e.g. x25519,secp256r1,x25519_mlkem768)\n");
+    printf("      --showcerts            Print peer server certificate chain after handshake\n");
+    printf("      --tls12|--tlsv1.2      Force TLS 1.2\n");
+    printf("      --tls13|--tlsv1.3      Force TLS 1.3\n");
+    printf("      --auto                 Try TLS 1.3 first, fall back to TLS 1.2 (default)\n");
     printf("      --strict-hostname      Disable wildcard hostname matching (exact SAN/CN only)\n");
     printf("      --keylog <path>        NSS key log file (TLS 1.3; also SSLKEYLOGFILE)\n");
     printf("      --tlsdump <path>       Append TLS record hex dump (see noxtls_tls_set_record_dump_file)\n");
@@ -227,6 +287,7 @@ static void tlscurl_print_usage(const uint8_t *prog)
 }
 
 /**
+ * @internal
  * @brief Case-insensitive prefix check for header lines.
  * @param line Full header line.
  * @param prefix ASCII prefix (e.g. "host:").
@@ -321,6 +382,7 @@ static const uint8_t *tlscurl_cert_rc_label(noxtls_return_t rc)
 }
 
 /**
+ * @internal
  * @brief Print certificate failure details if the library populated them.
  * @param op Operation label for context.
  * @param rc Return code from the failed operation.
@@ -352,6 +414,7 @@ static void tlscurl_print_cert_failure_details(const uint8_t *op, noxtls_return_
 }
 
 /**
+ * @internal
  * @brief Print a unified TLS error line with optional cert details.
  * @param phase Human-readable phase (e.g. handshake, send).
  * @param rc NoxTLS return code.
@@ -374,6 +437,7 @@ static void tlscurl_print_tls_error(const uint8_t *phase, noxtls_return_t rc)
 }
 
 /**
+ * @internal
  * @brief Print build-time TLS feature flags (subset).
  */
 static void tlscurl_print_build_features(void)
@@ -387,6 +451,7 @@ static void tlscurl_print_build_features(void)
 }
 
 /**
+ * @internal
  * @brief Print host OS/compiler hints for test logs.
  */
 static void tlscurl_print_platform(void)
@@ -404,6 +469,7 @@ static void tlscurl_print_platform(void)
 }
 
 /**
+ * @internal
  * @brief Read entire CA file into a NUL-terminated buffer (size capped).
  * @param ca_file Path to PEM/DER bundle or single certificate.
  * @param out_buf Receives malloc pointer; caller frees.
@@ -467,6 +533,7 @@ static noxtls_return_t tlscurl_read_ca_file_raw(const uint8_t *ca_file, uint8_t 
 }
 
 /**
+ * @internal
  * @brief Convert CRLF sequences to LF in place; shortens length and keeps a trailing NUL.
  * @param data Mutable PEM/DER buffer.
  * @param len_io In: byte length; out: new length after compaction.
@@ -499,6 +566,7 @@ static void tlscurl_normalize_pem_crlf(uint8_t *data, uint32_t *len_io)
 }
 
 /**
+ * @internal
  * @brief Build trust store from PEM bytes that may contain multiple certificates.
  * @param data PEM (or leading PEM blocks) bytes.
  * @param len Length of data (NUL at data[len] allowed but not required).
@@ -589,6 +657,7 @@ static noxtls_return_t tlscurl_trust_store_from_pem_blocks(const uint8_t *data, 
 }
 
 /**
+ * @internal
  * @brief Load CA PEM/DER file or multi-cert PEM bundle into the global trust store.
  * @param ca_file Path to PEM/DER CA or bundle (e.g. cacert.pem).
  * @return NOXTLS_RETURN_SUCCESS or error code.
@@ -610,26 +679,14 @@ static noxtls_return_t tlscurl_configure_trust_store(const uint8_t *ca_file)
     }
     tlscurl_normalize_pem_crlf(raw, &raw_len);
 
-    noxtls_x509_certificate_init(&ca_cert);
-    rc = noxtls_x509_certificate_parse_pem(&ca_cert, raw, raw_len);
+    /* Parse all PEM certificate blocks first so multi-cert CA bundles load every root. */
+    rc = tlscurl_trust_store_from_pem_blocks(raw, raw_len);
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_x509_certificate_chain_init(&trust_chain);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_x509_certificate_free(&ca_cert);
-            free(raw);
-            return rc;
-        }
-        rc = noxtls_x509_certificate_chain_add(&trust_chain, &ca_cert);
-        if(rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_x509_trust_store_set(&trust_chain);
-        }
-        noxtls_x509_certificate_chain_free(&trust_chain);
-        noxtls_x509_certificate_free(&ca_cert);
         free(raw);
         return rc;
     }
-    (void)noxtls_x509_certificate_init(&ca_cert);
 
+    noxtls_x509_certificate_init(&ca_cert);
     rc = noxtls_x509_certificate_parse_der(&ca_cert, raw, raw_len);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = noxtls_x509_certificate_chain_init(&trust_chain);
@@ -647,14 +704,13 @@ static noxtls_return_t tlscurl_configure_trust_store(const uint8_t *ca_file)
         free(raw);
         return rc;
     }
-    (void)noxtls_x509_certificate_init(&ca_cert);
-
-    rc = tlscurl_trust_store_from_pem_blocks(raw, raw_len);
+    noxtls_x509_certificate_free(&ca_cert);
     free(raw);
     return rc;
 }
 
 /**
+ * @internal
  * @brief Parse URL into host, path, and port (default 443).
  * @param url Full URL with optional scheme.
  * @param host Output host buffer.
@@ -676,16 +732,32 @@ static int tlscurl_parse_url(const uint8_t *url, uint8_t *host, size_t host_len,
         return -1;
     }
     p = url;
-    if(noxtls_u8_strncmp(p, "https://", 8) == 0) {
+    if(noxtls_u8_strncmp(p, (const uint8_t *)"https://", 8) == 0) {
         p += 8;
-    } else if(noxtls_u8_strncmp(p, "http://", 7) == 0) {
+    } else if(noxtls_u8_strncmp(p, (const uint8_t *)"http://", 7) == 0) {
         p += 7;
     }
-    host_start = p;
-    while(*p != '\0' && *p != '/' && *p != ':') {
+    if(*p == (uint8_t)'[') {
         p++;
+        host_start = p;
+        while(*p != '\0' && *p != (uint8_t)']') {
+            p++;
+        }
+        if(*p != (uint8_t)']' || p == host_start) {
+            return -1;
+        }
+        host_end = p;
+        p++;
+        if(*p != '\0' && *p != (uint8_t)':' && *p != (uint8_t)'/') {
+            return -1;
+        }
+    } else {
+        host_start = p;
+        while(*p != '\0' && *p != '/' && *p != ':') {
+            p++;
+        }
+        host_end = p;
     }
-    host_end = p;
     if(host_end == host_start) {
         return -1;
     }
@@ -730,177 +802,6 @@ static int tlscurl_parse_url(const uint8_t *url, uint8_t *host, size_t host_len,
 }
 
 /**
- * @brief Decode DER length octets and advance input pointer.
- * @param p In/out pointer to current DER cursor.
- * @param end End pointer (one past final byte).
- * @param out_len Decoded length output.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_BAD_DATA on malformed input.
- */
-static noxtls_return_t tlscurl_der_read_len(const uint8_t **p, const uint8_t *end, uint32_t *out_len)
-{
-    uint8_t first;
-    uint32_t i;
-    uint32_t nbytes;
-    uint32_t len;
-
-    if(p == NULL || *p == NULL || end == NULL || out_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    if(*p >= end) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-    first = **p;
-    (*p)++;
-    if((first & 0x80u) == 0U) {
-        *out_len = (uint32_t)first;
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    nbytes = (uint32_t)(first & 0x7Fu);
-    if(nbytes == 0U || nbytes > 4U || (size_t)(end - *p) < (size_t)nbytes) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-    len = 0U;
-    for(i = 0U; i < nbytes; i++) {
-        len = (len << 8) | (uint32_t)(*p)[i];
-    }
-    *p += nbytes;
-    *out_len = len;
-    return NOXTLS_RETURN_SUCCESS;
-}
-
-/**
- * @brief Read one DER TLV item and optionally enforce the expected tag.
- * @param p In/out pointer to DER cursor.
- * @param end End pointer (one past final byte).
- * @param expected_tag Expected tag value, or 0xFF to accept any tag.
- * @param tlv_start Output pointer to the beginning of TLV.
- * @param tlv_len Output total TLV length in bytes.
- * @param val_start Output pointer to value bytes.
- * @param val_len Output value length in bytes.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_BAD_DATA on malformed/tag mismatch.
- */
-static noxtls_return_t tlscurl_der_read_tlv(const uint8_t **p, const uint8_t *end, uint8_t expected_tag,
-                                            const uint8_t **tlv_start, uint32_t *tlv_len,
-                                            const uint8_t **val_start, uint32_t *val_len)
-{
-    const uint8_t *start;
-    const uint8_t *v;
-    uint32_t l;
-    noxtls_return_t rc;
-
-    if(p == NULL || *p == NULL || end == NULL || tlv_start == NULL || tlv_len == NULL ||
-       val_start == NULL || val_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    if(*p >= end) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-    start = *p;
-    if(expected_tag != 0xFFu && **p != expected_tag) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-    (*p)++;
-    v = *p;
-    rc = tlscurl_der_read_len(&v, end, &l);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    if((size_t)(end - v) < (size_t)l) {
-        return NOXTLS_RETURN_BAD_DATA;
-    }
-    *tlv_start = start;
-    *val_start = v;
-    *val_len = l;
-    *tlv_len = (uint32_t)((v - start) + l);
-    *p = v + l;
-    return NOXTLS_RETURN_SUCCESS;
-}
-
-/**
- * @brief Extract SubjectPublicKeyInfo DER sequence from parsed leaf certificate.
- * @param cert Parsed leaf certificate from active TLS context.
- * @param spki_tlv Output pointer to SPKI DER TLV bytes.
- * @param spki_tlv_len Output SPKI DER TLV length in bytes.
- * @return NOXTLS_RETURN_SUCCESS on success, error code on malformed certificate data.
- */
-static noxtls_return_t tlscurl_extract_leaf_spki_der(const uint8_t *leaf_der,
-                                                     uint32_t leaf_der_len,
-                                                     const uint8_t **spki_tlv,
-                                                     uint32_t *spki_tlv_len)
-{
-    const uint8_t *p;
-    const uint8_t *end;
-    const uint8_t *cert_val;
-    const uint8_t *tbs_val;
-    const uint8_t *unused_tlv;
-    const uint8_t *unused_val;
-    uint32_t cert_val_len;
-    uint32_t tbs_val_len;
-    uint32_t unused_tlv_len;
-    uint32_t unused_val_len;
-    noxtls_return_t rc;
-
-    if(leaf_der == NULL || leaf_der_len == 0U || spki_tlv == NULL || spki_tlv_len == NULL) {
-        return NOXTLS_RETURN_NULL;
-    }
-    p = leaf_der;
-    end = leaf_der + leaf_der_len;
-
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE, &unused_tlv, &unused_tlv_len, &cert_val, &cert_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    p = cert_val;
-    end = cert_val + cert_val_len;
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE, &unused_tlv, &unused_tlv_len, &tbs_val, &tbs_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-
-    p = tbs_val;
-    end = tbs_val + tbs_val_len;
-
-    if(p < end && *p == TLSCURL_DER_TAG_CTX0_EXPLICIT) {
-        rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_CTX0_EXPLICIT,
-                                  &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-        if(rc != NOXTLS_RETURN_SUCCESS) {
-            return rc;
-        }
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_INTEGER,
-                              &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE,
-                              &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE,
-                              &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE,
-                              &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE,
-                              &unused_tlv, &unused_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = tlscurl_der_read_tlv(&p, end, TLSCURL_DER_TAG_SEQUENCE,
-                              spki_tlv, spki_tlv_len, &unused_val, &unused_val_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    return NOXTLS_RETURN_SUCCESS;
-}
-
-/**
  * @brief Return base64 pin value from accepted CLI forms.
  * @param pin_raw User-supplied pin string.
  * @return Base64 segment pointer, or NULL if invalid/empty.
@@ -917,6 +818,7 @@ static const uint8_t *tlscurl_pin_value_b64(const uint8_t *pin_raw)
 }
 
 /**
+ * @internal
  * @brief Verify peer leaf SPKI SHA-256 pin against expected CLI value.
  * @param active Active TLS mode.
  * @param tls12 TLS 1.2 context pointer.
@@ -934,11 +836,8 @@ static noxtls_return_t tlscurl_verify_spki_pin(tlscurl_active_tls_t active,
     const uint8_t *expected_b64;
     const uint8_t *leaf_der;
     uint32_t leaf_der_len;
-    const uint8_t *spki_tlv;
-    uint32_t spki_tlv_len;
     uint8_t digest[TLSCURL_PIN_SHA256_LEN];
     uint8_t actual_b64[TLSCURL_PIN_SHA256_B64_BUF_LEN];
-    noxtls_sha_ctx_t sha_ctx;
     noxtls_return_t rc;
     int encoded_len;
 
@@ -969,21 +868,9 @@ static noxtls_return_t tlscurl_verify_spki_pin(tlscurl_active_tls_t active,
     if(leaf_der == NULL || leaf_der_len == 0U) {
         return NOXTLS_RETURN_FAILED;
     }
-    rc = tlscurl_extract_leaf_spki_der(leaf_der, leaf_der_len, &spki_tlv, &spki_tlv_len);
+    rc = noxtls_x509_spki_sha256(leaf_der, leaf_der_len, digest);
     if(rc != NOXTLS_RETURN_SUCCESS) {
-        printf("[tlscurl] ERROR: unable to extract leaf SPKI DER rc=%d\n", (int)rc);
-        return rc;
-    }
-    rc = noxtls_sha256_init(&sha_ctx, NOXTLS_HASH_SHA_256);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = noxtls_sha256_update(&sha_ctx, spki_tlv, spki_tlv_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
-        return rc;
-    }
-    rc = noxtls_sha256_finish(&sha_ctx, digest);
-    if(rc != NOXTLS_RETURN_SUCCESS) {
+        printf("[tlscurl] ERROR: unable to hash leaf SPKI rc=%d\n", (int)rc);
         return rc;
     }
     memset(actual_b64, 0, sizeof(actual_b64));
@@ -1004,6 +891,7 @@ static noxtls_return_t tlscurl_verify_spki_pin(tlscurl_active_tls_t active,
 }
 
 /**
+ * @internal
  * @brief Establish TCP connection to host:port.
  * @param host Hostname or IP string.
  * @param port TCP port.
@@ -1051,7 +939,12 @@ static int tlscurl_connect_tcp(const uint8_t *host, uint16_t port, socket_t *out
 }
 
 /**
+ * @internal
  * @brief TLS send callback over BSD sockets.
+ * @param user_data Parameter.
+ * @param data Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
  */
 static int32_t tlscurl_send_cb(void *user_data, const uint8_t *data, uint32_t len)
 {
@@ -1085,7 +978,12 @@ static int32_t tlscurl_send_cb(void *user_data, const uint8_t *data, uint32_t le
 }
 
 /**
+ * @internal
  * @brief TLS recv callback over BSD sockets.
+ * @param user_data Parameter.
+ * @param data Parameter.
+ * @param len Parameter.
+ * @return Status code or result value.
  */
 static int32_t tlscurl_recv_cb(void *user_data, uint8_t *data, uint32_t len)
 {
@@ -1119,6 +1017,7 @@ static int32_t tlscurl_recv_cb(void *user_data, uint8_t *data, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Append one custom header if capacity allows.
  * @param hdr Headers collection.
  * @param line Full "Name: value" line.
@@ -1149,6 +1048,7 @@ static int tlscurl_headers_add(tlscurl_headers_t *hdr, const uint8_t *line)
 }
 
 /**
+ * @internal
  * @brief Detect if custom headers already include Host.
  * @param hdr Headers collection.
  * @return 1 if Host present (case-insensitive), else 0.
@@ -1229,6 +1129,7 @@ static uint8_t *tlscurl_read_file_binary(const uint8_t *path, uint32_t *out_len)
 }
 
 /**
+ * @internal
  * @brief Open output stream for response body.
  * @param output_path Path or "-" for stdout.
  * @param out_fp Receives opened FILE* (caller may fclose except stdout).
@@ -1257,6 +1158,7 @@ static int tlscurl_open_output(const uint8_t *output_path, FILE **out_fp)
 }
 
 /**
+ * @internal
  * @brief Print negotiated TLS details after handshake.
  * @param active Active TLS stack.
  * @param tls12 TLS 1.2 context if used.
@@ -1298,6 +1200,589 @@ static void tlscurl_print_negotiated(tlscurl_active_tls_t active, const tls12_co
 }
 
 /**
+ * @internal
+ * @brief Tlscurl parse alpn list.
+ * @param arg Parameter.
+ * @param bufs Parameter.
+ * @param ptrs Parameter.
+ * @param out_count Parameter.
+ * @return Status code or result value.
+ */
+static int tlscurl_parse_alpn_list(const uint8_t *arg,
+                                   uint8_t bufs[][TLSCURL_MAX_ALPN_PROTOCOL_LEN],
+                                   const uint8_t **ptrs,
+                                   uint32_t *out_count)
+{
+    const uint8_t *p = arg;
+    uint32_t count = 0U;
+
+    if(arg == NULL || bufs == NULL || ptrs == NULL || out_count == NULL) {
+        return 0;
+    }
+    while(*p != '\0') {
+        const uint8_t *start;
+        const uint8_t *end;
+        size_t len;
+
+        while(*p == (uint8_t)' ' || *p == (uint8_t)'\t') {
+            p++;
+        }
+        start = p;
+        while(*p != '\0' && *p != (uint8_t)',') {
+            p++;
+        }
+        end = p;
+        while(end > start && (end[-1] == (uint8_t)' ' || end[-1] == (uint8_t)'\t')) {
+            end--;
+        }
+        len = (size_t)(end - start);
+        if(len == 0U || len >= TLSCURL_MAX_ALPN_PROTOCOL_LEN || count >= TLSCURL_MAX_ALPN_PROTOCOLS) {
+            return 0;
+        }
+        memcpy(bufs[count], start, len);
+        bufs[count][len] = '\0';
+        ptrs[count] = bufs[count];
+        count++;
+        if(*p == (uint8_t)',') {
+            p++;
+            if(*p == '\0') {
+                return 0;
+            }
+        }
+    }
+    *out_count = count;
+    return (count > 0U) ? 1 : 0;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl parse group token.
+ * @param token Parameter.
+ * @param out_group Parameter.
+ * @return Status code or result value.
+ */
+static int tlscurl_parse_group_token(const char *token, uint16_t *out_group)
+{
+    if(token == NULL || out_group == NULL || token[0] == '\0') {
+        return 0;
+    }
+    if(token[0] == '0' && (token[1] == 'x' || token[1] == 'X')) {
+        char *end = NULL;
+        unsigned long v = strtoul(token + 2, &end, 16);
+        if(end != token + 2 && *end == '\0' && v <= 0xFFFFUL) {
+            *out_group = (uint16_t)v;
+            return 1;
+        }
+        return 0;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "x25519")) { *out_group = TLS_NAMED_GROUP_X25519; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "x448")) { *out_group = TLS_NAMED_GROUP_X448; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "secp256r1") || TLSCURL_STR_CASE_EQ(token, "p-256") ||
+       TLSCURL_STR_CASE_EQ(token, "p256") || TLSCURL_STR_CASE_EQ(token, "prime256v1")) {
+        *out_group = TLS_NAMED_GROUP_SECP256R1; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "secp384r1") || TLSCURL_STR_CASE_EQ(token, "p-384") ||
+       TLSCURL_STR_CASE_EQ(token, "p384")) {
+        *out_group = TLS_NAMED_GROUP_SECP384R1; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "secp521r1") || TLSCURL_STR_CASE_EQ(token, "p-521") ||
+       TLSCURL_STR_CASE_EQ(token, "p521")) {
+        *out_group = TLS_NAMED_GROUP_SECP521R1; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "ffdhe2048")) { *out_group = TLS_NAMED_GROUP_FFDHE2048; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "ffdhe3072")) { *out_group = TLS_NAMED_GROUP_FFDHE3072; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "ffdhe4096")) { *out_group = TLS_NAMED_GROUP_FFDHE4096; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "ffdhe6144")) { *out_group = TLS_NAMED_GROUP_FFDHE6144; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "ffdhe8192")) { *out_group = TLS_NAMED_GROUP_FFDHE8192; return 1; }
+#if NOXTLS_FEATURE_TLS_ECDHE_BRAINPOOL
+    if(TLSCURL_STR_CASE_EQ(token, "brainpoolp256r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP256R1_TLS13; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "brainpoolp384r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP384R1_TLS13; return 1; }
+    if(TLSCURL_STR_CASE_EQ(token, "brainpoolp512r1")) { *out_group = TLS_NAMED_GROUP_BRAINPOOLP512R1_TLS13; return 1; }
+#endif
+#if NOXTLS_FEATURE_ML_KEM
+    if(TLSCURL_STR_CASE_EQ(token, "mlkem512") || TLSCURL_STR_CASE_EQ(token, "ml-kem-512")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM512; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "mlkem768") || TLSCURL_STR_CASE_EQ(token, "ml-kem-768")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM768; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "mlkem1024") || TLSCURL_STR_CASE_EQ(token, "ml-kem-1024")) {
+        *out_group = TLS_NAMED_GROUP_MLKEM1024; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "x25519_mlkem512") || TLSCURL_STR_CASE_EQ(token, "x25519mlkem512")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM512; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "x25519_mlkem768") || TLSCURL_STR_CASE_EQ(token, "x25519mlkem768")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM768; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "x25519_mlkem1024") || TLSCURL_STR_CASE_EQ(token, "x25519mlkem1024")) {
+        *out_group = TLS_NAMED_GROUP_X25519_MLKEM1024; return 1;
+    }
+#if NOXTLS_FEATURE_TLS13_ECDHE_MLKEM
+    if(TLSCURL_STR_CASE_EQ(token, "secp256r1_mlkem768") || TLSCURL_STR_CASE_EQ(token, "secp256r1mlkem768")) {
+        *out_group = TLS_NAMED_GROUP_SECP256R1_MLKEM768; return 1;
+    }
+    if(TLSCURL_STR_CASE_EQ(token, "secp384r1_mlkem1024") || TLSCURL_STR_CASE_EQ(token, "secp384r1mlkem1024")) {
+        *out_group = TLS_NAMED_GROUP_SECP384R1_MLKEM1024; return 1;
+    }
+#endif
+#endif
+    return 0;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl parse group list.
+ * @param arg Parameter.
+ * @param out_groups Parameter.
+ * @param out_count Parameter.
+ * @return Status code or result value.
+ */
+static int tlscurl_parse_group_list(const uint8_t *arg, uint16_t *out_groups, uint32_t *out_count)
+{
+    const char *p = (const char *)arg;
+    uint32_t count = 0U;
+
+    if(arg == NULL || out_groups == NULL || out_count == NULL) {
+        return 0;
+    }
+    while(*p != '\0') {
+        const char *start;
+        const char *end;
+        char token[64];
+        size_t len;
+        uint16_t grp = 0U;
+
+        while(*p == ' ' || *p == '\t') {
+            p++;
+        }
+        start = p;
+        while(*p != '\0' && *p != ',' && *p != ':') {
+            p++;
+        }
+        end = p;
+        while(end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        len = (size_t)(end - start);
+        if(len == 0U || len >= sizeof(token) || count >= TLSCURL_MAX_GROUPS) {
+            return 0;
+        }
+        memcpy(token, start, len);
+        token[len] = '\0';
+        if(!tlscurl_parse_group_token(token, &grp)) {
+            printf("[tlscurl] ERROR: unsupported or unknown group '%s'\n", token);
+            return 0;
+        }
+        out_groups[count++] = grp;
+        if(*p == ',' || *p == ':') {
+            p++;
+            if(*p == '\0') {
+                return 0;
+            }
+        }
+    }
+    *out_count = count;
+    return (count > 0U) ? 1 : 0;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl client identity init.
+ * @param id Parameter.
+ */
+static void tlscurl_client_identity_init(tlscurl_client_identity_t *id)
+{
+    memset(id, 0, sizeof(*id));
+    noxtls_x509_certificate_init(&id->cert);
+    noxtls_x509_private_key_init(&id->key_x509);
+}
+
+/**
+ * @internal
+ * @brief Tlscurl client identity free.
+ * @param id Parameter.
+ */
+static void tlscurl_client_identity_free(tlscurl_client_identity_t *id)
+{
+    if(id == NULL) {
+        return;
+    }
+#if NOXTLS_FEATURE_RSA
+    if(id->rsa_loaded) {
+        noxtls_rsa_key_free(&id->rsa_key);
+    }
+#endif
+#if NOXTLS_FEATURE_ECC
+    if(id->ecc_loaded) {
+        noxtls_ecc_key_free(&id->ecc_key);
+    }
+#endif
+    memset(id->ed25519_seed, 0, sizeof(id->ed25519_seed));
+    memset(id->ed448_seed, 0, sizeof(id->ed448_seed));
+    noxtls_x509_private_key_free(&id->key_x509);
+    noxtls_x509_certificate_free(&id->cert);
+    memset(id, 0, sizeof(*id));
+}
+
+#if NOXTLS_FEATURE_ECC
+/**
+ * @internal
+ * @brief Tlscurl sync ecc pub from cert.
+ * @param ecc Parameter.
+ * @param cert Parameter.
+ */
+static void tlscurl_sync_ecc_pub_from_cert(ecc_key_t *ecc, const x509_certificate_t *cert)
+{
+    void *pub = NULL;
+    uint32_t kt = 0U;
+
+    if(ecc == NULL || ecc->curve == NULL || cert == NULL) {
+        return;
+    }
+    if(noxtls_x509_certificate_get_public_key(cert, &pub, &kt) == NOXTLS_RETURN_SUCCESS &&
+       pub != NULL && kt == 2U) {
+        ecc_key_t *ek = (ecc_key_t *)pub;
+        if(ek->curve != NULL && ek->curve->size == ecc->curve->size) {
+            memcpy(ecc->Q.x, ek->Q.x, ecc->curve->size);
+            memcpy(ecc->Q.y, ek->Q.y, ecc->curve->size);
+            ecc->Q.size = ecc->curve->size;
+        }
+        noxtls_ecc_key_free(ek);
+        noxtls_free(pub);
+    }
+}
+#endif
+
+/**
+ * @internal
+ * @brief Tlscurl load client identity.
+ * @param id Parameter.
+ * @param cert_file Parameter.
+ * @param key_file Parameter.
+ * @return Status code or result value.
+ */
+static noxtls_return_t tlscurl_load_client_identity(tlscurl_client_identity_t *id,
+                                                    const uint8_t *cert_file,
+                                                    const uint8_t *key_file)
+{
+    noxtls_return_t rc;
+
+    if(id == NULL || cert_file == NULL || key_file == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = noxtls_x509_certificate_load_file(&id->cert, cert_file);
+    if(rc != NOXTLS_RETURN_SUCCESS || id->cert.raw_data == NULL || id->cert.raw_data_len == 0U) {
+        printf("[tlscurl] ERROR: failed to load client cert '%s' rc=%d\n", (const char *)cert_file, (int)rc);
+        return (rc != NOXTLS_RETURN_SUCCESS) ? rc : NOXTLS_RETURN_BAD_DATA;
+    }
+    rc = noxtls_x509_private_key_load_file(&id->key_x509, key_file);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        printf("[tlscurl] ERROR: failed to load client key '%s' rc=%d\n", (const char *)key_file, (int)rc);
+        return rc;
+    }
+
+    if(0) {
+    }
+#if NOXTLS_FEATURE_RSA
+    else if(id->key_x509.key_type == X509_PRIVATE_KEY_RSA) {
+        rc = noxtls_x509_private_key_to_rsa_key(&id->key_x509, &id->rsa_key);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+        id->rsa_loaded = 1;
+    }
+#endif
+#if NOXTLS_FEATURE_ECC
+    else if(id->key_x509.key_type == X509_PRIVATE_KEY_ECC) {
+        rc = noxtls_x509_private_key_to_ecc_key(&id->key_x509, &id->ecc_key);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+        tlscurl_sync_ecc_pub_from_cert(&id->ecc_key, &id->cert);
+        id->ecc_loaded = 1;
+    }
+#endif
+#if NOXTLS_FEATURE_ED25519
+    else if(id->key_x509.key_type == X509_PRIVATE_KEY_ED25519) {
+        uint32_t seed_len = 0U;
+        const uint8_t *seed = noxtls_x509_private_key_get_eddsa_seed(&id->key_x509, &seed_len);
+        if(seed == NULL || seed_len != sizeof(id->ed25519_seed)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        memcpy(id->ed25519_seed, seed, sizeof(id->ed25519_seed));
+        id->ed25519_loaded = 1;
+    }
+#endif
+#if NOXTLS_FEATURE_ED448
+    else if(id->key_x509.key_type == X509_PRIVATE_KEY_ED448) {
+        uint32_t seed_len = 0U;
+        const uint8_t *seed = noxtls_x509_private_key_get_eddsa_seed(&id->key_x509, &seed_len);
+        if(seed == NULL || seed_len != sizeof(id->ed448_seed)) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        memcpy(id->ed448_seed, seed, sizeof(id->ed448_seed));
+        id->ed448_loaded = 1;
+    }
+#endif
+#if NOXTLS_FEATURE_ML_DSA
+    else if(id->key_x509.key_type == X509_PRIVATE_KEY_ML_DSA) {
+        uint32_t sk_len = 0U;
+        uint32_t param = 0U;
+        const uint8_t *sk = noxtls_x509_private_key_get_pqc_secret(&id->key_x509, &sk_len, &param);
+        if(sk == NULL || sk_len == 0U) {
+            return NOXTLS_RETURN_BAD_DATA;
+        }
+        id->mldsa_sk = sk;
+        id->mldsa_param = (noxtls_mldsa_param_t)param;
+        id->mldsa_loaded = 1;
+    }
+#endif
+    else {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
+    id->loaded = 1;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl apply client identity tls13.
+ * @param ctx Parameter.
+ * @param id Parameter.
+ * @return Status code or result value.
+ */
+static noxtls_return_t tlscurl_apply_client_identity_tls13(tls13_context_t *ctx,
+                                                           tlscurl_client_identity_t *id)
+{
+    if(ctx == NULL || id == NULL || !id->loaded) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#if NOXTLS_FEATURE_RSA
+    if(id->rsa_loaded) {
+        return noxtls_tls13_set_client_cert(ctx, id->cert.raw_data, id->cert.raw_data_len, &id->rsa_key);
+    }
+#endif
+#if NOXTLS_FEATURE_ECC
+    if(id->ecc_loaded) {
+        return noxtls_tls13_set_client_cert_ecdsa(ctx, id->cert.raw_data, id->cert.raw_data_len, &id->ecc_key);
+    }
+#endif
+#if NOXTLS_FEATURE_ED25519
+    if(id->ed25519_loaded) {
+        return noxtls_tls13_set_client_cert_ed25519(ctx, id->cert.raw_data, id->cert.raw_data_len, id->ed25519_seed);
+    }
+#endif
+#if NOXTLS_FEATURE_ED448
+    if(id->ed448_loaded) {
+        return noxtls_tls13_set_client_cert_ed448(ctx, id->cert.raw_data, id->cert.raw_data_len, id->ed448_seed);
+    }
+#endif
+#if NOXTLS_FEATURE_ML_DSA
+    if(id->mldsa_loaded) {
+        return tls13_set_client_cert_mldsa(ctx, id->cert.raw_data, id->cert.raw_data_len,
+                                           id->mldsa_param, id->mldsa_sk);
+    }
+#endif
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl apply client identity tls12.
+ * @param ctx Parameter.
+ * @param id Parameter.
+ * @return Status code or result value.
+ */
+static noxtls_return_t tlscurl_apply_client_identity_tls12(tls12_context_t *ctx,
+                                                           tlscurl_client_identity_t *id)
+{
+    if(ctx == NULL || id == NULL || !id->loaded) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#if NOXTLS_FEATURE_RSA
+    if(id->rsa_loaded) {
+        return noxtls_tls12_set_client_cert_rsa(ctx, id->cert.raw_data, id->cert.raw_data_len, &id->rsa_key);
+    }
+#endif
+#if NOXTLS_FEATURE_ECC
+    if(id->ecc_loaded) {
+        return noxtls_tls12_set_client_cert_ecdsa(ctx, id->cert.raw_data, id->cert.raw_data_len, &id->ecc_key);
+    }
+#endif
+    printf("[tlscurl] WARNING: client key type only supported in TLS 1.3\n");
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
+ * @brief Tlscurl format pubkey type.
+ * @param cert Parameter.
+ * @param out Parameter.
+ * @param out_len Parameter.
+ */
+static void tlscurl_format_pubkey_type(const x509_certificate_t *cert, char *out, size_t out_len)
+{
+    if(cert == NULL || out == NULL || out_len == 0U) {
+        return;
+    }
+    if(cert->has_ed25519) {
+        snprintf(out, out_len, "Ed25519");
+    } else if(cert->has_ed448) {
+        snprintf(out, out_len, "Ed448");
+    } else if(cert->has_mldsa) {
+        snprintf(out, out_len, "ML-DSA");
+    } else if(cert->has_mlkem) {
+        snprintf(out, out_len, "ML-KEM");
+    } else if(cert->has_slhdsa) {
+        snprintf(out, out_len, "SLH-DSA");
+    } else if(cert->has_falcon) {
+        snprintf(out, out_len, "FALCON");
+    } else if(cert->rsa_modulus != NULL && cert->rsa_modulus_len > 0U) {
+        const uint8_t *m = cert->rsa_modulus;
+        uint32_t mlen = cert->rsa_modulus_len;
+        while(mlen > 0U && *m == 0U) {
+            m++;
+            mlen--;
+        }
+        snprintf(out, out_len, "RSA (%u bits)", (unsigned)(mlen * 8U));
+    } else if(cert->ecc_public_key != NULL && cert->ecc_public_key_len > 0U) {
+        uint32_t bits = 0U;
+        if(cert->ecc_public_key_len == 65U) {
+            bits = 256U;
+        } else if(cert->ecc_public_key_len == 97U) {
+            bits = 384U;
+        } else if(cert->ecc_public_key_len == 133U) {
+            bits = 521U;
+        }
+        if(bits > 0U) {
+            snprintf(out, out_len, "ECDSA (P-%u)", (unsigned)bits);
+        } else {
+            snprintf(out, out_len, "ECDSA");
+        }
+    } else {
+        snprintf(out, out_len, "Unknown");
+    }
+}
+
+/**
+ * @internal
+ * @brief Tlscurl print one cert.
+ * @param index Parameter.
+ * @param der Parameter.
+ * @param der_len Parameter.
+ */
+static void tlscurl_print_one_cert(uint32_t index, const uint8_t *der, uint32_t der_len)
+{
+    x509_certificate_t cert;
+    uint8_t subject[256];
+    uint8_t issuer[256];
+    const uint8_t *nb_raw = NULL;
+    const uint8_t *na_raw = NULL;
+    uint32_t nb_len = 0U;
+    uint32_t na_len = 0U;
+    uint8_t nb_str[32];
+    uint8_t na_str[32];
+    char pk_type[64];
+    uint32_t b64_cap;
+    uint8_t *b64_buf;
+
+    if(der == NULL || der_len == 0U) {
+        return;
+    }
+    noxtls_x509_certificate_init(&cert);
+    if(noxtls_x509_certificate_parse_der_nocopy(&cert, der, der_len) == NOXTLS_RETURN_SUCCESS) {
+        subject[0] = '\0';
+        issuer[0] = '\0';
+        nb_str[0] = '\0';
+        na_str[0] = '\0';
+        (void)noxtls_x509_certificate_get_subject_dn(&cert, subject, (uint32_t)sizeof(subject));
+        (void)noxtls_x509_certificate_get_issuer_dn(&cert, issuer, (uint32_t)sizeof(issuer));
+        if(noxtls_x509_certificate_get_validity_raw(&cert, &nb_raw, &nb_len, &na_raw, &na_len) == NOXTLS_RETURN_SUCCESS) {
+            if(nb_raw != NULL && nb_len > 0U) {
+                (void)noxtls_x509_parse_time(nb_raw, nb_len, nb_str, (uint32_t)sizeof(nb_str));
+            }
+            if(na_raw != NULL && na_len > 0U) {
+                (void)noxtls_x509_parse_time(na_raw, na_len, na_str, (uint32_t)sizeof(na_str));
+            }
+        }
+        tlscurl_format_pubkey_type(&cert, pk_type, sizeof(pk_type));
+        printf(" %u s:%s\n", (unsigned)index, (const char *)subject);
+        printf("   i:%s\n", (const char *)issuer);
+        printf("   v:NotBefore: %s; NotAfter: %s\n",
+               nb_str[0] ? (const char *)nb_str : "n/a",
+               na_str[0] ? (const char *)na_str : "n/a");
+        printf("   a:PKEY: %s\n", pk_type);
+    } else {
+        printf(" %u (unable to parse peer certificate DER, %u bytes)\n", (unsigned)index, (unsigned)der_len);
+    }
+    noxtls_x509_certificate_free(&cert);
+
+    b64_cap = ((der_len + 2U) / 3U) * 4U + 4U;
+    b64_buf = (uint8_t *)malloc((size_t)b64_cap);
+    if(b64_buf != NULL) {
+        int32_t b64_len = noxtls_base64_encode_ex(der, der_len, b64_buf, b64_cap);
+        if(b64_len > 0) {
+            int32_t off = 0;
+            printf("-----BEGIN CERTIFICATE-----\n");
+            while(off < b64_len) {
+                int32_t chunk = (b64_len - off > 64) ? 64 : (b64_len - off);
+                printf("%.*s\n", (int)chunk, (const char *)(b64_buf + off));
+                off += chunk;
+            }
+            printf("-----END CERTIFICATE-----\n");
+        }
+        free(b64_buf);
+    }
+}
+
+/**
+ * @internal
+ * @brief Tlscurl show peer certs.
+ * @param active Parameter.
+ * @param tls12 Parameter.
+ * @param tls13 Parameter.
+ */
+static void tlscurl_show_peer_certs(tlscurl_active_tls_t active,
+                                    const tls12_context_t *tls12,
+                                    const tls13_context_t *tls13)
+{
+    const uint8_t *leaf = NULL;
+    uint32_t leaf_len = 0U;
+    const uint8_t **chain = NULL;
+    const uint32_t *chain_lens = NULL;
+    uint32_t chain_count = 0U;
+    uint32_t idx = 0U;
+
+    if(active == TLSCURL_ACTIVE_TLS13 && tls13 != NULL) {
+        leaf = tls13->server_cert;
+        leaf_len = tls13->server_cert_len;
+        chain = tls13->server_cert_chain;
+        chain_lens = tls13->server_cert_chain_len;
+        chain_count = tls13->server_cert_chain_count;
+    } else if(active == TLSCURL_ACTIVE_TLS12 && tls12 != NULL) {
+        leaf = tls12->server_cert;
+        leaf_len = tls12->server_cert_len;
+        chain = tls12->server_cert_chain;
+        chain_lens = tls12->server_cert_chain_len;
+        chain_count = tls12->server_cert_chain_count;
+    }
+    printf("---\nCertificate chain\n");
+    if(leaf != NULL && leaf_len > 0U) {
+        tlscurl_print_one_cert(idx++, leaf, leaf_len);
+    }
+    if(chain != NULL && chain_lens != NULL) {
+        uint32_t i;
+        for(i = 0U; i < chain_count; i++) {
+            tlscurl_print_one_cert(idx++, chain[i], chain_lens[i]);
+        }
+    }
+    printf("---\n");
+}
+
+/**
+ * @internal
  * @brief Parse command line into tlscurl_config_t.
  * @param argc argc from main.
  * @param argv argv from main.
@@ -1312,8 +1797,8 @@ static int tlscurl_parse_cli(int argc, uint8_t **argv, tlscurl_config_t *cfg)
         return 0;
     }
     memset(cfg, 0, sizeof(*cfg));
-    cfg->tls_mode = TLS_MODE_1_2;
-    cfg->method = "GET";
+    cfg->tls_mode = TLS_MODE_AUTO;
+    cfg->method = (const uint8_t *)"GET";
     for(i = 1; i < argc; i++) {
         const uint8_t *a;
 
@@ -1405,6 +1890,60 @@ static int tlscurl_parse_cli(int argc, uint8_t **argv, tlscurl_config_t *cfg)
             cfg->pin_sha256 = a + 13;
             continue;
         }
+        if((noxtls_u8_strcmp(a, (const uint8_t *)"--cert") == 0 ||
+            noxtls_u8_strcmp(a, (const uint8_t *)"-cert") == 0) && i + 1 < argc) {
+            cfg->cert_file = argv[i + 1];
+            i++;
+            continue;
+        }
+        if(noxtls_u8_strncmp(a, (const uint8_t *)"--cert=", 7) == 0) {
+            cfg->cert_file = a + 7;
+            continue;
+        }
+        if((noxtls_u8_strcmp(a, (const uint8_t *)"--key") == 0 ||
+            noxtls_u8_strcmp(a, (const uint8_t *)"-key") == 0) && i + 1 < argc) {
+            cfg->key_file = argv[i + 1];
+            i++;
+            continue;
+        }
+        if(noxtls_u8_strncmp(a, (const uint8_t *)"--key=", 6) == 0) {
+            cfg->key_file = a + 6;
+            continue;
+        }
+        if((noxtls_u8_strcmp(a, (const uint8_t *)"--sni") == 0 ||
+            noxtls_u8_strcmp(a, (const uint8_t *)"-servername") == 0) && i + 1 < argc) {
+            cfg->sni_override = argv[i + 1];
+            i++;
+            continue;
+        }
+        if(noxtls_u8_strncmp(a, (const uint8_t *)"--sni=", 6) == 0) {
+            cfg->sni_override = a + 6;
+            continue;
+        }
+        if((noxtls_u8_strcmp(a, (const uint8_t *)"--groups") == 0 ||
+            noxtls_u8_strcmp(a, (const uint8_t *)"-groups") == 0) && i + 1 < argc) {
+            cfg->groups_arg = argv[i + 1];
+            i++;
+            continue;
+        }
+        if(noxtls_u8_strncmp(a, (const uint8_t *)"--groups=", 9) == 0) {
+            cfg->groups_arg = a + 9;
+            continue;
+        }
+        if(noxtls_u8_strcmp(a, (const uint8_t *)"--showcerts") == 0 ||
+           noxtls_u8_strcmp(a, (const uint8_t *)"-showcerts") == 0) {
+            cfg->show_certs = 1U;
+            continue;
+        }
+        if(noxtls_u8_strcmp(a, (const uint8_t *)"--alpn") == 0 && i + 1 < argc) {
+            cfg->alpn = argv[i + 1];
+            i++;
+            continue;
+        }
+        if(noxtls_u8_strncmp(a, (const uint8_t *)"--alpn=", 7) == 0) {
+            cfg->alpn = a + 7;
+            continue;
+        }
         if(noxtls_u8_strcmp(a, "--keylog") == 0 && i + 1 < argc) {
             cfg->keylog_path = argv[i + 1];
             i++;
@@ -1423,15 +1962,17 @@ static int tlscurl_parse_cli(int argc, uint8_t **argv, tlscurl_config_t *cfg)
             cfg->tlsdump_path = a + 10;
             continue;
         }
-        if(noxtls_u8_strcmp(a, "--tls12") == 0) {
+        if(noxtls_u8_strcmp(a, (const uint8_t *)"--tls12") == 0 ||
+           noxtls_u8_strcmp(a, (const uint8_t *)"--tlsv1.2") == 0) {
             cfg->tls_mode = TLS_MODE_1_2;
             continue;
         }
-        if(noxtls_u8_strcmp(a, "--tls13") == 0) {
+        if(noxtls_u8_strcmp(a, (const uint8_t *)"--tls13") == 0 ||
+           noxtls_u8_strcmp(a, (const uint8_t *)"--tlsv1.3") == 0) {
             cfg->tls_mode = TLS_MODE_1_3;
             continue;
         }
-        if(noxtls_u8_strcmp(a, "--auto") == 0) {
+        if(noxtls_u8_strcmp(a, (const uint8_t *)"--auto") == 0) {
             cfg->tls_mode = TLS_MODE_AUTO;
             continue;
         }
@@ -1457,10 +1998,16 @@ static int tlscurl_parse_cli(int argc, uint8_t **argv, tlscurl_config_t *cfg)
     if(cfg->data_arg != NULL && cfg->data_file != NULL) {
         return 0;
     }
+    if((cfg->cert_file != NULL && cfg->key_file == NULL) ||
+       (cfg->cert_file == NULL && cfg->key_file != NULL)) {
+        printf("[tlscurl] ERROR: --cert and --key must be provided together\n");
+        return 0;
+    }
     return 1;
 }
 
 /**
+ * @internal
  * @brief Build and send HTTP/1.1 request over active TLS session.
  * @param active Active TLS mode.
  * @param tls12 TLS 1.2 context (if active).
@@ -1505,10 +2052,13 @@ static noxtls_return_t tlscurl_send_http(tlscurl_active_tls_t active, tls12_cont
     }
     pos += (size_t)n;
     if(tlscurl_headers_has_host(hdr) == 0) {
+        int is_ipv6 = (strchr((const char *)host, ':') != NULL);
         if(port != (uint16_t)TLSCURL_DEFAULT_HTTPS_PORT) {
-            n = snprintf(req + pos, cap - pos, "Host: %s:%u\r\n", host, (unsigned)port);
+            n = snprintf((char *)(req + pos), cap - pos, "Host: %s%s%s:%u\r\n",
+                         is_ipv6 ? "[" : "", (const char *)host, is_ipv6 ? "]" : "", (unsigned)port);
         } else {
-            n = snprintf(req + pos, cap - pos, "Host: %s\r\n", host);
+            n = snprintf((char *)(req + pos), cap - pos, "Host: %s%s%s\r\n",
+                         is_ipv6 ? "[" : "", (const char *)host, is_ipv6 ? "]" : "");
         }
         if(n < 0 || (size_t)n >= cap - pos) {
             free(req);
@@ -1587,6 +2137,13 @@ int main(int argc, char **argv)
     socket_t sock;
     tlscurl_conn_t conn;
     tls12_context_t tls12_ctx;
+    uint8_t alpn_bufs[TLSCURL_MAX_ALPN_PROTOCOLS][TLSCURL_MAX_ALPN_PROTOCOL_LEN];
+    const uint8_t *alpn_list[TLSCURL_MAX_ALPN_PROTOCOLS];
+    uint32_t alpn_count = 0U;
+    uint16_t groups[TLSCURL_MAX_GROUPS];
+    uint32_t group_count = 0U;
+    tlscurl_client_identity_t client_id;
+    const uint8_t *sni_use = NULL;
     tls13_context_t tls13_ctx;
     tlscurl_active_tls_t active;
     int trust_configured;
@@ -1616,6 +2173,7 @@ int main(int argc, char **argv)
     active = TLSCURL_ACTIVE_NONE;
     memset(&tls12_ctx, 0, sizeof(tls12_ctx));
     memset(&tls13_ctx, 0, sizeof(tls13_ctx));
+    tlscurl_client_identity_init(&client_id);
     out_fp = stdout;
     noxtls_x509_crl_init(&verify_crl);
     verify_crl_loaded = 0;
@@ -1663,10 +2221,40 @@ int main(int argc, char **argv)
 #endif
         return 1;
     }
+    if(cfg.alpn != NULL) {
+        if(!tlscurl_parse_alpn_list(cfg.alpn, alpn_bufs, alpn_list, &alpn_count)) {
+            printf("[tlscurl] ERROR: invalid --alpn list\n");
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            return 1;
+        }
+    }
+    if(cfg.groups_arg != NULL) {
+        if(!tlscurl_parse_group_list(cfg.groups_arg, groups, &group_count)) {
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            return 1;
+        }
+    }
+    if(cfg.cert_file != NULL && cfg.key_file != NULL) {
+        rc = tlscurl_load_client_identity(&client_id, cfg.cert_file, cfg.key_file);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            tlscurl_client_identity_free(&client_id);
+#ifdef _WIN32
+            WSACleanup();
+#endif
+            return 1;
+        }
+    }
+    sni_use = (cfg.sni_override != NULL && cfg.sni_override[0] != '\0') ? cfg.sni_override : host;
     ca_use = cfg.ca_file;
     if(ca_use == NULL) {
-        if(noxtls_u8_strcmp(host, "localhost") == 0 || noxtls_u8_strcmp(host, "127.0.0.1") == 0) {
-            ca_use = "server.crt";
+        if(noxtls_u8_strcmp(host, (const uint8_t *)"localhost") == 0 ||
+           noxtls_u8_strcmp(host, (const uint8_t *)"127.0.0.1") == 0 ||
+           noxtls_u8_strcmp(host, (const uint8_t *)"::1") == 0) {
+            ca_use = (const uint8_t *)"server.crt";
         }
     }
     if(ca_use == NULL) {
@@ -1801,9 +2389,40 @@ int main(int argc, char **argv)
 #endif
             return 1;
         }
-        tls13_ctx.server_name = host;
-        tls13_ctx.server_name_len = (uint16_t)noxtls_u8_strlen(host);
+        tls13_ctx.server_name = sni_use;
+        tls13_ctx.server_name_len = (uint16_t)noxtls_u8_strlen(sni_use);
         noxtls_tls13_set_verify_crl(&tls13_ctx, verify_crl_loaded ? &verify_crl : NULL);
+        if(alpn_count > 0U) {
+            if(noxtls_tls13_set_client_alpn_protocols(&tls13_ctx, alpn_list, alpn_count) != NOXTLS_RETURN_SUCCESS) {
+                printf("[tlscurl] ERROR: invalid --alpn value\n");
+            }
+        }
+        if(group_count > 0U) {
+            noxtls_tls13_set_client_supported_groups(&tls13_ctx, groups, group_count);
+        }
+        if(client_id.loaded) {
+            rc = tlscurl_apply_client_identity_tls13(&tls13_ctx, &client_id);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                printf("[tlscurl] ERROR: client cert setup failed (tls13) rc=%d\n", (int)rc);
+                noxtls_tls13_context_free(&tls13_ctx);
+                CLOSESOCK(sock);
+                tlscurl_client_identity_free(&client_id);
+                free(body_buf);
+                if(out_fp != stdout) {
+                    fclose(out_fp);
+                }
+                if(verify_crl_loaded != 0) {
+                    noxtls_x509_crl_free(&verify_crl);
+                }
+                if(trust_configured != 0) {
+                    noxtls_x509_trust_store_clear();
+                }
+#ifdef _WIN32
+                WSACleanup();
+#endif
+                return 1;
+            }
+        }
         if(cfg.prefer_chacha != 0U) {
             tls13_ctx.prefer_chacha20 = 1U;
         }
@@ -1835,6 +2454,7 @@ int main(int argc, char **argv)
             noxtls_tls13_context_free(&tls13_ctx);
             if(cfg.tls_mode == TLS_MODE_1_3) {
                 CLOSESOCK(sock);
+                tlscurl_client_identity_free(&client_id);
                 free(body_buf);
                 if(out_fp != stdout) {
                     fclose(out_fp);
@@ -1850,6 +2470,28 @@ int main(int argc, char **argv)
 #endif
                 return 1;
             }
+            /* Reconnect TCP on a fresh socket before TLS 1.2 fallback. */
+            CLOSESOCK(sock);
+            sock = INVALID_SOCKET;
+            if(tlscurl_connect_tcp(host, port, &sock) != 0) {
+                printf("[tlscurl] ERROR: TCP reconnect failed for TLS 1.2 fallback sock_err=%d\n", TLSCURL_SOCKERR());
+                tlscurl_client_identity_free(&client_id);
+                free(body_buf);
+                if(out_fp != stdout) {
+                    fclose(out_fp);
+                }
+                if(verify_crl_loaded != 0) {
+                    noxtls_x509_crl_free(&verify_crl);
+                }
+                if(trust_configured != 0) {
+                    noxtls_x509_trust_store_clear();
+                }
+#ifdef _WIN32
+                WSACleanup();
+#endif
+                return 1;
+            }
+            conn.sock = sock;
         } else {
             active = TLSCURL_ACTIVE_TLS13;
         }
@@ -1860,6 +2502,7 @@ int main(int argc, char **argv)
         if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("[tlscurl] ERROR: tls12_context_init rc=%d\n", (int)rc);
             CLOSESOCK(sock);
+            tlscurl_client_identity_free(&client_id);
             free(body_buf);
             if(out_fp != stdout) {
                 fclose(out_fp);
@@ -1875,9 +2518,40 @@ int main(int argc, char **argv)
 #endif
             return 1;
         }
-        tls12_ctx.server_name = host;
-        tls12_ctx.server_name_len = (uint16_t)noxtls_u8_strlen(host);
+        tls12_ctx.server_name = sni_use;
+        tls12_ctx.server_name_len = (uint16_t)noxtls_u8_strlen(sni_use);
         noxtls_tls12_set_verify_crl(&tls12_ctx, verify_crl_loaded ? &verify_crl : NULL);
+        if(alpn_count > 0U) {
+            if(noxtls_tls12_set_client_alpn_protocols(&tls12_ctx, alpn_list, alpn_count) != NOXTLS_RETURN_SUCCESS) {
+                printf("[tlscurl] ERROR: invalid --alpn value\n");
+            }
+        }
+        if(group_count > 0U) {
+            noxtls_tls12_set_client_groups(&tls12_ctx, groups, group_count);
+        }
+        if(client_id.loaded) {
+            rc = tlscurl_apply_client_identity_tls12(&tls12_ctx, &client_id);
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                printf("[tlscurl] ERROR: client cert setup failed (tls12) rc=%d\n", (int)rc);
+                noxtls_tls12_context_free(&tls12_ctx);
+                CLOSESOCK(sock);
+                tlscurl_client_identity_free(&client_id);
+                free(body_buf);
+                if(out_fp != stdout) {
+                    fclose(out_fp);
+                }
+                if(verify_crl_loaded != 0) {
+                    noxtls_x509_crl_free(&verify_crl);
+                }
+                if(trust_configured != 0) {
+                    noxtls_x509_trust_store_clear();
+                }
+#ifdef _WIN32
+                WSACleanup();
+#endif
+                return 1;
+            }
+        }
         rc = noxtls_tls_set_io_callbacks(&tls12_ctx.base.base, tlscurl_send_cb, tlscurl_recv_cb, &conn);
         if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("[tlscurl] ERROR: set_io_callbacks tls12 rc=%d\n", (int)rc);
@@ -1925,6 +2599,16 @@ int main(int argc, char **argv)
 
     printf("[tlscurl] handshake complete (active=%s)\n",
            (active == TLSCURL_ACTIVE_TLS13) ? "TLS1.3" : "TLS1.2");
+    if(cfg.alpn != NULL) {
+        const uint8_t *protocol = NULL;
+        uint16_t protocol_len = 0u;
+        if(active == TLSCURL_ACTIVE_TLS13) {
+            (void)noxtls_tls13_get_alpn_protocol(&tls13_ctx, &protocol, &protocol_len);
+        } else {
+            (void)noxtls_tls12_get_alpn_protocol(&tls12_ctx, &protocol, &protocol_len);
+        }
+        printf("[tlscurl] ALPN: %.*s\n", (int)protocol_len, (protocol != NULL) ? (const char *)protocol : "");
+    }
     rc = tlscurl_verify_spki_pin(active, &tls12_ctx, &tls13_ctx, cfg.pin_sha256, cfg.verbose);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         tlscurl_print_tls_error("pin_verify", rc);
@@ -1952,6 +2636,9 @@ int main(int argc, char **argv)
         return 1;
     }
     tlscurl_print_negotiated(active, &tls12_ctx, &tls13_ctx, cfg.verbose);
+    if(cfg.show_certs != 0U) {
+        tlscurl_show_peer_certs(active, &tls12_ctx, &tls13_ctx);
+    }
 
     rc = tlscurl_send_http(active, &tls12_ctx, &tls13_ctx, cfg.method, path, host, port, &cfg.headers,
                           body_buf, body_len);
@@ -2030,6 +2717,7 @@ int main(int argc, char **argv)
         noxtls_tls12_context_free(&tls12_ctx);
     }
     CLOSESOCK(sock);
+    tlscurl_client_identity_free(&client_id);
     free(body_buf);
     if(out_fp != stdout) {
         fclose(out_fp);

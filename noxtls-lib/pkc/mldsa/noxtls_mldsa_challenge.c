@@ -43,8 +43,9 @@ noxtls_return_t noxtls_mldsa_poly_challenge(const noxtls_mldsa_param_spec_t *spe
                                             const uint8_t *ctilde)
 {
     noxtls_sha3_ctx_t ctx;
-    uint8_t buf[8] = { 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U };
+    uint8_t buf[136];
     uint64_t signs = 0U;
+    uint32_t pos = 0U;
     uint32_t i = 0U;
     noxtls_return_t rc = noxtls_shake256_init(&ctx);
 
@@ -55,27 +56,38 @@ noxtls_return_t noxtls_mldsa_poly_challenge(const noxtls_mldsa_param_spec_t *spe
         rc = noxtls_shake256_final(&ctx);
     }
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_shake256_squeeze(&ctx, buf, 8U);
+        rc = noxtls_shake256_squeeze(&ctx, buf, 136U);
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(&ctx, sizeof(ctx));
+        return rc;
     }
     for(i = 0U; i < 8U; i += 1U) {
         signs |= (uint64_t)buf[i] << (8U * i);
     }
+    pos = 8U;
     noxtls_mldsa_poly_zero(c);
     for(i = NOXTLS_MLDSA_N - spec->tau; (rc == NOXTLS_RETURN_SUCCESS) && (i < NOXTLS_MLDSA_N); i += 1U) {
-        uint32_t j = 0xFFFFU;
+        uint32_t j = 0U;
 
-        while((rc == NOXTLS_RETURN_SUCCESS) && (j > i)) {
-            uint8_t b = 0U;
-
-            rc = noxtls_shake256_squeeze(&ctx, &b, 1U);
-            j = (uint32_t)b;
-        }
-        if(rc == NOXTLS_RETURN_SUCCESS) {
+        do {
+            if(pos >= 136U) {
+                rc = noxtls_shake256_squeeze(&ctx, buf, 136U);
+                pos = 0U;
+                if(rc != NOXTLS_RETURN_SUCCESS) {
+                    break;
+                }
+            }
+            j = (uint32_t)buf[pos];
+            pos += 1U;
+        } while((rc == NOXTLS_RETURN_SUCCESS) && (j > i));
+        if((rc == NOXTLS_RETURN_SUCCESS) && (j <= i)) {
             c->coeff[i] = c->coeff[j];
             c->coeff[j] = 1 - (2 * (int32_t)(uint32_t)(signs & 1U));
             signs >>= 1U;
         }
     }
+    noxtls_secure_zero(buf, sizeof(buf));
     noxtls_secure_zero(&ctx, sizeof(ctx));
     return rc;
 }

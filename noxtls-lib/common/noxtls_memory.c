@@ -27,17 +27,19 @@
 
 #define NOXTLS_MEMORY_IMPLEMENTATION 1
 #include "noxtls_memory.h"
+#include "noxtls_threading.h"
 
 /* Optional platform/RTOS lock hooks protecting global allocator state (NX-B49). */
 #ifndef NOXTLS_MEM_LOCK
-#define NOXTLS_MEM_LOCK() ((void)0)
+#define NOXTLS_MEM_LOCK() NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_MEM)
 #endif
 #ifndef NOXTLS_MEM_UNLOCK
-#define NOXTLS_MEM_UNLOCK() ((void)0)
+#define NOXTLS_MEM_UNLOCK() NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_MEM)
 #endif
 
-static noxtls_mem_error_info_t g_noxtls_last_mem_error;
-static uint8_t g_noxtls_last_mem_error_valid;
+/* Per thread where thread-local storage is available (NOXTLS_THREAD_LOCAL). */
+static NOXTLS_THREAD_LOCAL noxtls_mem_error_info_t g_noxtls_last_mem_error;
+static NOXTLS_THREAD_LOCAL uint8_t g_noxtls_last_mem_error_valid;
 
 static void noxtls_mem_record_failure(noxtls_mem_operation_t operation,
                                       noxtls_mem_failure_reason_t reason,
@@ -173,6 +175,15 @@ static void noxtls_mem_record_system_failure(noxtls_mem_operation_t operation,
 }
 
 #endif /* !NOXTLS_CONFIG_STATIC_MEMORY && !NOXTLS_USE_STATIC_BUFFERS */
+
+#if NOXTLS_CONFIG_STATIC_MEMORY || NOXTLS_USE_STATIC_BUFFERS
+noxtls_return_t noxtls_platform_set_allocator(noxtls_calloc_fn_t calloc_fn, noxtls_free_fn_t free_fn)
+{
+    (void)calloc_fn;
+    (void)free_fn;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+#endif
 
 #if NOXTLS_CONFIG_STATIC_MEMORY
 
@@ -397,12 +408,14 @@ static void *noxtls_static_allocate_unlocked(size_t size, noxtls_mem_operation_t
     }
     region = noxtls_region_active();
     noxtls_mem_test_record_attempt(size);
+#if defined(NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION)
     if(noxtls_mem_test_should_fail() != 0) {
         noxtls_mem_test_record_result(size, NULL);
         noxtls_region_record_failure(operation, (noxtls_mem_failure_reason_t)NOXTLS_MEM_FAILURE_INJECTED,
                                      region, size, file, line, function);
         return NULL;
     }
+#endif
     ptr = noxtls_region_alloc(region, size, operation, file, line, function);
     noxtls_mem_test_record_result(size, ptr);
     return ptr;
@@ -519,6 +532,7 @@ void *noxtls_realloc_at(void *ptr, size_t size, const char *file, uint32_t line,
         return NULL;
     }
     noxtls_mem_test_record_attempt(size);
+#if defined(NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION)
     if(noxtls_mem_test_should_fail() != 0) {
         noxtls_mem_test_record_result(size, NULL);
         noxtls_region_record_failure((noxtls_mem_operation_t)NOXTLS_MEM_OPERATION_REALLOC,
@@ -527,6 +541,7 @@ void *noxtls_realloc_at(void *ptr, size_t size, const char *file, uint32_t line,
         NOXTLS_MEM_UNLOCK();
         return NULL;
     }
+#endif
     {
         size_t max_size = (size_t)UINT32_MAX - (size_t)NOXTLS_MEM_REGION_ALIGN - (size_t)NOXTLS_MEM_REGION_BLOCK_HEADER;
         if((size > max_size) || (size > region->capacity)) {
@@ -757,7 +772,9 @@ void noxtls_mem_scope_exit(noxtls_mem_scope_t *previous)
 
 noxtls_mem_region_t *noxtls_mem_global_region(void)
 {
+    NOXTLS_MEM_LOCK();
     noxtls_region_register_global();
+    NOXTLS_MEM_UNLOCK();
     return &g_noxtls_global_region;
 }
 
@@ -766,12 +783,14 @@ size_t noxtls_mem_static_live_bytes(void)
     size_t i;
     size_t live = 0U;
 
+    NOXTLS_MEM_LOCK();
     noxtls_region_register_global();
     for(i = 0U; i < (size_t)NOXTLS_STATIC_MAX_REGIONS; ++i) {
         if((g_noxtls_regions[i] != NULL) && (g_noxtls_regions[i]->kind == NOXTLS_MEM_REGION_ARENA)) {
             live += g_noxtls_regions[i]->live_bytes;
         }
     }
+    NOXTLS_MEM_UNLOCK();
     return live;
 }
 
@@ -782,7 +801,9 @@ size_t noxtls_mem_static_allocation_count(void)
 
 noxtls_return_t noxtls_mem_init(uint8_t *buffer, size_t buffer_size)
 {
+    NOXTLS_MEM_LOCK();
     noxtls_region_register_global();
+    NOXTLS_MEM_UNLOCK();
     if(g_noxtls_global_region.live_blocks != 0U) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -796,19 +817,23 @@ noxtls_return_t noxtls_mem_init(uint8_t *buffer, size_t buffer_size)
 
 noxtls_return_t noxtls_mem_cleanup(void)
 {
+    noxtls_return_t rc;
+
+    NOXTLS_MEM_LOCK();
     noxtls_region_register_global();
-    if(g_noxtls_global_region.live_blocks != 0U) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    return NOXTLS_RETURN_SUCCESS;
+    rc = (g_noxtls_global_region.live_blocks != 0U) ? NOXTLS_RETURN_FAILED : NOXTLS_RETURN_SUCCESS;
+    NOXTLS_MEM_UNLOCK();
+    return rc;
 }
 
 noxtls_return_t noxtls_mem_get_stats(size_t *total_allocated, size_t *total_used, size_t *max_used)
 {
+    NOXTLS_MEM_LOCK();
     noxtls_region_register_global();
     if(total_allocated != NULL) { *total_allocated = g_noxtls_global_region.capacity; }
     if(total_used != NULL) { *total_used = g_noxtls_global_region.top; }
     if(max_used != NULL) { *max_used = g_noxtls_global_region.peak; }
+    NOXTLS_MEM_UNLOCK();
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -1523,7 +1548,9 @@ void *noxtls_realloc(void *ptr, size_t size)
 noxtls_return_t noxtls_mem_get_stats(size_t *total_allocated, size_t *total_used, size_t *max_used)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
+    NOXTLS_MEM_LOCK();
     if (g_mem_initialized == 0U) {
+        NOXTLS_MEM_UNLOCK();
         return NOXTLS_RETURN_FAILED;
     }
     
@@ -1537,6 +1564,7 @@ noxtls_return_t noxtls_mem_get_stats(size_t *total_allocated, size_t *total_used
         *max_used = g_mem_pool.max_used;
     }
     
+    NOXTLS_MEM_UNLOCK();
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -1544,7 +1572,12 @@ noxtls_return_t noxtls_mem_get_bucket_stats(noxtls_mem_bucket_stats_t *stats)
 {
     size_t i = 0U;
 
-    if ((g_mem_initialized == 0U) || (stats == NULL)) {
+    if (stats == NULL) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    NOXTLS_MEM_LOCK();
+    if (g_mem_initialized == 0U) {
+        NOXTLS_MEM_UNLOCK();
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -1562,6 +1595,7 @@ noxtls_return_t noxtls_mem_get_bucket_stats(noxtls_mem_bucket_stats_t *stats)
         stats->buckets[i].used_blocks = g_mem_pool.bucket_total[i] - g_mem_pool.bucket_free[i];
     }
 
+    NOXTLS_MEM_UNLOCK();
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -1604,8 +1638,90 @@ static size_t noxtls_mem_host_block_size(void *ptr)
 /*
  * Host allocator backend (Rule 8.6): keep definitions in this always-analyzed
  * TU. <stdlib.h> is included only in this branch so static-buffer/freestanding
- * builds never observe malloc/free (Rule 21.3 isolation by configuration).
+ * builds never observe malloc/free (Rule 21.3 / Dir 4.12 isolation by
+ * configuration). All direct stdlib calls are consolidated into the three
+ * minimal wrappers below.
  */
+
+static void *noxtls_mem_sys_malloc(size_t size)
+{
+    return malloc(size);
+}
+
+static void *noxtls_mem_sys_realloc(void *ptr, size_t size)
+{
+    return realloc(ptr, size);
+}
+
+static void noxtls_mem_sys_free(void *ptr)
+{
+    free(ptr);
+}
+
+/* Size header of a hooked block; 16 bytes keep the payload malloc-aligned. */
+typedef struct
+{
+    size_t size;
+    /* cppcheck-suppress unusedStructMember ; sets the header size only */
+    uint8_t pad[16U - sizeof(size_t)];
+} noxtls_mem_hook_header_t;
+
+/* Installed during start-up, read afterwards; the live count is under NOXTLS_MEM_LOCK. */
+static noxtls_calloc_fn_t s_hook_calloc;
+static noxtls_free_fn_t s_hook_free;
+static size_t s_hook_live;
+
+noxtls_return_t noxtls_platform_set_allocator(noxtls_calloc_fn_t calloc_fn, noxtls_free_fn_t free_fn)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    if((calloc_fn == NULL) != (free_fn == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    NOXTLS_MEM_LOCK();
+    if(s_hook_live == 0U) {
+        s_hook_calloc = calloc_fn;
+        s_hook_free = free_fn;
+        rc = NOXTLS_RETURN_SUCCESS;
+    }
+    NOXTLS_MEM_UNLOCK();
+    return rc;
+}
+
+/** Zeroed block of @p size bytes from the installed hook. */
+static void *noxtls_mem_hook_alloc(size_t size)
+{
+    const size_t header_len = sizeof(noxtls_mem_hook_header_t);
+    uint8_t *block;
+
+    if(size > (SIZE_MAX - header_len)) {
+        return NULL;
+    }
+    block = (uint8_t *)s_hook_calloc(1U, header_len + size);
+    if(block == NULL) {
+        return NULL;
+    }
+    ((noxtls_mem_hook_header_t *)(void *)block)->size = size;
+    NOXTLS_MEM_LOCK();
+    s_hook_live += 1U;
+    NOXTLS_MEM_UNLOCK();
+    block = &block[header_len];
+    return block;
+}
+
+/** Wipe and release a hooked block. */
+static void noxtls_mem_hook_release(void *ptr)
+{
+    noxtls_mem_hook_header_t *header = &((noxtls_mem_hook_header_t *)ptr)[-1];
+
+    noxtls_secure_zero(ptr, header->size);
+    noxtls_secure_zero(header, sizeof(*header));
+    NOXTLS_MEM_LOCK();
+    s_hook_live -= 1U;
+    NOXTLS_MEM_UNLOCK();
+    s_hook_free(header);
+}
+
 void *noxtls_malloc_at(size_t size, const char *file, uint32_t line, const char *function)
 {
     void *ptr;
@@ -1623,7 +1739,7 @@ void *noxtls_malloc_at(size_t size, const char *file, uint32_t line, const char 
         return NULL;
     }
 #endif
-    ptr = malloc(size);
+    ptr = (s_hook_calloc != NULL) ? noxtls_mem_hook_alloc(size) : noxtls_mem_sys_malloc(size);
     noxtls_mem_test_record_result(size, ptr);
     if(ptr == NULL) {
         noxtls_mem_record_system_failure((noxtls_mem_operation_t)NOXTLS_MEM_OPERATION_MALLOC,
@@ -1645,19 +1761,26 @@ void *noxtls_malloc(size_t size)
  */
 void noxtls_free(void *ptr)
 {
-    size_t n = noxtls_mem_host_block_size(ptr);
+    size_t n;
 
+    if(s_hook_free != NULL) {
+        if(ptr != NULL) {
+            noxtls_mem_hook_release(ptr);
+        }
+        return;
+    }
+    n = noxtls_mem_host_block_size(ptr);
     if(n != 0U) {
         noxtls_secure_zero(ptr, n);
     }
-    free(ptr);
+    noxtls_mem_sys_free(ptr);
 }
 
 /**
- * @brief Allocates `nmemb * size` bytes with `calloc` (zeroed).
+ * @brief Allocates `nmemb * size` bytes and zero-initializes the block.
  * @param[in] nmemb Number of elements.
  * @param[in] size Element size in bytes.
- * @return Pointer from `calloc`, or NULL on failure or zero total size.
+ * @return Pointer to zeroed allocation, or NULL on failure or zero total size.
  */
 void *noxtls_calloc_at(size_t nmemb, size_t size,
                        const char *file, uint32_t line, const char *function)
@@ -1673,17 +1796,26 @@ void *noxtls_calloc_at(size_t nmemb, size_t size,
     }
     total_size = nmemb * size;
     if(total_size == 0U) {
-        return calloc(nmemb, size);
+        return (s_hook_calloc != NULL) ? noxtls_mem_hook_alloc(0U) : noxtls_mem_sys_malloc(total_size);
     }
     noxtls_mem_test_record_attempt(total_size);
-    if((nmemb != 0U) && (size != 0U) && (noxtls_mem_test_should_fail() != 0)) {
+#if defined(NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION)
+    if(noxtls_mem_test_should_fail() != 0) {
         noxtls_mem_test_record_result(total_size, NULL);
         noxtls_mem_record_system_failure((noxtls_mem_operation_t)NOXTLS_MEM_OPERATION_CALLOC,
                                          (noxtls_mem_failure_reason_t)NOXTLS_MEM_FAILURE_INJECTED,
                                          total_size, file, line, function);
         return NULL;
     }
-    ptr = calloc(nmemb, size);
+#endif
+    if(s_hook_calloc != NULL) {
+        ptr = noxtls_mem_hook_alloc(total_size);
+    } else {
+        ptr = noxtls_mem_sys_malloc(total_size);
+        if(ptr != NULL) {
+            noxtls_fill_u8((uint8_t *)ptr, total_size, 0U, total_size);
+        }
+    }
     noxtls_mem_test_record_result(total_size, ptr);
     if(ptr == NULL) {
         noxtls_mem_record_system_failure((noxtls_mem_operation_t)NOXTLS_MEM_OPERATION_CALLOC,
@@ -1729,16 +1861,25 @@ void *noxtls_realloc_at(void *ptr, size_t size,
         return NULL;
     }
 #endif
-    old_size = noxtls_mem_host_block_size(ptr);
-    if(old_size != 0U) {
-        new_ptr = malloc(size);
-        if(new_ptr != NULL) {
+    if(s_hook_calloc != NULL) {
+        new_ptr = noxtls_mem_hook_alloc(size);
+        if((new_ptr != NULL) && (ptr != NULL)) {
+            old_size = ((const noxtls_mem_hook_header_t *)ptr)[-1].size;
             noxtls_copy_u8((uint8_t *)new_ptr, size, (const uint8_t *)ptr, (old_size < size) ? old_size : size);
-            noxtls_secure_zero(ptr, old_size);
-            free(ptr);
+            noxtls_mem_hook_release(ptr);
         }
     } else {
-        new_ptr = realloc(ptr, size);
+        old_size = noxtls_mem_host_block_size(ptr);
+        if(old_size != 0U) {
+            new_ptr = noxtls_mem_sys_malloc(size);
+            if(new_ptr != NULL) {
+                noxtls_copy_u8((uint8_t *)new_ptr, size, (const uint8_t *)ptr, (old_size < size) ? old_size : size);
+                noxtls_secure_zero(ptr, old_size);
+                noxtls_mem_sys_free(ptr);
+            }
+        } else {
+            new_ptr = noxtls_mem_sys_realloc(ptr, size);
+        }
     }
     noxtls_mem_test_record_result(size, new_ptr);
     if(new_ptr == NULL) {

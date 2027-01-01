@@ -27,11 +27,24 @@
 #include "common/noxtls_memory.h"
 #include "common/noxtls_accel_port.h"
 #include "common/noxtls_time.h"
+#include "common/noxtls_threading.h"
 #include "common/noxtls_ct.h"
 #include "noxtls_drbg.h"
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+#include "common/noxtls_crypto_provider.h"
+/* Internal state flag, outside the DRBG_FLAG_* values callers may pass. */
+#define DRBG_FLAG_SYSTEM_SEEDED (0x80U)
+#endif
+#include "noxtls_drbg_internal.h"
+#if NOXTLS_FEATURE_ENTROPY_FRAMEWORK
+#include "noxtls_entropy.h"
+#endif
+#if NOXTLS_FEATURE_CTR_DRBG
 #include "encryption/aes/noxtls_aes.h"
 #include "encryption/aes/noxtls_aes_accel.h"
 #include "encryption/aes/noxtls_aes_internal.h"
+#endif
+#include "noxtls_drbg_kat.h"
 #include "noxtls_common.h"
 
 /* Platform-specific includes for entropy sources */
@@ -243,6 +256,7 @@ static noxtls_return_t get_entropy_unix(uint8_t *entropy_out, uint32_t entropy_o
         } else if ((bytes_read < 0) && (errno == EINTR)) {
             /* MISRA 15.7: interrupted, retry */
         } else {
+            /* MISRA 15.7: non-EINTR error or EOF, abort read and fail closed below */
             break;
         }
     }
@@ -259,11 +273,18 @@ static noxtls_return_t get_entropy_unix(uint8_t *entropy_out, uint32_t entropy_o
 static noxtls_entropy_source_t g_entropy_source = NOXTLS_ENTROPY_SOURCE_AUTO;
 static noxtls_entropy_cb_t g_entropy_cb = NULL;
 
+#if NOXTLS_FEATURE_CTR_DRBG
 /* Block_Cipher_df runs ceil((keylen + blocklen) / blocklen) BCC chains: 2 for
  * AES-128, 3 for AES-192 and AES-256 (SP 800-90A 10.3.2 step 9). */
 #define DRBG_DF_MAX_CHAINS      3U
-/* Counter blocks staged per call of the platform batch hook. */
+/* Counter blocks staged per batch call (16 for HW AES/port, 4 otherwise). */
+#if (defined(NOXTLS_FEATURE_AES_ACCEL_NI) && NOXTLS_FEATURE_AES_ACCEL_NI) || \
+    (defined(NOXTLS_FEATURE_AES_ACCEL_APPLE) && NOXTLS_FEATURE_AES_ACCEL_APPLE) || \
+    (defined(NOXTLS_PORT_AES_MODE_ACCEL) && NOXTLS_PORT_AES_MODE_ACCEL)
+#define DRBG_PORT_BATCH_BLOCKS  16U
+#else
 #define DRBG_PORT_BATCH_BLOCKS  4U
+#endif
 /* Number of segments concatenated into a derivation-function input string. */
 #define DRBG_DF_MAX_SEGMENTS    3U
 
@@ -291,6 +312,56 @@ typedef struct
 } drbg_df_input_t;
 
 /**
+ * @brief Stages @p count consecutive pre-incremented 128-bit big-endian counter blocks
+ *        (V+1 .. V+count) into @p dst and stores V+count into @p v_last.
+ *
+ * Keeps the upper 96 bits and low 32-bit big-endian counter word in locals so
+ * batched counter staging avoids per-block SRAM read-modify-write chaining.
+ *
+ * @param[out] dst    Destination buffer (@p count * DRBG_BLOCKLEN bytes).
+ * @param[out] v_last Final counter value (V + count, DRBG_BLOCKLEN bytes).
+ * @param[in]  v_in   Starting counter value V (DRBG_BLOCKLEN bytes).
+ * @param[in]  count  Number of counter blocks to stage (>= 1).
+ * @return None.
+ */
+static void drbg_fill_ctr_blocks(uint8_t *dst, uint8_t *v_last, const uint8_t *v_in, uint32_t count)
+{
+    uint8_t cur[DRBG_BLOCKLEN];
+    uint32_t b = 0U;
+    uint32_t c_lo;
+
+    (void)memcpy(cur, v_in, sizeof(cur));
+    c_lo = ((uint32_t)cur[12] << 24U) | ((uint32_t)cur[13] << 16U) |
+           ((uint32_t)cur[14] << 8U)  | (uint32_t)cur[15];
+
+    for (b = 0U; b < count; b += 1U) {
+        c_lo += 1U;
+        if (c_lo == 0U) {
+            uint32_t idx;
+            cur[12] = 0U;
+            cur[13] = 0U;
+            cur[14] = 0U;
+            cur[15] = 0U;
+            for (idx = 12U; idx > 0U; idx -= 1U) {
+                cur[idx - 1U] = (uint8_t)(cur[idx - 1U] + 1U);
+                if (cur[idx - 1U] != 0U) {
+                    break;
+                }
+            }
+        } else {
+            cur[12] = (uint8_t)(c_lo >> 24U);
+            cur[13] = (uint8_t)(c_lo >> 16U);
+            cur[14] = (uint8_t)(c_lo >> 8U);
+            cur[15] = (uint8_t)(c_lo & 0xFFU);
+        }
+        (void)memcpy(&dst[(size_t)b * DRBG_BLOCKLEN], cur, (size_t)DRBG_BLOCKLEN);
+    }
+    (void)memcpy(v_last, cur, (size_t)DRBG_BLOCKLEN);
+    noxtls_secure_zero(cur, sizeof(cur));
+}
+
+#if NOXTLS_PORT_AES_MODE_ACCEL
+/**
  * @brief Increments a counter in big-endian order (V = (V + 1) mod 2^blocklen).
  *
  * @param[in,out] counter Counter to increment.
@@ -306,6 +377,27 @@ static void drbg_increment_counter_be(uint8_t *counter)
         }
     }
 }
+
+/**
+ * @brief Adds @p add to a 128-bit big-endian counter modulo 2^128.
+ *
+ * @param[in,out] counter Counter to advance.
+ * @param[in]     add     Number of blocks to add.
+ * @return None.
+ */
+static void drbg_add_counter_be(uint8_t *counter, uint32_t add)
+{
+    uint32_t carry = add;
+    uint32_t idx = DRBG_BLOCKLEN;
+
+    while ((idx > 0U) && (carry != 0U)) {
+        idx -= 1U;
+        carry += (uint32_t)counter[idx];
+        counter[idx] = (uint8_t)(carry & 0xFFU);
+        carry >>= 8U;
+    }
+}
+#endif
 
 /**
  * @brief Derive seed length, key length and AES key type for a DRBG variant.
@@ -338,12 +430,14 @@ static noxtls_return_t drbg_variant_params(uint32_t drbg_type, drbg_params_t *pa
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#endif /* NOXTLS_FEATURE_CTR_DRBG */
+
 /**
  * @brief Identifier of the calling process for fork detection (0 when disabled).
  *
  * @return getpid() on hosted POSIX builds with NOXTLS_DRBG_FORK_DETECT, else 0.
  */
-static uint32_t drbg_fork_id(void)
+uint32_t noxtls_drbg_internal_fork_id(void)
 {
 #if NOXTLS_DRBG_FORK_DETECT
     return (uint32_t)getpid();
@@ -351,6 +445,36 @@ static uint32_t drbg_fork_id(void)
     return 0U;
 #endif
 }
+
+/**
+ * @brief Reads @p entropy_len bytes from the configured entropy source for the DRBG.
+ *
+ * Rejects a block whose bytes are all equal (stuck source); this is a last-resort
+ * sanity check, not an SP 800-90B health test (see noxtls_entropy_cb_t).
+ *
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED (buffer zeroed).
+ */
+noxtls_return_t noxtls_drbg_internal_fetch_entropy(uint8_t *entropy_out, uint32_t entropy_len)
+{
+    noxtls_return_t rc = noxtls_drbg_get_entropy(entropy_out, entropy_len);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        uint32_t i = 0U;
+        uint32_t differs = 0U;
+        for (i = 1U; i < entropy_len; i += 1U) {
+            differs |= (uint32_t)entropy_out[i] ^ (uint32_t)entropy_out[0];
+        }
+        if (differs == 0U) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
+    }
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(entropy_out, (size_t)entropy_len);
+        rc = NOXTLS_RETURN_FAILED;
+    }
+    return rc;
+}
+
+#if NOXTLS_FEATURE_CTR_DRBG
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Keep the batch and software keystream frames apart (their maxima do not add up). */
@@ -381,122 +505,140 @@ static void drbg_put_keystream(uint8_t *dst, const uint8_t *ks, uint32_t n, uint
 }
 
 /**
- * @brief Keystream through the platform batch hook (noxtls_aes_accel_port_encrypt_blocks).
+ * @brief CTR keystream with pre-incremented counter using a shared AES context
+ *        and optional platform batch hook.
  *
- * Counter blocks V+1 .. V+k are staged DRBG_PORT_BATCH_BLOCKS at a time; V is
- * advanced only for blocks the hook produced. Whole output blocks are written by
- * the hook in place; a trailing partial block and XOR mode go through a local block.
- *
- * @param[out] done Bytes produced.
- *
- * @return NOXTLS_RETURN_SUCCESS (all bytes produced), NOXTLS_RETURN_NOT_SUPPORTED
- *         (no batch backend: continue with drbg_ctr_soft() at @p done), or the AES error.
+ * Stages counter blocks once per batch; if the platform batch hook reports
+ * NOXTLS_RETURN_NOT_SUPPORTED, clears *use_batch and encrypts the already-staged
+ * counter blocks via the prepared context (preparing *actx lazily on first use).
+ * The caller is responsible for calling noxtls_aes_wipe_stack_internal() and
+ * wiping *actx once after all calls sharing *actx have finished.
  */
-static DRBG_NOINLINE noxtls_return_t drbg_ctr_batch(const uint8_t *key, noxtls_aes_type_t aes_type, uint8_t *v,
-                                                    uint8_t *out, uint32_t out_len, uint32_t mode, uint32_t *done)
+static DRBG_NOINLINE noxtls_return_t drbg_ctr_run(const uint8_t *key, noxtls_aes_type_t aes_type,
+                                                  noxtls_aes_context_t *actx, uint8_t *actx_ready,
+                                                  uint8_t *use_batch, uint8_t *v,
+                                                  uint8_t *out, uint32_t out_len, uint32_t mode)
 {
     uint8_t ctr_blocks[DRBG_PORT_BATCH_BLOCKS * DRBG_BLOCKLEN];
-    uint8_t last[DRBG_BLOCKLEN];
+    uint8_t last[DRBG_BLOCKLEN] = {0U};
+    uint8_t next_v[DRBG_BLOCKLEN];
     uint32_t pos = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+#if NOXTLS_PORT_AES_MODE_ACCEL
+    /* Hardware AES-CTR fast path for in-place XOR updates (DRBG_CTR_XOR):
+     * out already holds the data to XOR (no zero-fill needed).
+     * For DRBG_CTR_WRITE, the batched ECB path below avoids memset(0) +
+     * SRAM read-back + XOR and runs at full hardware AES-ECB throughput. */
+    if ((*use_batch != 0U) && (mode == DRBG_CTR_XOR) && (out_len >= DRBG_BLOCKLEN)) {
+        uint32_t full = out_len / DRBG_BLOCKLEN;
+        uint32_t full_bytes = full * DRBG_BLOCKLEN;
+        uint8_t ctr_start[DRBG_BLOCKLEN];
+
+        (void)memcpy(ctr_start, v, sizeof(ctr_start));
+        drbg_increment_counter_be(ctr_start);
+        rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_CTR, 0U, key, aes_type,
+                                        ctr_start, out, full_bytes, out);
+        noxtls_secure_zero(ctr_start, sizeof(ctr_start));
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            drbg_add_counter_be(v, full);
+            pos = full_bytes;
+            if (pos == out_len) {
+                return NOXTLS_RETURN_SUCCESS;
+            }
+        } else if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+            rc = NOXTLS_RETURN_SUCCESS;
+        } else {
+            noxtls_secure_zero(out, (size_t)out_len);
+            return rc;
+        }
+    }
+#endif
 
     while ((rc == NOXTLS_RETURN_SUCCESS) && (pos < out_len)) {
         uint32_t left = out_len - pos;
         uint32_t full = left / DRBG_BLOCKLEN;
         uint32_t direct = ((mode == DRBG_CTR_WRITE) && (full > 0U)) ? 1U : 0U;
         uint32_t chunk = 1U;
-        uint32_t b = 0U;
 
         if (direct != 0U) {
             chunk = (full > DRBG_PORT_BATCH_BLOCKS) ? DRBG_PORT_BATCH_BLOCKS : full;
+        } else if ((*use_batch == 0U) && (left > DRBG_BLOCKLEN)) {
+            chunk = (left + (DRBG_BLOCKLEN - 1U)) / DRBG_BLOCKLEN;
+            if (chunk > DRBG_PORT_BATCH_BLOCKS) {
+                chunk = DRBG_PORT_BATCH_BLOCKS;
+            }
+        } else {
+            chunk = 1U;
         }
-        noxtls_copy_u8(ctr_blocks, sizeof(ctr_blocks), v, (size_t)DRBG_BLOCKLEN);
-        drbg_increment_counter_be(ctr_blocks);
-        for (b = 1U; b < chunk; b += 1U) {
-            uint8_t *blk = &ctr_blocks[(size_t)b * DRBG_BLOCKLEN];
-            noxtls_copy_u8(blk, (size_t)DRBG_BLOCKLEN, &ctr_blocks[(size_t)(b - 1U) * DRBG_BLOCKLEN], (size_t)DRBG_BLOCKLEN);
-            drbg_increment_counter_be(blk);
+
+        drbg_fill_ctr_blocks(ctr_blocks, next_v, v, chunk);
+
+        if (*use_batch != 0U) {
+            uint8_t *dst_blk = (direct != 0U) ? &out[pos] : last;
+#if NOXTLS_PORT_AES_MODE_ACCEL
+            rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_ECB, 0U, key, aes_type,
+                                            NULL, ctr_blocks, chunk * DRBG_BLOCKLEN, dst_blk);
+            if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+                rc = noxtls_aes_accel_port_encrypt_blocks(key, ctr_blocks, dst_blk, chunk, aes_type);
+            }
+#else
+            rc = noxtls_aes_accel_port_encrypt_blocks(key, ctr_blocks, dst_blk, chunk, aes_type);
+#endif
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                (void)memcpy(v, next_v, (size_t)DRBG_BLOCKLEN);
+                if (direct != 0U) {
+                    pos += chunk * DRBG_BLOCKLEN;
+                } else {
+                    uint32_t n = (left < DRBG_BLOCKLEN) ? left : DRBG_BLOCKLEN;
+                    drbg_put_keystream(&out[pos], last, n, mode);
+                    pos += n;
+                }
+                continue;
+            }
+            if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+                break;
+            }
+            *use_batch = 0U;
         }
-        rc = noxtls_aes_accel_port_encrypt_blocks(key, ctr_blocks, (direct != 0U) ? &out[pos] : last, chunk, aes_type);
-        if (rc == NOXTLS_RETURN_SUCCESS) {
-            noxtls_copy_u8(v, (size_t)DRBG_BLOCKLEN, &ctr_blocks[(size_t)(chunk - 1U) * DRBG_BLOCKLEN],
-                           (size_t)DRBG_BLOCKLEN);
-            if (direct != 0U) {
+
+        if (*actx_ready == 0U) {
+            rc = noxtls_aes_prepare_context(actx, key, aes_type);
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                break;
+            }
+            *actx_ready = 1U;
+        }
+
+        if (direct != 0U) {
+            rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(actx, ctr_blocks, &out[pos], chunk);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                (void)memcpy(v, next_v, (size_t)DRBG_BLOCKLEN);
                 pos += chunk * DRBG_BLOCKLEN;
-            } else {
-                uint32_t n = (left < DRBG_BLOCKLEN) ? left : DRBG_BLOCKLEN;
-                drbg_put_keystream(&out[pos], last, n, mode);
+            }
+        } else {
+            rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(actx, ctr_blocks, ctr_blocks, chunk);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                uint32_t n = (left < (chunk * DRBG_BLOCKLEN)) ? left : (chunk * DRBG_BLOCKLEN);
+                uint32_t done = 0U;
+                (void)memcpy(v, next_v, (size_t)DRBG_BLOCKLEN);
+                if (mode == DRBG_CTR_XOR) {
+                    while ((done + DRBG_BLOCKLEN) <= n) {
+                        noxtls_aes_xor_block(&out[pos + done], &out[pos + done], &ctr_blocks[done]);
+                        done += DRBG_BLOCKLEN;
+                    }
+                }
+                if (done < n) {
+                    drbg_put_keystream(&out[pos + done], &ctr_blocks[done], n - done, mode);
+                }
                 pos += n;
             }
         }
     }
+
     noxtls_secure_zero(ctr_blocks, sizeof(ctr_blocks));
     noxtls_secure_zero(last, sizeof(last));
-    *done = pos;
-    return rc;
-}
-
-/**
- * @brief Keystream through one prepared AES context (software or the per-block port).
- *
- * @return NOXTLS_RETURN_SUCCESS or the AES error.
- */
-static DRBG_NOINLINE noxtls_return_t drbg_ctr_soft(const uint8_t *key, noxtls_aes_type_t aes_type, uint8_t *v,
-                                                   uint8_t *out, uint32_t out_len, uint32_t mode)
-{
-    noxtls_aes_context_t actx;
-    uint8_t last[DRBG_BLOCKLEN];
-    uint32_t pos = 0U;
-    noxtls_return_t rc;
-
-    rc = noxtls_aes_prepare_context(&actx, key, aes_type);
-    while ((rc == NOXTLS_RETURN_SUCCESS) && (pos < out_len)) {
-        uint32_t left = out_len - pos;
-        drbg_increment_counter_be(v);
-        if ((mode == DRBG_CTR_WRITE) && (left >= DRBG_BLOCKLEN)) {
-            rc = noxtls_aes_encrypt_block_ctx_internal(&actx, v, &out[pos]);
-            pos += DRBG_BLOCKLEN;
-        } else {
-            uint32_t n = (left < DRBG_BLOCKLEN) ? left : DRBG_BLOCKLEN;
-            rc = noxtls_aes_encrypt_block_ctx_internal(&actx, v, last);
-            if (rc == NOXTLS_RETURN_SUCCESS) {
-                drbg_put_keystream(&out[pos], last, n, mode);
-            }
-            pos += n;
-        }
-    }
-    noxtls_secure_zero(&actx, sizeof(actx));
-    noxtls_secure_zero(last, sizeof(last));
-    return rc;
-}
-
-/**
- * @brief CTR keystream with pre-incremented counter: for each output block
- *        V = (V + 1) mod 2^128, block = AES(Key, V); the last block is truncated
- *        (SP 800-90A 10.2.1.2 step 2 and 10.2.1.5.1/10.2.1.5.2 step 4).
- *
- * Uses the platform batch hook until it reports NOXTLS_RETURN_NOT_SUPPORTED, then
- * one prepared AES context. Both encrypt the same counter sequence, so the output
- * is identical.
- *
- * @param[in]     key AES key (keylen bytes).
- * @param[in]     aes_type AES key type.
- * @param[in,out] v Counter V; on return the last counter value used.
- * @param[in,out] out Output buffer (written, or XORed with the keystream).
- * @param[in]     out_len Bytes.
- * @param[in]     mode DRBG_CTR_WRITE or DRBG_CTR_XOR.
- *
- * @return NOXTLS_RETURN_SUCCESS, or the AES error (buffer zeroed).
- */
-static noxtls_return_t drbg_ctr_output(const uint8_t *key, noxtls_aes_type_t aes_type, uint8_t *v,
-                                       uint8_t *out, uint32_t out_len, uint32_t mode)
-{
-    uint32_t done = 0U;
-    noxtls_return_t rc = drbg_ctr_batch(key, aes_type, v, out, out_len, mode, &done);
-
-    if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
-        rc = drbg_ctr_soft(key, aes_type, v, &out[done], out_len - done, mode);
-    }
+    noxtls_secure_zero(next_v, sizeof(next_v));
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(out, (size_t)out_len);
     }
@@ -504,26 +646,20 @@ static noxtls_return_t drbg_ctr_output(const uint8_t *key, noxtls_aes_type_t aes
 }
 
 /**
- * @brief CTR_DRBG_Update (SP 800-90A 10.2.1.2).
- *
- * temp = leftmost seedlen bytes of AES(Key, V+1) || AES(Key, V+2) || ...;
- * temp = temp XOR provided_data; Key = leftmost keylen bytes of temp;
- * V = rightmost blocklen bytes of temp. temp is computed in place in @p data.
- *
- * @param[in,out] state DRBG state (Key, V).
- * @param[in]     params Variant lengths.
- * @param[in,out] data seedlen bytes of provided data; zeroed on return.
- *
- * @return NOXTLS_RETURN_SUCCESS, or the AES error (state zeroed).
+ * @brief CTR_DRBG_Update (SP 800-90A 10.2.1.2) sharing a caller-owned AES context.
  */
-static noxtls_return_t drbg_update_core(drbg_state_t *state, const drbg_params_t *params, uint8_t *data)
+static noxtls_return_t drbg_update_core_ctx(drbg_state_t *state, const drbg_params_t *params, uint8_t *data,
+                                            noxtls_aes_context_t *actx, uint8_t *actx_ready, uint8_t *use_batch)
 {
     noxtls_return_t rc;
 
-    rc = drbg_ctr_output(state->Key, params->aes_type, state->V, data, params->seedlen, DRBG_CTR_XOR);
+    rc = drbg_ctr_run(state->Key, params->aes_type, actx, actx_ready, use_batch,
+                      state->V, data, params->seedlen, DRBG_CTR_XOR);
     if (rc == NOXTLS_RETURN_SUCCESS) {
         noxtls_copy_u8(state->Key, sizeof(state->Key), data, (size_t)params->keylen);
         noxtls_copy_u8(state->V, sizeof(state->V), &data[params->keylen], (size_t)DRBG_BLOCKLEN);
+        /* state->Key changed: any cached schedule is no longer valid for future calls. */
+        *actx_ready = 0U;
     } else {
         noxtls_secure_zero(state, sizeof(*state));
     }
@@ -532,30 +668,36 @@ static noxtls_return_t drbg_update_core(drbg_state_t *state, const drbg_params_t
 }
 
 /**
+ * @brief CTR_DRBG_Update (SP 800-90A 10.2.1.2) standalone wrapper.
+ */
+static noxtls_return_t drbg_update_core(drbg_state_t *state, const drbg_params_t *params, uint8_t *data)
+{
+    noxtls_aes_context_t actx;
+    uint8_t actx_ready = 0U;
+    uint8_t use_batch = 1U;
+    noxtls_return_t rc;
+
+    rc = drbg_update_core_ctx(state, params, data, &actx, &actx_ready, &use_batch);
+    noxtls_aes_wipe_stack_internal();
+    noxtls_secure_zero(&actx, sizeof(actx));
+    return rc;
+}
+
+/**
  * @brief Absorb one 16-byte block of S into every BCC chain:
  *        chain_j = AES(K, chain_j XOR block) (SP 800-90A 10.3.3 steps 4.1-4.2).
- *
- * @param[in]     ctx Prepared AES context for the df key K.
- * @param[in,out] chains Chaining values, @p chain_count x 16 bytes.
- * @param[in]     chain_count Number of BCC chains.
- * @param[in]     block Input block.
- *
- * @return NOXTLS_RETURN_SUCCESS or the AES error.
  */
 static noxtls_return_t drbg_df_bcc_block(const noxtls_aes_context_t *ctx, uint8_t *chains,
                                          uint32_t chain_count, const uint8_t *block)
 {
     uint8_t x[DRBG_BLOCKLEN];
     uint32_t j = 0U;
-    uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     for (j = 0U; (j < chain_count) && (rc == NOXTLS_RETURN_SUCCESS); j += 1U) {
         uint8_t *cv = &chains[(size_t)j * DRBG_BLOCKLEN];
-        for (i = 0U; i < DRBG_BLOCKLEN; i += 1U) {
-            x[i] = (uint8_t)(cv[i] ^ block[i]);
-        }
-        rc = noxtls_aes_encrypt_block_ctx_internal(ctx, x, cv);
+        noxtls_aes_xor_block(x, cv, block);
+        rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(ctx, x, cv);
     }
     noxtls_secure_zero(x, sizeof(x));
     return rc;
@@ -600,7 +742,7 @@ static noxtls_return_t drbg_block_cipher_df(const drbg_params_t *params, const d
     for (i = 0U; (i < chain_count) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
         noxtls_secure_zero(block, sizeof(block));
         block[3] = (uint8_t)i;
-        rc = noxtls_aes_encrypt_block_ctx_internal(&actx, block, &chains[(size_t)i * DRBG_BLOCKLEN]);
+        rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(&actx, block, &chains[(size_t)i * DRBG_BLOCKLEN]);
     }
 
     /* Steps 1-4: S = L || N || input_string || 0x80, zero padded to a block multiple. */
@@ -643,7 +785,7 @@ static noxtls_return_t drbg_block_cipher_df(const drbg_params_t *params, const d
         noxtls_copy_u8(block, sizeof(block), &chains[params->keylen], (size_t)DRBG_BLOCKLEN);
         for (i = 0U; (i < params->seedlen) && (rc == NOXTLS_RETURN_SUCCESS); i += DRBG_BLOCKLEN) {
             uint32_t n = ((params->seedlen - i) < DRBG_BLOCKLEN) ? (params->seedlen - i) : DRBG_BLOCKLEN;
-            rc = noxtls_aes_encrypt_block_ctx_internal(&actx, block, chains);
+            rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(&actx, block, chains);
             if (rc == NOXTLS_RETURN_SUCCESS) {
                 noxtls_copy_u8(block, sizeof(block), chains, (size_t)DRBG_BLOCKLEN);
                 noxtls_copy_u8(&out[i], (size_t)n, block, (size_t)n);
@@ -651,6 +793,7 @@ static noxtls_return_t drbg_block_cipher_df(const drbg_params_t *params, const d
         }
     }
 
+    noxtls_aes_wipe_stack_internal();
     noxtls_secure_zero(&actx, sizeof(actx));
     noxtls_secure_zero(chains, sizeof(chains));
     noxtls_secure_zero(block, sizeof(block));
@@ -683,7 +826,7 @@ static noxtls_return_t drbg_seed(drbg_state_t *state, const drbg_params_t *param
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     if ((state->flags & DRBG_FLAG_NO_DF) != 0U) {
-        if (work != entropy) {
+        if ((const uint8_t *)work != entropy) {
             noxtls_copy_u8(work, (size_t)params->seedlen, entropy, (size_t)params->seedlen);
         }
         for (i = 0U; i < s2_len; i += 1U) {
@@ -708,33 +851,6 @@ static noxtls_return_t drbg_seed(drbg_state_t *state, const drbg_params_t *param
     return rc;
 }
 
-/**
- * @brief Reads @p entropy_len bytes from the configured entropy source for the DRBG.
- *
- * Rejects a block whose bytes are all equal (stuck source); this is a last-resort
- * sanity check, not an SP 800-90B health test (see noxtls_entropy_cb_t).
- *
- * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED (buffer zeroed).
- */
-static noxtls_return_t drbg_fetch_entropy(uint8_t *entropy_out, uint32_t entropy_len)
-{
-    noxtls_return_t rc = noxtls_drbg_get_entropy(entropy_out, entropy_len);
-    if (rc == NOXTLS_RETURN_SUCCESS) {
-        uint32_t i = 0U;
-        uint32_t differs = 0U;
-        for (i = 1U; i < entropy_len; i += 1U) {
-            differs |= (uint32_t)(entropy_out[i] ^ entropy_out[0]);
-        }
-        if (differs == 0U) {
-            rc = NOXTLS_RETURN_FAILED;
-        }
-    }
-    if (rc != NOXTLS_RETURN_SUCCESS) {
-        noxtls_secure_zero(entropy_out, (size_t)entropy_len);
-        rc = NOXTLS_RETURN_FAILED;
-    }
-    return rc;
-}
 
 /**
  * @brief Reseed (SP 800-90A 9.2 / 10.2.1.4) of an instantiated state.
@@ -766,7 +882,7 @@ static noxtls_return_t drbg_reseed_internal(drbg_state_t *state, const drbg_para
     if ((entropy_input == NULL) || (entropy_input_len == 0U)) {
         /* Security strength bits (df) or seedlen bytes of full entropy (no df). */
         ent_len = (no_df != 0U) ? params->seedlen : params->keylen;
-        rc = drbg_fetch_entropy(entropy, ent_len);
+        rc = noxtls_drbg_internal_fetch_entropy(entropy, ent_len);
         ent = entropy;
     } else if (no_df != 0U) {
         if (entropy_input_len < params->seedlen) {
@@ -788,12 +904,14 @@ static noxtls_return_t drbg_reseed_internal(drbg_state_t *state, const drbg_para
         rc = drbg_seed(state, params, ent, ent_len, additional_input, add_input_len, NULL, 0U, entropy);
         if (rc == NOXTLS_RETURN_SUCCESS) {
             state->reseed_counter = 1U;
-            state->fork_id = drbg_fork_id();
+            state->fork_id = noxtls_drbg_internal_fork_id();
         }
     }
     noxtls_secure_zero(entropy, sizeof(entropy));
     return rc;
 }
+
+#endif /* NOXTLS_FEATURE_CTR_DRBG */
 
 /**
  * @brief Selects how @ref noxtls_drbg_get_entropy obtains bytes (platform RNG, custom callback, dummy, etc.).
@@ -865,6 +983,8 @@ void noxtls_drbg_shared_lock(void)
 
     if (cb != NULL) {
         cb(g_drbg_lock_user);
+    } else {
+        NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_DRBG);
     }
 }
 
@@ -874,6 +994,8 @@ void noxtls_drbg_shared_unlock(void)
 
     if (cb != NULL) {
         cb(g_drbg_lock_user);
+    } else {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_DRBG);
     }
 }
 
@@ -911,7 +1033,7 @@ static noxtls_return_t drbg_entropy_dummy(uint8_t *entropy_out, uint32_t entropy
  *
  * @return `NOXTLS_RETURN_SUCCESS` when bytes are written; `NOXTLS_RETURN_NULL` if @p entropy_out is NULL.
  */
-noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_out_len)
+noxtls_return_t noxtls_drbg_internal_source_entropy(uint8_t *entropy_out, uint32_t entropy_out_len)
 {
     if (entropy_out == NULL) {
         return NOXTLS_RETURN_NULL;
@@ -990,6 +1112,18 @@ noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_o
 #endif
     }
 }
+
+noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_out_len)
+{
+#if NOXTLS_FEATURE_ENTROPY_FRAMEWORK
+    if (noxtls_entropy_is_active() != 0) {
+        return noxtls_entropy_gather(entropy_out, entropy_out_len);
+    }
+#endif
+    return noxtls_drbg_internal_source_entropy(entropy_out, entropy_out_len);
+}
+
+#if NOXTLS_FEATURE_CTR_DRBG
 
 /**
  * @brief CTR_DRBG_Update on an instantiated state (NIST SP 800-90A Rev.1 §10.2.1.2).
@@ -1108,7 +1242,7 @@ noxtls_return_t drbg_instantiate_ex(drbg_state_t *state,
         }
         if ((rc == NOXTLS_RETURN_SUCCESS) && (ent_len == 0U)) {
             ent_len = params.seedlen;
-            rc = drbg_fetch_entropy(entropy, ent_len);
+            rc = noxtls_drbg_internal_fetch_entropy(entropy, ent_len);
             ent = entropy;
         }
     } else {
@@ -1117,7 +1251,7 @@ noxtls_return_t drbg_instantiate_ex(drbg_state_t *state,
          * nonce obtained together with the entropy input as SP 800-90C allows). */
         if (ent_len == 0U) {
             ent_len = params.keylen + (params.keylen / 2U);
-            rc = drbg_fetch_entropy(entropy, ent_len);
+            rc = noxtls_drbg_internal_fetch_entropy(entropy, ent_len);
             ent = entropy;
         } else if ((ent_len < params.keylen) ||
                    ((n_len < (params.keylen / 2U)) && (ent_len < (params.keylen + (params.keylen / 2U))))) {
@@ -1134,6 +1268,11 @@ noxtls_return_t drbg_instantiate_ex(drbg_state_t *state,
     if (rc == NOXTLS_RETURN_SUCCESS) {
         state->aes_type = (uint8_t)aes_type;
         state->flags = (uint8_t)flags;
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+        if (entropy_input == NULL) {
+            state->flags |= (uint8_t)DRBG_FLAG_SYSTEM_SEEDED;
+        }
+#endif
         /* Key = 0^keylen, V = 0^blocklen (state was zeroed), then Update(seed_material). */
         if ((flags & DRBG_FLAG_NO_DF) != 0U) {
             rc = drbg_seed(state, &params, ent, ent_len, personalization_string, p_len, NULL, 0U, entropy);
@@ -1145,13 +1284,71 @@ noxtls_return_t drbg_instantiate_ex(drbg_state_t *state,
 
     if (rc == NOXTLS_RETURN_SUCCESS) {
         state->reseed_counter = 1U;
-        state->fork_id = drbg_fork_id();
+        state->fork_id = noxtls_drbg_internal_fork_id();
         state->instantiated = 1U;
     } else {
         noxtls_secure_zero(state, sizeof(*state));
     }
     return rc;
 }
+
+#if NOXTLS_PORT_AES_MODE_ACCEL
+/* Max combined blocks (output + seedlen update) handled in one HW ECB batch. */
+#define DRBG_HW_FAST_MAX_BLOCKS 8U
+
+/**
+ * @brief Single-shot HW-accelerated CTR_DRBG generate + Update(0^seedlen) fast path
+ *        when additional_input is empty and requested_bytes fits in a single ECB burst.
+ *
+ * Per SP 800-90A §10.2.1.5, with additional_input = 0^seedlen:
+ *   output = leftmost(AES(K, V+1) || ... || AES(K, V+out_blocks), requested_bytes)
+ *   (new_K, new_V) = leftmost(AES(K, V+out_blocks+1) || ... || AES(K, V+out_blocks+upd_blocks), seedlen)
+ *
+ * All blocks share the exact same key K, so running them in ONE hardware ECB call
+ * cuts peripheral setup/teardown in half and avoids touching the 312B SW AES context.
+ */
+static DRBG_NOINLINE noxtls_return_t drbg_generate_hw_fast(drbg_state_t *state,
+                                                           const drbg_params_t *params,
+                                                           uint8_t *output_buffer,
+                                                           uint32_t requested_bytes)
+{
+    uint32_t out_blocks = (requested_bytes + (DRBG_BLOCKLEN - 1U)) / DRBG_BLOCKLEN;
+    uint32_t upd_blocks = (params->seedlen + (DRBG_BLOCKLEN - 1U)) / DRBG_BLOCKLEN;
+    uint32_t total_blocks = out_blocks + upd_blocks;
+    uint8_t ctr_in[DRBG_HW_FAST_MAX_BLOCKS * DRBG_BLOCKLEN];
+    uint8_t ctr_out[DRBG_HW_FAST_MAX_BLOCKS * DRBG_BLOCKLEN];
+    uint8_t next_v[DRBG_BLOCKLEN];
+    uint32_t total_bytes;
+    noxtls_return_t rc;
+
+    if (total_blocks > DRBG_HW_FAST_MAX_BLOCKS) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+
+    total_bytes = total_blocks * DRBG_BLOCKLEN;
+    drbg_fill_ctr_blocks(ctr_in, next_v, state->V, total_blocks);
+    rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_ECB, 0U, state->Key, params->aes_type,
+                                    NULL, ctr_in, total_bytes, ctr_out);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        uint32_t upd_off = out_blocks * DRBG_BLOCKLEN;
+        if (requested_bytes > 0U) {
+            noxtls_copy_u8(output_buffer, (size_t)requested_bytes, ctr_out, (size_t)requested_bytes);
+        }
+        noxtls_copy_u8(state->Key, sizeof(state->Key), &ctr_out[upd_off], (size_t)params->keylen);
+        noxtls_copy_u8(state->V, sizeof(state->V), &ctr_out[upd_off + params->keylen], (size_t)DRBG_BLOCKLEN);
+    } else if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        noxtls_secure_zero(state, sizeof(*state));
+        noxtls_secure_zero(output_buffer, (size_t)requested_bytes);
+    } else {
+        /* MISRA 15.7: fall back to standard path when HW port reports unsupported */
+    }
+
+    noxtls_secure_zero(ctr_in, (size_t)total_bytes);
+    noxtls_secure_zero(ctr_out, (size_t)total_bytes);
+    noxtls_secure_zero(next_v, sizeof(next_v));
+    return rc;
+}
+#endif
 
 /**
  * @brief Generate algorithm steps 2-7 (SP 800-90A 10.2.1.5.1 / 10.2.1.5.2) after the
@@ -1163,8 +1360,11 @@ static DRBG_NOINLINE noxtls_return_t drbg_generate_core(drbg_state_t *state, con
                                                         uint8_t *output_buffer, uint32_t requested_bytes,
                                                         const uint8_t *additional_input, uint32_t add_len)
 {
+    noxtls_aes_context_t actx;
     uint8_t add_seed[DRBG_SEEDLEN_AES256];
     uint8_t work[DRBG_SEEDLEN_AES256];
+    uint8_t actx_ready = 0U;
+    uint8_t use_batch = 1U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     /* Step 2: additional_input = Block_Cipher_df(additional_input, seedlen) (df) or
@@ -1188,13 +1388,15 @@ static DRBG_NOINLINE noxtls_return_t drbg_generate_core(drbg_state_t *state, con
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             noxtls_copy_u8(work, sizeof(work), add_seed, (size_t)params->seedlen);
-            rc = drbg_update_core(state, params, work);
+            rc = drbg_update_core_ctx(state, params, work, &actx, &actx_ready, &use_batch);
         }
     }
 
-    /* Steps 3-5: V = V + 1, output AES(Key, V) blocks, leftmost requested bits. */
+    /* Steps 3-5: V = V + 1, output AES(Key, V) blocks, leftmost requested bits.
+     * Step 6 reuses the exact same expanded AES context (same state->Key!). */
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        rc = drbg_ctr_output(state->Key, params->aes_type, state->V, output_buffer, requested_bytes, DRBG_CTR_WRITE);
+        rc = drbg_ctr_run(state->Key, params->aes_type, &actx, &actx_ready, &use_batch,
+                          state->V, output_buffer, requested_bytes, DRBG_CTR_WRITE);
         if (rc != NOXTLS_RETURN_SUCCESS) {
             noxtls_secure_zero(state, sizeof(*state));
         }
@@ -1202,10 +1404,16 @@ static DRBG_NOINLINE noxtls_return_t drbg_generate_core(drbg_state_t *state, con
 
     /* Step 6: (Key, V) = CTR_DRBG_Update(additional_input, Key, V). */
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        rc = drbg_update_core(state, params, add_seed);
+        rc = drbg_update_core_ctx(state, params, add_seed, &actx, &actx_ready, &use_batch);
+    }
+    if (use_batch == 0U) {
+        noxtls_aes_wipe_stack_internal();
+        noxtls_secure_zero(&actx, sizeof(actx));
     }
     noxtls_secure_zero(add_seed, sizeof(add_seed));
-    noxtls_secure_zero(work, sizeof(work));
+    if (add_len > 0U) {
+        noxtls_secure_zero(work, sizeof(work));
+    }
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(output_buffer, (size_t)requested_bytes);
     }
@@ -1251,18 +1459,55 @@ noxtls_return_t drbg_generate(drbg_state_t *state,
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     requested_bytes = (requested_bits + 7U) >> 3U;
+#if NOXTLS_FEATURE_ENTROPY_FRAMEWORK
+    /* A latched SP 800-90B health failure blocks every DRBG. */
+    if (noxtls_entropy_has_failed() != 0) {
+        noxtls_secure_zero(output_buffer, (size_t)requested_bytes);
+        return NOXTLS_RETURN_FAILED;
+    }
+#endif
+
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    /* Runtime random hook, for instances that take their seed from the library's
+     * entropy source. Instances seeded by the caller keep their own output. */
+    if ((((uint32_t)state->flags & DRBG_FLAG_SYSTEM_SEEDED) != 0U) && (add_len == 0U)) {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
+
+        if (hooks->random != NULL) {
+            rc = hooks->random(hooks->ctx, output_buffer, requested_bytes);
+            if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+                if (rc != NOXTLS_RETURN_SUCCESS) {
+                    noxtls_secure_zero(output_buffer, (size_t)requested_bytes);
+                }
+                return rc;
+            }
+            rc = NOXTLS_RETURN_SUCCESS;
+        }
+    }
+#endif
 
     /* 9.3.1 step 7: reseed first (with the additional input) when the reseed
      * interval is exhausted (10.2.1.5 step 1), for prediction resistance, or in
      * a forked process; the additional input is then consumed. */
     if ((state->reseed_counter > DRBG_RESEED_INTERVAL) ||
         ((state->flags & DRBG_FLAG_PREDICTION_RESISTANCE) != 0U) ||
-        (state->fork_id != drbg_fork_id())) {
+        (state->fork_id != noxtls_drbg_internal_fork_id())) {
         rc = drbg_reseed_internal(state, &params, NULL, 0U, additional_input, add_len);
         add_len = 0U;
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
+#if NOXTLS_PORT_AES_MODE_ACCEL
+        if (add_len == 0U) {
+            rc = drbg_generate_hw_fast(state, &params, output_buffer, requested_bytes);
+            if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+                rc = drbg_generate_core(state, &params, output_buffer, requested_bytes, additional_input, add_len);
+            }
+        } else {
+            rc = drbg_generate_core(state, &params, output_buffer, requested_bytes, additional_input, add_len);
+        }
+#else
         rc = drbg_generate_core(state, &params, output_buffer, requested_bytes, additional_input, add_len);
+#endif
     }
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(output_buffer, (size_t)requested_bytes);
@@ -1332,3 +1577,39 @@ noxtls_return_t noxtls_drbg_uninstantiate(drbg_state_t *state)
 
     return NOXTLS_RETURN_SUCCESS;
 }
+
+noxtls_return_t noxtls_ctr_drbg_self_test(void)
+{
+    drbg_state_t state;
+    uint8_t out[NOXTLS_DRBG_KAT_OUTPUT_LEN];
+    noxtls_return_t rc;
+
+#if NOXTLS_FEATURE_AES_256
+    const drbg_aes_type_t type = DRBG_AES256;
+    const uint8_t *expected = k_noxtls_ctr_drbg_kat_expected_256;
+#else
+    const drbg_aes_type_t type = DRBG_AES128;
+    const uint8_t *expected = k_noxtls_ctr_drbg_kat_expected_128;
+#endif
+    rc = drbg_instantiate(&state, type,
+                          k_noxtls_drbg_kat_entropy, (uint32_t)sizeof(k_noxtls_drbg_kat_entropy),
+                          k_noxtls_drbg_kat_nonce, (uint32_t)sizeof(k_noxtls_drbg_kat_nonce), NULL, 0U);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = drbg_reseed(&state, k_noxtls_drbg_kat_reseed, (uint32_t)sizeof(k_noxtls_drbg_kat_reseed), NULL, 0U);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = drbg_generate(&state, out, NOXTLS_DRBG_KAT_OUTPUT_LEN * 8U, NULL, 0U);
+    }
+    int matched = (rc == NOXTLS_RETURN_SUCCESS) ? 1 : 0;
+    if(matched != 0) {
+        matched = (noxtls_ct_equal(out, expected, sizeof(out)) == 0) ? 1 : 0;
+    }
+    if(matched != 0) {
+        rc = NOXTLS_RETURN_FAILED;
+    }
+    (void)noxtls_drbg_uninstantiate(&state);
+    noxtls_secure_zero(out, sizeof(out));
+    return (rc == NOXTLS_RETURN_SUCCESS) ? rc : NOXTLS_RETURN_FAILED;
+}
+
+#endif /* NOXTLS_FEATURE_CTR_DRBG */

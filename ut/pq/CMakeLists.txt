@@ -171,10 +171,31 @@ if(NOXTLS_CFG_FEATURE_ML_DSA)
             VECTOR_TARGETS pq_mldsa_official_vectors)
     else()
         noxtls_add_pq_test(pq_mldsa_kat mldsa_kat_test.c)
+        # Compile-time ML-DSA signing cache variants (levels 1 and 2).
+        foreach(_mldsa_cache IN ITEMS 1 2)
+            set(_mldsa_tgt pq_mldsa_cache${_mldsa_cache}_kat)
+            noxtls_add_pq_test(${_mldsa_tgt} mldsa_kat_test.c)
+            target_sources(${_mldsa_tgt} PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/pkc/mldsa/noxtls_mldsa.c")
+            target_include_directories(${_mldsa_tgt} PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/pkc/mldsa")
+            target_compile_definitions(${_mldsa_tgt} PRIVATE
+                NOXTLS_MLDSA_SIGN_CACHE=${_mldsa_cache})
+        endforeach()
     endif()
 endif()
 if(NOXTLS_CFG_FEATURE_FALCON)
     noxtls_add_pq_test(pq_falcon_kat falcon_kat_test.c)
+endif()
+# Cortex-M0+ and RV32 code generation of Falcon's software floating point: no
+# branches or 64-bit shift helpers on secret values (issue #133).  Independent of
+# the host configuration; skipped when neither cross toolchain is installed.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME falcon_ct_asm_check
+        COMMAND "${Python3_EXECUTABLE}" -I "${NOXTLS_PQ_UT_DIR}/check_falcon_ct_asm.py"
+                --root "${NOXTLS_PQ_UT_DIR}/../..")
+    set_tests_properties(falcon_ct_asm_check PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "pq")
 endif()
 if(NOXTLS_CFG_FEATURE_SLH_DSA)
     noxtls_add_pq_test(pq_slhdsa_kat slhdsa_kat_test.c)

@@ -14,14 +14,18 @@
 * CONTACT: info@argenox.com
 *
 *
-* File:    noxtls_esp_hw_crypto.h
-* Summary: ESP-IDF hardware crypto registration for NoxTLS.
+* File:    noxtls_esp_idf.h
+* Summary: ESP-IDF integration API for NoxTLS.
 *
 *
 *****************************************************************************/
 
 #ifndef NOXTLS_ESP_IDF_H
 #define NOXTLS_ESP_IDF_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * @brief Register ESP hardware RNG with NoxTLS DRBG.
@@ -31,5 +35,9 @@
  * is enabled. Applications may call this explicitly before using DRBG.
  */
 int noxtls_esp_idf_init(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_ESP_IDF_H */

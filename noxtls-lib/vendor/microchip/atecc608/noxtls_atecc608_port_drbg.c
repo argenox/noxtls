@@ -37,11 +37,21 @@
 
 static const noxtls_atecc608_backend_t *g_entropy_backend;
 
+/**
+ * @brief Atecc608 set entropy backend.
+ * @param backend Parameter backend.
+ */
 void noxtls_atecc608_set_entropy_backend(const noxtls_atecc608_backend_t *backend)
 {
     g_entropy_backend = backend;
 }
 
+/**
+ * @brief Drbg entropy accel port.
+ * @param entropy_buffer Parameter entropy_buffer.
+ * @param entropy_len Parameter entropy_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_drbg_entropy_accel_port(uint8_t *entropy_buffer, uint32_t entropy_len)
 {
     if ((entropy_buffer == NULL) || (entropy_len == 0U)) {

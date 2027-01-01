@@ -34,6 +34,9 @@ config NOXTLS_PROFILE_CRYPTO_ONLY
 config NOXTLS_PROFILE_FIPS_LIKE
 	bool "fips_like_profile"
 
+config NOXTLS_PROFILE_CNSA2_TLS13
+	bool "cnsa2_tls13"
+
 endchoice
 
 config NOXTLS_PROFILE
@@ -42,6 +45,7 @@ config NOXTLS_PROFILE
 	default "tls_server_pki" if NOXTLS_PROFILE_TLS_SERVER_PKI
 	default "crypto_only" if NOXTLS_PROFILE_CRYPTO_ONLY
 	default "fips_like_profile" if NOXTLS_PROFILE_FIPS_LIKE
+	default "cnsa2_tls13" if NOXTLS_PROFILE_CNSA2_TLS13
 	default "default"
 
 choice NOXTLS_SIDECHANNEL

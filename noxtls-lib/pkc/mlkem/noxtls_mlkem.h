@@ -71,17 +71,56 @@ typedef struct
 } mlkem_polyvec_t;
 
 #if NOXTLS_FEATURE_ML_KEM
+/**
+ * @brief ML-KEM public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mlkem_public_key_len(noxtls_mlkem_param_t param);
+/**
+ * @brief ML-KEM secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mlkem_secret_key_len(noxtls_mlkem_param_t param);
+/**
+ * @brief ML-KEM ciphertext len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mlkem_ciphertext_len(noxtls_mlkem_param_t param);
 
+/**
+ * @brief ML-KEM keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mlkem_keygen(noxtls_mlkem_param_t param,
                                     uint8_t *public_key,
                                     uint8_t *secret_key);
+/**
+ * @brief ML-KEM encaps.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param ciphertext Ciphertext buffer.
+ * @param shared_secret_32 32-byte shared secret output buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mlkem_encaps(noxtls_mlkem_param_t param,
                                     const uint8_t *public_key,
                                     uint8_t *ciphertext,
                                     uint8_t *shared_secret_32);
+/**
+ * @brief ML-KEM decaps.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @param ciphertext Ciphertext buffer.
+ * @param shared_secret_32 32-byte shared secret output buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mlkem_decaps(noxtls_mlkem_param_t param,
                                     const uint8_t *public_key,
                                     const uint8_t *secret_key,
@@ -89,9 +128,15 @@ noxtls_return_t noxtls_mlkem_decaps(noxtls_mlkem_param_t param,
                                     uint8_t *shared_secret_32);
 
 /**
- * Deterministic ML-KEM.KeyGen_internal (FIPS 203 Alg. 16) from the 32-byte
+ * @brief Deterministic ML-KEM.KeyGen_internal (FIPS 203 Alg. 16) from the 32-byte
  * seeds d and z. Intended for known-answer tests and key derivation from an
  * externally managed seed.
+ * @param param Algorithm parameter set identifier.
+ * @param d D input.
+ * @param z Z input.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_mlkem_keygen_derand(noxtls_mlkem_param_t param,
                                            const uint8_t *d,
@@ -99,8 +144,14 @@ noxtls_return_t noxtls_mlkem_keygen_derand(noxtls_mlkem_param_t param,
                                            uint8_t *public_key,
                                            uint8_t *secret_key);
 /**
- * Deterministic ML-KEM.Encaps_internal (FIPS 203 Alg. 17) with the 32-byte
+ * @brief Deterministic ML-KEM.Encaps_internal (FIPS 203 Alg. 17) with the 32-byte
  * message m; performs the encapsulation-key modulus check.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param m M input.
+ * @param ciphertext Ciphertext buffer.
+ * @param shared_secret_32 32-byte shared secret output buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_mlkem_encaps_derand(noxtls_mlkem_param_t param,
                                            const uint8_t *public_key,
@@ -149,12 +200,27 @@ noxtls_return_t noxtls_mlkem_decaps_ex(noxtls_mlkem_param_t param,
                                        const uint8_t *ciphertext,
                                        uint32_t ciphertext_len,
                                        uint8_t *shared_secret_32);
-/** FIPS 203 §7.2 encapsulation-key modulus check (NOXTLS_RETURN_BAD_DATA if invalid). */
+/**
+ * @brief FIPS 203 §7.2 encapsulation-key modulus check (NOXTLS_RETURN_BAD_DATA if invalid).
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mlkem_check_public_key(noxtls_mlkem_param_t param, const uint8_t *public_key);
-/** FIPS 203 §7.3 decapsulation-key hash check (NOXTLS_RETURN_BAD_DATA if invalid). */
+/**
+ * @brief FIPS 203 §7.3 decapsulation-key hash check (NOXTLS_RETURN_BAD_DATA if invalid).
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mlkem_check_secret_key(noxtls_mlkem_param_t param, const uint8_t *secret_key);
 
 /* Test-only deterministic hook for vector conformance harnesses. */
+/**
+ * @brief ML-KEM set test random sequence.
+ * @param bytes Bytes input.
+ * @param byte_len Byte len in bytes.
+ */
 void noxtls_mlkem_set_test_random_sequence(const uint8_t *bytes, uint32_t byte_len);
 
 

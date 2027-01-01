@@ -38,7 +38,7 @@
 *    failure wipes them (not triggerable through the public API).
 *  - noxtls_hkdf_expand(): "never release a partial OKM" only for failures
 *    inside the HMAC loop (not triggerable through the public API).
-*  - noxtls_poly1305_final(), noxtls_chacha20_* , noxtls_aria_final(),
+*  - noxtls_chacha20_* , noxtls_aria_final(),
 *    noxtls_camellia_final(): no wipe and no free/finish API.
 *  - XTS header: "(output is zeroed on failure)" next to key-size / block
 *    cipher errors is ambiguous; key-size errors return before touching output.
@@ -201,6 +201,25 @@ static void test_cmac_final_wipes(void)
 #endif
 }
 
+static void test_poly1305_final_wipes(void)
+{
+#if NOXTLS_FEATURE_CHACHA20_POLY1305
+    static noxtls_poly1305_context_t ctx;
+    uint8_t key[32];
+    uint8_t tag[16];
+    uint32_t len;
+    cs_section("noxtls_poly1305_final wipes the context");
+    (void)memset(key, 0x5A, sizeof(key));
+    for (len = 0U; len <= 40U; len += 20U) {
+        (void)memset(&ctx, 0xA5, sizeof(ctx));
+        CHECK_RC(noxtls_poly1305_init(&ctx, key), NOXTLS_RETURN_SUCCESS);
+        CHECK_RC(noxtls_poly1305_update(&ctx, g_key, len), NOXTLS_RETURN_SUCCESS);
+        CHECK_RC(noxtls_poly1305_final(&ctx, tag), NOXTLS_RETURN_SUCCESS);
+        CHECK(cs_all_zero(&ctx, sizeof(ctx)));
+    }
+#endif
+}
+
 static void test_pbkdf2_failure(void)
 {
 #if NOXTLS_FEATURE_PBKDF2
@@ -286,6 +305,7 @@ int main(void)
     test_drbg_uninstantiate();
     test_cmac_failed_init();
     test_cmac_final_wipes();
+    test_poly1305_final_wipes();
     test_pbkdf2_failure();
     test_unwrap_failure();
     test_aead_failure_output();

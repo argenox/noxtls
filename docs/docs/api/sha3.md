@@ -145,15 +145,13 @@ int main(void)
 noxtls_return_t noxtls_sha3_224_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHA3-224 computation (FIPS 202).
-
-Zeroes the context and selects a rate of 144 bytes and a 28-byte digest. Call it again to reuse the context for another message.
+Initialize SHA3-224
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: SHA-3 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
 
 ### `noxtls_sha3_256_init`
 
@@ -161,15 +159,13 @@ Zeroes the context and selects a rate of 144 bytes and a 28-byte digest. Call it
 noxtls_return_t noxtls_sha3_256_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHA3-256 computation (FIPS 202).
-
-Zeroes the context and selects a rate of 136 bytes and a 32-byte digest. Call it again to reuse the context for another message.
+Initialize SHA3-256
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: SHA-3 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
 
 ### `noxtls_sha3_384_init`
 
@@ -177,15 +173,13 @@ Zeroes the context and selects a rate of 136 bytes and a 32-byte digest. Call it
 noxtls_return_t noxtls_sha3_384_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHA3-384 computation (FIPS 202).
-
-Zeroes the context and selects a rate of 104 bytes and a 48-byte digest. Call it again to reuse the context for another message.
+Initialize SHA3-384
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: SHA-3 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
 
 ### `noxtls_sha3_512_init`
 
@@ -193,15 +187,13 @@ Zeroes the context and selects a rate of 104 bytes and a 48-byte digest. Call it
 noxtls_return_t noxtls_sha3_512_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHA3-512 computation (FIPS 202).
-
-Zeroes the context and selects a rate of 72 bytes and a 64-byte digest. Call it again to reuse the context for another message.
+Initialize SHA3-512
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: SHA-3 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL
 
 ### `noxtls_sha3_update`
 
@@ -209,17 +201,15 @@ Zeroes the context and selects a rate of 72 bytes and a 64-byte digest. Call it 
 noxtls_return_t noxtls_sha3_update(noxtls_sha3_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into a SHA3-224, SHA3-256, SHA3-384 or SHA3-512 computation.
-
-May be called any number of times between one of the noxtls_sha3_NNN_init functions and noxtls_sha3_finish. Input is XORed directly into the Keccak state, so no separate block buffer is kept.
+Update SHA-3 with new data
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by a noxtls_sha3_NNN_init function. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx`: SHA-3 context
+- `data`: Data to update SHA-3 with
+- `len`: Length of data to update SHA-3 with
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero. NOXTLS_RETURN_FAILED if the context was already finished or is not initialised.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL, NOXTLS_RETURN_FAILED if SHA-3 is finalized
 
 ### `noxtls_sha3_finish`
 
@@ -227,16 +217,14 @@ May be called any number of times between one of the noxtls_sha3_NNN_init functi
 noxtls_return_t noxtls_sha3_finish(noxtls_sha3_ctx_t * ctx, uint8_t * hash);
 ```
 
-Apply SHA-3 padding, run the final permutation and write the digest.
-
-The digest length is fixed by the init function: 28, 32, 48 or 64 bytes. The context is marked finished. Initialise it again before reuse.
+Finalize SHA-3 and produce hash Padding is pad10*1 with the domain separation suffix: the suffix (0x06, i.e. bits 01 followed by the first pad bit) is XORed at the current position and 0x80 into the last byte of the rate block.
 
 **Parameters:**
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives the digest (HASH_SHA3_224_OUT_LEN, HASH_SHA3_256_OUT_LEN, HASH_SHA3_384_OUT_LEN or HASH_SHA3_512_OUT_LEN bytes). Caller-allocated. Must not be NULL.
+- `ctx`: SHA-3 context
+- `hash`: Hash to produce
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_FAILED if the context was already finished.
+**Returns:** noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL, NOXTLS_RETURN_FAILED if SHA-3 is finalized
 
 ### `noxtls_shake128_init`
 
@@ -244,15 +232,13 @@ The digest length is fixed by the init function: 28, 32, 48 or 64 bytes. The con
 noxtls_return_t noxtls_shake128_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHAKE128 extendable-output computation (FIPS 202).
-
-Zeroes the context and selects a rate of 168 bytes (128-bit security strength). The call order is init, update (any number of times), final (once), squeeze (any number of times).
+Initialize SHAKE128
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: The SHAKE128 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** The return value
 
 ### `noxtls_shake128_update`
 
@@ -260,15 +246,15 @@ Zeroes the context and selects a rate of 168 bytes (128-bit security strength). 
 noxtls_return_t noxtls_shake128_update(noxtls_sha3_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb input bytes into a SHAKE128 computation.
+Update SHAKE128
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_shake128_init and not yet finalised. Must not be NULL.
-- `data` (in): Input bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx`: The SHAKE128 context
+- `data`: The input data
+- `len`: The length of the input data
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero. NOXTLS_RETURN_FAILED if noxtls_shake128_final was already called or the context is not initialised.
+**Returns:** The return value
 
 ### `noxtls_shake128_final`
 
@@ -276,15 +262,13 @@ Absorb input bytes into a SHAKE128 computation.
 noxtls_return_t noxtls_shake128_final(noxtls_sha3_ctx_t * ctx);
 ```
 
-End the absorb phase of a SHAKE128 computation.
-
-Applies the SHAKE padding and switches the context to the squeeze phase. Calling it again on a finalised context does nothing and returns success.
+Finalize SHAKE128
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_shake128_init. Must not be NULL.
+- `ctx`: The SHAKE128 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** The return value
 
 ### `noxtls_shake128_squeeze`
 
@@ -292,17 +276,15 @@ Applies the SHAKE padding and switches the context to the squeeze phase. Calling
 noxtls_return_t noxtls_shake128_squeeze(noxtls_sha3_ctx_t * ctx, uint8_t * out, uint32_t out_len);
 ```
 
-Read output bytes from a finalised SHAKE128 computation.
-
-Can be called repeatedly. Successive calls continue the same output stream, so two calls for 16 bytes return the same 32 bytes as one call for 32 bytes.
+Squeeze SHAKE128
 
 **Parameters:**
 
-- `ctx` (in, out): Context finalised by noxtls_shake128_final. Must not be NULL.
-- `out` (out): Receives out_len bytes. Caller-allocated. May be NULL only when out_len is 0.
-- `out_len` (in): Number of output bytes to produce. Any length.
+- `ctx`: The SHAKE128 context
+- `out`: The output data
+- `out_len`: The length of the output data
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or out is NULL with out_len non-zero. NOXTLS_RETURN_FAILED if noxtls_shake128_final has not been called.
+**Returns:** The return value
 
 ### `noxtls_shake256_init`
 
@@ -310,15 +292,13 @@ Can be called repeatedly. Successive calls continue the same output stream, so t
 noxtls_return_t noxtls_shake256_init(noxtls_sha3_ctx_t * ctx);
 ```
 
-Start a new SHAKE256 extendable-output computation (FIPS 202).
-
-Zeroes the context and selects a rate of 136 bytes (256-bit security strength). The call order is init, update (any number of times), final (once), squeeze (any number of times).
+Initialize SHAKE256
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated SHA-3 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: The SHAKE256 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** The return value
 
 ### `noxtls_shake256_update`
 
@@ -326,15 +306,15 @@ Zeroes the context and selects a rate of 136 bytes (256-bit security strength). 
 noxtls_return_t noxtls_shake256_update(noxtls_sha3_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb input bytes into a SHAKE256 computation.
+Update SHAKE256
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_shake256_init and not yet finalised. Must not be NULL.
-- `data` (in): Input bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx`: The SHAKE256 context
+- `data`: The input data
+- `len`: The length of the input data
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero. NOXTLS_RETURN_FAILED if noxtls_shake256_final was already called or the context is not initialised.
+**Returns:** The return value
 
 ### `noxtls_shake256_final`
 
@@ -342,15 +322,13 @@ Absorb input bytes into a SHAKE256 computation.
 noxtls_return_t noxtls_shake256_final(noxtls_sha3_ctx_t * ctx);
 ```
 
-End the absorb phase of a SHAKE256 computation.
-
-Applies the SHAKE padding and switches the context to the squeeze phase. Calling it again on a finalised context does nothing and returns success.
+Finalize SHAKE256
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_shake256_init. Must not be NULL.
+- `ctx`: The SHAKE256 context
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** The return value
 
 ### `noxtls_shake256_squeeze`
 
@@ -358,17 +336,15 @@ Applies the SHAKE padding and switches the context to the squeeze phase. Calling
 noxtls_return_t noxtls_shake256_squeeze(noxtls_sha3_ctx_t * ctx, uint8_t * out, uint32_t out_len);
 ```
 
-Read output bytes from a finalised SHAKE256 computation.
-
-Can be called repeatedly. Successive calls continue the same output stream, so two calls for 16 bytes return the same 32 bytes as one call for 32 bytes.
+Squeeze SHAKE256
 
 **Parameters:**
 
-- `ctx` (in, out): Context finalised by noxtls_shake256_final. Must not be NULL.
-- `out` (out): Receives out_len bytes. Caller-allocated. May be NULL only when out_len is 0.
-- `out_len` (in): Number of output bytes to produce. Any length.
+- `ctx`: The SHAKE256 context
+- `out`: The output data
+- `out_len`: The length of the output data
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or out is NULL with out_len non-zero. NOXTLS_RETURN_FAILED if noxtls_shake256_final has not been called.
+**Returns:** The return value
 
 ### `noxtls_sha3_verify`
 
@@ -376,30 +352,39 @@ Can be called repeatedly. Successive calls continue the same output stream, so t
 noxtls_return_t noxtls_sha3_verify(const uint8_t * data, uint32_t len, const uint8_t * expected, noxtls_hash_algos_t algo);
 ```
 
-Hash a buffer with a SHA-3 fixed-length function in one call and compare with an expected digest.
-
-The comparison is constant time (noxtls_ct_equal). The temporary context and digest are zeroed before returning.
-
-**Parameters:**
-
-- `data` (in): Message bytes, len readable bytes. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data.
-- `expected` (in): Expected digest, 28, 32, 48 or 64 readable bytes as selected by algo. Must not be NULL.
-- `algo` (in): NOXTLS_HASH_SHA3_224, NOXTLS_HASH_SHA3_256, NOXTLS_HASH_SHA3_384 or NOXTLS_HASH_SHA3_512.
-
-**Returns:** NOXTLS_RETURN_SUCCESS if the digests are equal. NOXTLS_RETURN_NOT_SUPPORTED if algo names a hash that is not SHA-3. NOXTLS_RETURN_FAILED if the digests differ, algo is unknown or hashing failed.
-
 ### `noxtls_sha3_set_debug`
 
 ```c
 void noxtls_sha3_set_debug(uint8_t lvl);
 ```
 
-Set the debug trace level of the SHA-3 module.
-
-The level is one process-wide variable with no locking. A level above 0 prints internal state (padded blocks, chaining values, digests) through noxtls_debug_printf, so it can expose the data being hashed. Leave it at 0 in production builds.
+Sets Module Debug level
 
 **Parameters:**
 
-- `lvl` (in): 0 disables tracing (default). Any non-zero value enables it.
+- `lvl`: Debug level
+
+### `noxtls_sha3_clone`
+
+```c
+noxtls_return_t noxtls_sha3_clone(noxtls_sha3_ctx_t * dst, const noxtls_sha3_ctx_t * src);
+```
+
+Copy a SHA-3 or SHAKE context, including absorbed data.
+
+### `noxtls_sha3_blocks_accel_port`
+
+```c
+noxtls_return_t noxtls_sha3_blocks_accel_port(noxtls_sha3_ctx_t * ctx, const uint8_t * input, uint32_t block_count);
+```
+
+Optional platform hook: absorb whole rate blocks in hardware.
+
+### `noxtls_keccak_permute_accel_port`
+
+```c
+noxtls_return_t noxtls_keccak_permute_accel_port(uint64_t state[SHA3_STATE_LANES]);
+```
+
+Optional platform hook: run one Keccak-f[1600] permutation in hardware.
 

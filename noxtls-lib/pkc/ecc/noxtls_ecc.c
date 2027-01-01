@@ -38,7 +38,12 @@
 #if defined(_MSC_VER)
 /* MSVC has no weak function attribute. Keep the fallback separately named
  * so a port or regression can supply the strong service hook. */
-void noxtls_ecc_default_yield(void) { }
+/**
+ * @brief ECC default yield.
+ */
+void noxtls_ecc_default_yield(void)
+{
+}
 #if defined(_M_IX86)
 #pragma comment(linker, "/alternatename:_noxtls_ecc_yield=_noxtls_ecc_default_yield")
 #else
@@ -46,19 +51,45 @@ void noxtls_ecc_default_yield(void) { }
 #endif
 #else
 #if defined(__GNUC__) || defined(__clang__)
-void noxtls_ecc_yield(void) __attribute__((weak));
+/**
+ * @brief ECC yield.
+ */
+__attribute__((weak)) void noxtls_ecc_yield(void)
+{
+}
+#else
+/**
+ * @brief ECC yield.
+ */
+void noxtls_ecc_yield(void)
+{
+}
 #endif
-void noxtls_ecc_yield(void) { }
 #endif
 #include "pkc/rsa/noxtls_bignum.h"
 #include "drbg/noxtls_drbg.h"
 #include "pkc/noxtls_pkc_rng.h"
 #include "noxtls_common.h"
 #include "common/noxtls_ct.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 
-/* The read-only P-256 generator table and the low-RAM verify path are windowed algorithms:
- * a ladder-only build (NOXTLS_ECC_POINT_MUL_WINDOW_SIZE < 2) uses neither. */
-#if (NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2) && NOXTLS_ECC_P256_FLASH_PRECOMPUTE
+/* Dedicated secp256r1 scalar multiplication (NOXTLS_ECC_P256_FAST, noxtls_ecc_p256_fast.h).
+ * The generic arithmetic switch and a build without the curve disable it. */
+#if NOXTLS_ECC_P256_FAST && NOXTLS_ECC_ENABLE_SECP256R1 && \
+    !(defined(NOXTLS_P256_GENERIC_ARITHMETIC) && NOXTLS_P256_GENERIC_ARITHMETIC)
+#define ECC_P256_USE_FAST 1
+#else
+#define ECC_P256_USE_FAST 0
+#endif
+
+/* The read-only P-256 generator table and the low-RAM verify path of the byte-oriented
+ * P-256 code are windowed algorithms: a ladder-only build
+ * (NOXTLS_ECC_POINT_MUL_WINDOW_SIZE < 2) uses neither. With the dedicated limb code every
+ * secp256r1 scalar multiplication is served there (it has its own generator table), so
+ * the byte-oriented comb code and its table are not built. */
+#if (NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2) && NOXTLS_ECC_P256_FLASH_PRECOMPUTE && !ECC_P256_USE_FAST
 #define ECC_P256_USE_FLASH_TABLE 1
 #else
 #define ECC_P256_USE_FLASH_TABLE 0
@@ -94,11 +125,21 @@ void noxtls_ecc_yield(void) { }
  * Test applications may override this with a monotonic microsecond timer.
  * The default keeps NoxTLS portable and adds no timing dependency to products.
  */
+/**
+ * @brief ECC diagnostic time us.
+ * @return Computed result or status value.
+ */
 NOXTLS_ECC_DIAG_WEAK uint64_t noxtls_ecc_diagnostic_time_us(void)
 {
     return 0U;
 }
 
+/**
+ * @internal
+ * @brief ECC diagnostic elapsed us.
+ * @param start_us Start us parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t noxtls_ecc_diagnostic_elapsed_us(uint64_t start_us)
 {
     const uint64_t end_us = noxtls_ecc_diagnostic_time_us();
@@ -145,26 +186,19 @@ volatile uint32_t noxtls_ecc_keyinit_last_stage = 0U;
 #define NOXTLS_ECC_KEYGEN_MAX_ATTEMPTS  64U
 #endif
 
-/**
- * @brief Point multiply acceleration port
- *
- * @param result The result
- * @param scalar The scalar
- * @param point The point
- * @param curve The curve
- */
 #include "noxtls_ecc_accel_port.h"
 static int ecc_curve_is_secp256r1(const ecc_curve_params_t *curve);
 static int ecc_modulus_is_secp256r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp384r1(const uint8_t *p, uint32_t size);
 static int ecc_modulus_is_secp521r1(const uint8_t *p, uint32_t size);
 static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, uint32_t size, uint32_t field);
-static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size, uint8_t *tmp);
+static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size, uint8_t *tmp2n);
 #define ECC_FE_P384 1U
 #define ECC_FE_P521 2U
 
 /* Modular inverse for prime field using Fermat: a^(p-2) mod p */
 /**
+ * @internal
  * @brief Modular inverse for prime field using Fermat: a^(p-2) mod p
  *
  * @param result Result of the modular inverse
@@ -206,9 +240,14 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
      * reduction or the verification product must never be mistaken for a
      * valid inverse (or for a non-invertible input). Constant-time mod/inv (NX-B26). */
     scratch.one[size - 1U] = 0x01U;
-    if((ecc_modulus_is_secp256r1(p, size) != 0) ||
-       (ecc_modulus_is_secp384r1(p, size) != 0) ||
-       (ecc_modulus_is_secp521r1(p, size) != 0)) {
+    int fast_field = ecc_modulus_is_secp256r1(p, size);
+    if(fast_field == 0) {
+        fast_field = ecc_modulus_is_secp384r1(p, size);
+    }
+    if(fast_field == 0) {
+        fast_field = ecc_modulus_is_secp521r1(p, size);
+    }
+    if(fast_field != 0) {
         rc = ecc_mul_mod(scratch.a_mod, a, scratch.one, p, size, scratch.prod);
     } else {
         rc = noxtls_bn_mod_ct(scratch.a_mod, a, size, p, size);
@@ -238,8 +277,10 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
         }
         if(inverse_rc == NOXTLS_RETURN_SUCCESS) {
             rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
-            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
-                verified = 1;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0) {
+                    verified = 1;
+                }
             }
         }
     }
@@ -250,8 +291,10 @@ static noxtls_return_t ecc_mod_inv_prime(uint8_t *result,
         if(rc == NOXTLS_RETURN_SUCCESS) {
             rc = ecc_mul_mod(scratch.check, scratch.a_mod, result, p, size, scratch.prod);
         }
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0)) {
-            verified = 1;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_equal(scratch.check, scratch.one, (size_t)size) != 0) {
+                verified = 1;
+            }
         }
     }
 
@@ -311,6 +354,7 @@ int noxtls_ecc_point_mul_window_size(void)
 
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
 /**
+ * @internal
  * @brief Get the point multiplication window size for the curve
  *
  * @param[in] curve The curve
@@ -334,17 +378,12 @@ static uint32_t ecc_point_mul_window_size_for_curve(const ecc_curve_params_t *cu
 }
 #endif
 
-/**
- * @brief Initialize ECC curve parameters
- *
- * @param curve ECC curve parameters
- * @param curve_type Curve type
- * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if curve is NULL
- */
-
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE > 0
 /**
+ * @internal
  * @brief Table length for a window width (Rule 12.2: shift count bounded).
+ * @param w W parameter.
+ * @return Computed result or status value.
  */
 static uint32_t ecc_window_table_len(uint32_t w)
 {
@@ -368,6 +407,45 @@ static uint32_t ecc_window_table_len(uint32_t w)
  * FIPS 186-4). Keys and noxtls_ecc_curve_init() point at these constants; nothing is copied
  * to the heap. A curve disabled with NOXTLS_ECC_ENABLE_<curve>=0 is not linked.
  * ------------------------------------------------------------------------------------------ */
+/* Explicit trailing-zero initializers for ecc_point_t coordinate arrays of length
+ * ECC_MAX_KEY_SIZE (MISRA C:2025 Rule 9.3: no partial array initialization). */
+#if ECC_MAX_KEY_SIZE >= 66U
+#define ECC_PAD_FROM_64 , 0x00U, 0x00U
+#else
+#define ECC_PAD_FROM_64
+#endif
+#if ECC_MAX_KEY_SIZE >= 64U
+#define ECC_PAD_FROM_48 \
+    , 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U \
+    , 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U \
+    ECC_PAD_FROM_64
+#else
+#define ECC_PAD_FROM_48
+#endif
+#if ECC_MAX_KEY_SIZE >= 48U
+#define ECC_PAD_FROM_32 \
+    , 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U \
+    , 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U \
+    ECC_PAD_FROM_48
+#else
+#define ECC_PAD_FROM_32
+#endif
+#if ECC_MAX_KEY_SIZE >= 32U
+#define ECC_PAD_FROM_29 , 0x00U, 0x00U, 0x00U ECC_PAD_FROM_32
+#else
+#define ECC_PAD_FROM_29
+#endif
+#if ECC_MAX_KEY_SIZE >= 29U
+#define ECC_PAD_FROM_28 , 0x00U ECC_PAD_FROM_29
+#else
+#define ECC_PAD_FROM_28
+#endif
+#if ECC_MAX_KEY_SIZE >= 28U
+#define ECC_PAD_FROM_24 , 0x00U, 0x00U, 0x00U, 0x00U ECC_PAD_FROM_28
+#else
+#define ECC_PAD_FROM_24
+#endif
+
 #if NOXTLS_ECC_ENABLE_SECP192R1
 static const uint8_t s_ecc_secp192r1_p[24] = {
     0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
@@ -391,10 +469,12 @@ static const ecc_curve_params_t s_ecc_curve_secp192r1 = {
         {
             0x18U, 0x8DU, 0xA8U, 0x0EU, 0xB0U, 0x30U, 0x90U, 0xF6U, 0x7CU, 0xBFU, 0x20U, 0xEBU,
             0x43U, 0xA1U, 0x88U, 0x00U, 0xF4U, 0xFFU, 0x0AU, 0xFDU, 0x82U, 0xFFU, 0x10U, 0x12U
+            ECC_PAD_FROM_24
         },
         {
             0x07U, 0x19U, 0x2BU, 0x95U, 0xFFU, 0xC8U, 0xDAU, 0x78U, 0x63U, 0x10U, 0x11U, 0xEDU,
             0x6BU, 0x24U, 0xCDU, 0xD5U, 0x73U, 0xF9U, 0x77U, 0xA1U, 0x1EU, 0x79U, 0x48U, 0x11U
+            ECC_PAD_FROM_24
         },
         24U
     },
@@ -430,11 +510,13 @@ static const ecc_curve_params_t s_ecc_curve_secp224r1 = {
             0xB7U, 0x0EU, 0x0CU, 0xBDU, 0x6BU, 0xB4U, 0xBFU, 0x7FU, 0x32U, 0x13U, 0x90U, 0xB9U,
             0x4AU, 0x03U, 0xC1U, 0xD3U, 0x56U, 0xC2U, 0x11U, 0x22U, 0x34U, 0x32U, 0x80U, 0xD6U,
             0x11U, 0x5CU, 0x1DU, 0x21U
+            ECC_PAD_FROM_28
         },
         {
             0xBDU, 0x37U, 0x63U, 0x88U, 0xB5U, 0xF7U, 0x23U, 0xFBU, 0x4CU, 0x22U, 0xDFU, 0xE6U,
             0xCDU, 0x43U, 0x75U, 0xA0U, 0x5AU, 0x07U, 0x47U, 0x64U, 0x44U, 0xD5U, 0x81U, 0x99U,
             0x85U, 0x00U, 0x7EU, 0x34U
+            ECC_PAD_FROM_28
         },
         28U
     },
@@ -470,11 +552,13 @@ static const ecc_curve_params_t s_ecc_curve_secp256r1 = {
             0x6BU, 0x17U, 0xD1U, 0xF2U, 0xE1U, 0x2CU, 0x42U, 0x47U, 0xF8U, 0xBCU, 0xE6U, 0xE5U,
             0x63U, 0xA4U, 0x40U, 0xF2U, 0x77U, 0x03U, 0x7DU, 0x81U, 0x2DU, 0xEBU, 0x33U, 0xA0U,
             0xF4U, 0xA1U, 0x39U, 0x45U, 0xD8U, 0x98U, 0xC2U, 0x96U
+            ECC_PAD_FROM_32
         },
         {
             0x4FU, 0xE3U, 0x42U, 0xE2U, 0xFEU, 0x1AU, 0x7FU, 0x9BU, 0x8EU, 0xE7U, 0xEBU, 0x4AU,
             0x7CU, 0x0FU, 0x9EU, 0x16U, 0x2BU, 0xCEU, 0x33U, 0x57U, 0x6BU, 0x31U, 0x5EU, 0xCEU,
             0xCBU, 0xB6U, 0x40U, 0x68U, 0x37U, 0xBFU, 0x51U, 0xF5U
+            ECC_PAD_FROM_32
         },
         32U
     },
@@ -515,12 +599,14 @@ static const ecc_curve_params_t s_ecc_curve_secp384r1 = {
             0xF3U, 0x20U, 0xADU, 0x74U, 0x6EU, 0x1DU, 0x3BU, 0x62U, 0x8BU, 0xA7U, 0x9BU, 0x98U,
             0x59U, 0xF7U, 0x41U, 0xE0U, 0x82U, 0x54U, 0x2AU, 0x38U, 0x55U, 0x02U, 0xF2U, 0x5DU,
             0xBFU, 0x55U, 0x29U, 0x6CU, 0x3AU, 0x54U, 0x5EU, 0x38U, 0x72U, 0x76U, 0x0AU, 0xB7U
+            ECC_PAD_FROM_48
         },
         {
             0x36U, 0x17U, 0xDEU, 0x4AU, 0x96U, 0x26U, 0x2CU, 0x6FU, 0x5DU, 0x9EU, 0x98U, 0xBFU,
             0x92U, 0x92U, 0xDCU, 0x29U, 0xF8U, 0xF4U, 0x1DU, 0xBDU, 0x28U, 0x9AU, 0x14U, 0x7CU,
             0xE9U, 0xDAU, 0x31U, 0x13U, 0xB5U, 0xF0U, 0xB8U, 0xC0U, 0x0AU, 0x60U, 0xB1U, 0xCEU,
             0x1DU, 0x7EU, 0x81U, 0x9DU, 0x7AU, 0x43U, 0x1DU, 0x7CU, 0x90U, 0xEAU, 0x0EU, 0x5FU
+            ECC_PAD_FROM_48
         },
         48U
     },
@@ -614,11 +700,13 @@ static const ecc_curve_params_t s_ecc_curve_brainpoolP256r1 = {
             0x8BU, 0xD2U, 0xAEU, 0xB9U, 0xCBU, 0x7EU, 0x57U, 0xCBU, 0x2CU, 0x4BU, 0x48U, 0x2FU,
             0xFCU, 0x81U, 0xB7U, 0xAFU, 0xB9U, 0xDEU, 0x27U, 0xE1U, 0xE3U, 0xBDU, 0x23U, 0xC2U,
             0x3AU, 0x44U, 0x53U, 0xBDU, 0x9AU, 0xCEU, 0x32U, 0x62U
+            ECC_PAD_FROM_32
         },
         {
             0x54U, 0x7EU, 0xF8U, 0x35U, 0xC3U, 0xDAU, 0xC4U, 0xFDU, 0x97U, 0xF8U, 0x46U, 0x1AU,
             0x14U, 0x61U, 0x1DU, 0xC9U, 0xC2U, 0x77U, 0x45U, 0x13U, 0x2DU, 0xEDU, 0x8EU, 0x54U,
             0x5CU, 0x1DU, 0x54U, 0xC7U, 0x2FU, 0x04U, 0x69U, 0x97U
+            ECC_PAD_FROM_32
         },
         32U
     },
@@ -659,12 +747,14 @@ static const ecc_curve_params_t s_ecc_curve_brainpoolP384r1 = {
             0xB7U, 0xC1U, 0x3FU, 0x6BU, 0x88U, 0x47U, 0xA3U, 0xE7U, 0x7EU, 0xF1U, 0x4FU, 0xE3U,
             0xDBU, 0x7FU, 0xCAU, 0xFEU, 0x0CU, 0xBDU, 0x10U, 0xE8U, 0xE8U, 0x26U, 0xE0U, 0x34U,
             0x36U, 0xD6U, 0x46U, 0xAAU, 0xEFU, 0x87U, 0xB2U, 0xE2U, 0x47U, 0xD4U, 0xAFU, 0x1EU
+            ECC_PAD_FROM_48
         },
         {
             0x8AU, 0xBEU, 0x1DU, 0x75U, 0x20U, 0xF9U, 0xC2U, 0xA4U, 0x5CU, 0xB1U, 0xEBU, 0x8EU,
             0x95U, 0xCFU, 0xD5U, 0x52U, 0x62U, 0xB7U, 0x0BU, 0x29U, 0xFEU, 0xECU, 0x58U, 0x64U,
             0xE1U, 0x9CU, 0x05U, 0x4FU, 0xF9U, 0x91U, 0x29U, 0x28U, 0x0EU, 0x46U, 0x46U, 0x21U,
             0x77U, 0x91U, 0x81U, 0x11U, 0x42U, 0x82U, 0x03U, 0x41U, 0x26U, 0x3CU, 0x53U, 0x15U
+            ECC_PAD_FROM_48
         },
         48U
     },
@@ -715,6 +805,7 @@ static const ecc_curve_params_t s_ecc_curve_brainpoolP512r1 = {
             0xE2U, 0xD0U, 0xD4U, 0x8DU, 0x50U, 0xD1U, 0x68U, 0x7BU, 0x93U, 0xB9U, 0x7DU, 0x5FU,
             0x7CU, 0x6DU, 0x50U, 0x47U, 0x40U, 0x6AU, 0x5EU, 0x68U, 0x8BU, 0x35U, 0x22U, 0x09U,
             0xBCU, 0xB9U, 0xF8U, 0x22U
+            ECC_PAD_FROM_64
         },
         {
             0x7DU, 0xDEU, 0x38U, 0x5DU, 0x56U, 0x63U, 0x32U, 0xECU, 0xC0U, 0xEAU, 0xBFU, 0xA9U,
@@ -723,6 +814,7 @@ static const ecc_curve_params_t s_ecc_curve_brainpoolP512r1 = {
             0x4AU, 0x5FU, 0x48U, 0x5EU, 0x5BU, 0xCAU, 0x4BU, 0xD8U, 0x8AU, 0x27U, 0x63U, 0xAEU,
             0xD1U, 0xCAU, 0x2BU, 0x2FU, 0xA8U, 0xF0U, 0x54U, 0x06U, 0x78U, 0xCDU, 0x1EU, 0x0FU,
             0x3AU, 0xD8U, 0x08U, 0x92U
+            ECC_PAD_FROM_64
         },
         64U
     },
@@ -753,10 +845,12 @@ static const ecc_curve_params_t s_ecc_curve_secp192k1 = {
         {
             0xDBU, 0x4FU, 0xF1U, 0x0EU, 0xC0U, 0x57U, 0xE9U, 0xAEU, 0x26U, 0xB0U, 0x7DU, 0x02U,
             0x80U, 0xB7U, 0xF4U, 0x34U, 0x1DU, 0xA5U, 0xD1U, 0xB1U, 0xEAU, 0xE0U, 0x6CU, 0x7DU
+            ECC_PAD_FROM_24
         },
         {
             0x9BU, 0x2FU, 0x2FU, 0x6DU, 0x9CU, 0x56U, 0x28U, 0xA7U, 0x84U, 0x41U, 0x63U, 0xD0U,
             0x15U, 0xBEU, 0x86U, 0x34U, 0x40U, 0x82U, 0xAAU, 0x88U, 0xD9U, 0x5EU, 0x2FU, 0x9DU
+            ECC_PAD_FROM_24
         },
         24U
     },
@@ -792,11 +886,13 @@ static const ecc_curve_params_t s_ecc_curve_secp224k1 = {
             0xA1U, 0x45U, 0x5BU, 0x33U, 0x4DU, 0xF0U, 0x99U, 0xDFU, 0x30U, 0xFCU, 0x28U, 0xA1U,
             0x69U, 0xA4U, 0x67U, 0xE9U, 0xE4U, 0x70U, 0x75U, 0xA9U, 0x0FU, 0x7EU, 0x65U, 0x0EU,
             0xB6U, 0xB7U, 0xA4U, 0x5CU
+            ECC_PAD_FROM_28
         },
         {
             0x7EU, 0x08U, 0x9FU, 0xEDU, 0x7FU, 0xBAU, 0x34U, 0x42U, 0x82U, 0xCAU, 0xFBU, 0xD6U,
             0xF7U, 0xE3U, 0x19U, 0xF7U, 0xC0U, 0xB0U, 0xBDU, 0x59U, 0xE2U, 0xCAU, 0x4BU, 0xDBU,
             0x55U, 0x6DU, 0x61U, 0xA5U
+            ECC_PAD_FROM_28
         },
         28U
     },
@@ -832,11 +928,13 @@ static const ecc_curve_params_t s_ecc_curve_secp256k1 = {
             0x79U, 0xBEU, 0x66U, 0x7EU, 0xF9U, 0xDCU, 0xBBU, 0xACU, 0x55U, 0xA0U, 0x62U, 0x95U,
             0xCEU, 0x87U, 0x0BU, 0x07U, 0x02U, 0x9BU, 0xFCU, 0xDBU, 0x2DU, 0xCEU, 0x28U, 0xD9U,
             0x59U, 0xF2U, 0x81U, 0x5BU, 0x16U, 0xF8U, 0x17U, 0x98U
+            ECC_PAD_FROM_32
         },
         {
             0x48U, 0x3AU, 0xDAU, 0x77U, 0x26U, 0xA3U, 0xC4U, 0x65U, 0x5DU, 0xA4U, 0xFBU, 0xFCU,
             0x0EU, 0x11U, 0x08U, 0xA8U, 0xFDU, 0x17U, 0xB4U, 0x48U, 0xA6U, 0x85U, 0x54U, 0x19U,
             0x9CU, 0x47U, 0xD0U, 0x8FU, 0xFBU, 0x10U, 0xD4U, 0xB8U
+            ECC_PAD_FROM_32
         },
         32U
     },
@@ -1005,6 +1103,7 @@ noxtls_return_t noxtls_ecc_point_init(ecc_point_t *point, uint32_t size)
 }
 
 /**
+ * @internal
  * @brief Check if point is at infinity (zero point)
  *
  * @param[in] point The point.
@@ -1024,6 +1123,7 @@ static int ecc_point_is_infinity(const ecc_point_t *point, uint32_t size)
 }
 
 /**
+ * @internal
  * @brief Check if Jacobian point is identity (Z=0)
  *
  * @param J Jacobian point
@@ -1036,6 +1136,7 @@ static int ecc_jpoint_is_infinity(const ecc_jpoint_t *J, uint32_t size)
 }
 
 /**
+ * @internal
  * @brief Check if two points are equal
  *
  * @param p1 First point
@@ -1048,17 +1149,15 @@ static int ecc_point_equal(const ecc_point_t *p1, const ecc_point_t *p2, uint32_
     /* Both coordinates are always compared in full, in constant time. */
     int x_eq = noxtls_ct_equal(p1->x, p2->x, (size_t)size);
     int y_eq = noxtls_ct_equal(p1->y, p2->y, (size_t)size);
-    return ((x_eq & y_eq) != 0) ? 1 : 0;
+    return (((uint32_t)x_eq & (uint32_t)y_eq) != 0U) ? 1 : 0;
 }
 
 /**
+ * @internal
  * @brief Constant-time conditional copy: out = b ? src1 : src2 (byte-wise, no branches on b)
  *
- * @param out Output buffer
- * @param src1 Source buffer 1
- * @param src2 Source buffer 2
- * @param len Length of the buffers
- * @param b Condition
+ * @param v V parameter.
+ * @return Computed result or status value.
  */
 static uint32_t ecc_ct_barrier_u32(uint32_t v)
 {
@@ -1071,7 +1170,13 @@ static uint32_t ecc_ct_barrier_u32(uint32_t v)
 #endif
 }
 
-/** Return 1 iff all @p len bytes of @p buf are zero, 0 otherwise (branchless). */
+/**
+ * @internal
+ * @brief Return 1 iff all @p len bytes of @p buf are zero, 0 otherwise (branchless).
+ * @param buf Buf input.
+ * @param len Length in bytes or elements.
+ * @return Computed result or status value.
+ */
 static uint8_t ecc_ct_is_zero_bytes(const uint8_t *buf, uint32_t len)
 {
     uint32_t acc = 0U;
@@ -1083,17 +1188,35 @@ static uint8_t ecc_ct_is_zero_bytes(const uint8_t *buf, uint32_t len)
     return (uint8_t)ecc_ct_barrier_u32(1U ^ ((acc | (0U - acc)) >> 31U));
 }
 
+/**
+ * @internal
+ * @brief ECC cond select.
+ * @param out Output buffer or value.
+ * @param src1 Src1 input.
+ * @param src2 Src2 input.
+ * @param len Length in bytes or elements.
+ * @param b B parameter.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static void ecc_cond_select(uint8_t *out, const uint8_t *src1, const uint8_t *src2, uint32_t len, uint8_t b)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t mask = (uint8_t)ecc_ct_barrier_u32(0U - (uint32_t)(b & 1U));
+    uint8_t mask = (uint8_t)ecc_ct_barrier_u32(0U - ((uint32_t)b & 1U));
     uint32_t i = 0U;
     for(i = 0U; i < len; i += 1U) {
         out[i] = (uint8_t)(src2[i] ^ (mask & (src1[i] ^ src2[i])));
     }
 }
 
+/**
+ * @internal
+ * @brief ECC Jacobian point cond select.
+ * @param out Output buffer or value.
+ * @param src1 Src1 input.
+ * @param src2 Src2 input.
+ * @param size Size in bytes or limbs.
+ * @param b B parameter.
+ */
 static void ecc_jpoint_cond_select(ecc_jpoint_t *out,
                                    const ecc_jpoint_t *src1,
                                    const ecc_jpoint_t *src2,
@@ -1106,7 +1229,14 @@ static void ecc_jpoint_cond_select(ecc_jpoint_t *out,
     out->size = size;
 }
 
-/** Get bit at bit_index (0 = MSB of scalar[0]) from big-endian scalar. */
+/**
+ * @internal
+ * @brief Get bit at bit_index (0 = MSB of scalar[0]) from big-endian scalar.
+ * @param scalar Scalar value buffer.
+ * @param size_bytes Size bytes in bytes.
+ * @param bit_index Bit index.
+ * @return Computed result or status value.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static uint8_t ecc_scalar_getbit(const uint8_t *scalar, uint32_t size_bytes, uint32_t bit_index)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
@@ -1116,13 +1246,24 @@ static uint8_t ecc_scalar_getbit(const uint8_t *scalar, uint32_t size_bytes, uin
     };
     uint32_t byte_idx = (uint32_t)(bit_index >> 3U);
     uint32_t bit_in_byte = (uint32_t)(bit_index & 7U);
-    if(byte_idx >= size_bytes) { return 0; }
+    if(byte_idx >= size_bytes) {
+        return 0;
+    }
     return (((uint32_t)scalar[byte_idx] & (uint32_t)s_msb_masks[bit_in_byte]) != 0U) ? 1U : 0U;
 }
 
 /** Extract a big-endian digit from bit range [start_bit, start_bit + width). */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE > 0
+/**
+ * @internal
+ * @brief ECC scalar digit range.
+ * @param scalar Scalar value buffer.
+ * @param size_bytes Size bytes in bytes.
+ * @param start_bit Start bit parameter.
+ * @param width Width parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ecc_scalar_digit_range(const uint8_t *scalar,
                                        uint32_t size_bytes,
                                        uint32_t start_bit,
@@ -1165,6 +1306,7 @@ static const uint32_t s_p256_prime_words[8] = {
 
 
 /**
+ * @internal
  * @brief Check if the modulus is P-256
  *
  * @param p The modulus
@@ -1191,6 +1333,7 @@ static int ecc_modulus_is_secp256r1(const uint8_t *p, uint32_t size)
 }
 
 /**
+ * @internal
  * @brief Check if the curve is P-256
  *
  * @param curve The curve
@@ -1227,6 +1370,7 @@ static int ecc_curve_is_secp256r1(const ecc_curve_params_t *curve)
 }
 
 /**
+ * @internal
  * @brief Erase @p count 32-bit words (volatile stores the compiler cannot drop).
  *
  * Word-wide counterpart of noxtls_secure_zero() for the per-call field and
@@ -1246,6 +1390,7 @@ static void ecc_wipe_u32(uint32_t *w, uint32_t count)
 }
 
 /**
+ * @internal
  * @brief Convert big-endian words to 32-bit words
  *
  * @param out The output buffer
@@ -1265,6 +1410,7 @@ static void p256_words_from_be(uint32_t *out, const uint8_t *in)
 }
 
 /**
+ * @internal
  * @brief Convert 32-bit words to big-endian bytes
  *
  * @param out The output buffer
@@ -1285,7 +1431,11 @@ static void p256_words_to_be(uint8_t *out, const uint32_t *in)
 }
 
 /**
+ * @internal
  * @brief Branchless P-256 modular addition: out = (a + b) mod p (NX-B26)
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
  */
 static void p256_words_add_mod(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
@@ -1318,7 +1468,11 @@ static void p256_words_add_mod(uint32_t *out, const uint32_t *a, const uint32_t 
 }
 
 /**
+ * @internal
  * @brief Branchless P-256 modular subtraction: out = (a - b) mod p (NX-B26)
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
  */
 static void p256_words_sub_mod(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
@@ -1348,7 +1502,11 @@ static void p256_words_sub_mod(uint32_t *out, const uint32_t *a, const uint32_t 
 }
 
 /**
+ * @internal
  * @brief Branchless 256x256->512-bit schoolbook multiply (NX-B26)
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
  */
 static void p256_mul_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
@@ -1369,10 +1527,13 @@ static void p256_mul_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
 }
 
 /**
+ * @internal
  * @brief Fixed-schedule branchless NIST P-256 Solinas reduction (NX-B26)
  *
  * Reduces 512-bit little-endian @p in[0..15] modulo p = 2^256 - 2^224 + 2^192 + 2^96 - 1
  * with zero data-dependent branches, loops, or divisions.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
  */
 static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 {
@@ -1411,9 +1572,11 @@ static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 
     /* Pass 1 carry propagation (carry in [-5, +7]). */
     for(i = 0U; i < 8U; i += 1U) {
-        uint64_t shifted = (uint64_t)(t[i] + carry) + bias;
+        int64_t sum = t[i] + carry;
+        uint64_t shifted = (uint64_t)sum + bias;
+        uint64_t high = shifted >> 32U;
         w[i] = (uint32_t)shifted;
-        carry = (int64_t)(shifted >> 32U) - 16LL;
+        carry = (int64_t)high - 16LL;
     }
 
     /* Fold carry * 2^256 == carry * (2^224 - 2^192 - 2^96 + 1) mod p.
@@ -1429,9 +1592,11 @@ static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 
     carry2 = 0;
     for(i = 0U; i < 8U; i += 1U) {
-        uint64_t shifted = (uint64_t)(t[i] + carry2) + bias;
+        int64_t sum = t[i] + carry2;
+        uint64_t shifted = (uint64_t)sum + bias;
+        uint64_t high = shifted >> 32U;
         w2[i] = (uint32_t)shifted;
-        carry2 = (int64_t)(shifted >> 32U) - 16LL;
+        carry2 = (int64_t)high - 16LL;
     }
 
     /* If carry2 < 0 (-p < S1 < 0): add p once so result is in (0, p). */
@@ -1467,6 +1632,7 @@ static void p256_reduce_words(uint32_t *out, const uint32_t *in)
 }
 
 /**
+ * @internal
  * @brief Add two field elements
  *
  * @param out The output buffer
@@ -1486,6 +1652,7 @@ static void p256_fe_add(uint8_t *out, const uint8_t *a, const uint8_t *b)
 }
 
 /**
+ * @internal
  * @brief Subtract two field elements
  *
  * @param out The output buffer
@@ -1505,6 +1672,7 @@ static void p256_fe_sub(uint8_t *out, const uint8_t *a, const uint8_t *b)
 }
 
 /**
+ * @internal
  * @brief Multiply two field elements
  *
  * @param out The output buffer
@@ -1535,7 +1703,9 @@ static void p256_fe_mul(uint8_t *out, const uint8_t *a, const uint8_t *b)
     ecc_wipe_u32(rw, 8U);
 }
 
+#if !ECC_P256_USE_FAST   /* helpers of the byte-oriented P-256 point formulas */
 /**
+ * @internal
  * @brief Square a field element
  *
  * @param out The output buffer
@@ -1547,6 +1717,7 @@ static void p256_fe_sqr(uint8_t *out, const uint8_t *a)
 }
 
 /**
+ * @internal
  * @brief Double a field element
  *
  * @param out The output buffer
@@ -1558,6 +1729,7 @@ static void p256_fe_double(uint8_t *out, const uint8_t *a)
 }
 
 /**
+ * @internal
  * @brief Triple a field element
  *
  * @param out The output buffer
@@ -1572,6 +1744,7 @@ static void p256_fe_triple(uint8_t *out, const uint8_t *a)
 }
 
 /**
+ * @internal
  * @brief Quadruple a field element
  *
  * @param out The output buffer
@@ -1586,6 +1759,7 @@ static void p256_fe_quad(uint8_t *out, const uint8_t *a)
 }
 
 /**
+ * @internal
  * @brief Octuple a field element
  *
  * @param out The output buffer
@@ -1600,14 +1774,16 @@ static void p256_fe_oct(uint8_t *out, const uint8_t *a)
     p256_fe_double(four, twice);
     p256_fe_double(out, four);
 }
+#endif /* !ECC_P256_USE_FAST */
 
 /* Fixed-size 256-bit multiply (BE bytes) -> 512-bit product (BE bytes), no heap allocation. */
 /**
+ * @internal
  * @brief Multiply two 256-bit field elements
  *
- * @param out The output buffer
- * @param a The first field element
- * @param b The second field element
+ * @param out64 Out64 output buffer.
+ * @param a32 A32 input.
+ * @param b32 B32 input.
  */
 static void ecc_mul_256_to_512(uint8_t *out64, const uint8_t *a32, const uint8_t *b32)
 {
@@ -1674,6 +1850,7 @@ static void ecc_mul_256_to_512(uint8_t *out64, const uint8_t *a32, const uint8_t
 #define P521_TOP_MASK   0x1FFU /* bits 512..520 of limb 16 */
 
 /**
+ * @internal
  * @brief Check if the modulus is P-521 (2^521 - 1, 66 octets big-endian)
  *
  * @param p The modulus (public)
@@ -1702,7 +1879,10 @@ static int ecc_modulus_is_secp521r1(const uint8_t *p, uint32_t size)
 }
 
 /**
+ * @internal
  * @brief Load a 66-octet big-endian value into 17 little-endian 32-bit limbs
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
  */
 static void p521_limbs_from_be(uint32_t out[P521_FE_LIMBS], const uint8_t in[P521_FE_BYTES])
 {
@@ -1718,6 +1898,7 @@ static void p521_limbs_from_be(uint32_t out[P521_FE_LIMBS], const uint8_t in[P52
 }
 
 /**
+ * @internal
  * @brief out = a * b mod (2^521 - 1), canonical, for any 66-octet operands (also >= p).
  *
  * @param out Output, 66 octets big-endian (may alias @p a or @p b)
@@ -1818,7 +1999,9 @@ static void p521_fe_mul(uint8_t *out, const uint8_t *a, const uint8_t *b)
 #define P384_FE_LIMBS   12U
 #define P384_PROD_LIMBS 24U
 /* Bias making every carry-propagation input non-negative (|word sum| < 2^37). */
-#define P384_CARRY_BIAS ((int64_t)1 << 40)
+#define P384_CARRY_BIAS ((int64_t)((uint64_t)1U << 40U))
+/** P384_CARRY_BIAS divided by 2^32. */
+#define P384_CARRY_BIAS_HIGH ((int64_t)((uint64_t)1U << 8U))
 
 static const uint8_t s_p384_prime_be[P384_FE_BYTES] = {
     0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
@@ -1833,6 +2016,7 @@ static const uint32_t s_p384_prime_words[P384_FE_LIMBS] = {
 };
 
 /**
+ * @internal
  * @brief Check if the modulus is P-384 (48 octets big-endian)
  *
  * @param p The modulus (public)
@@ -1858,7 +2042,79 @@ static int ecc_modulus_is_secp384r1(const uint8_t *p, uint32_t size)
 #endif
 }
 
-/** Load a 48-octet big-endian value into 12 little-endian 32-bit limbs. */
+/* Dedicated secp384r1 scalar multiplication (NOXTLS_ECC_P384_FAST). The generic
+ * arithmetic switch and a build without the curve disable it. */
+#if NOXTLS_ECC_P384_FAST && NOXTLS_ECC_ENABLE_SECP384R1 && \
+    !(defined(NOXTLS_P384_GENERIC_ARITHMETIC) && NOXTLS_P384_GENERIC_ARITHMETIC)
+#define ECC_P384_USE_FAST 1
+#else
+#define ECC_P384_USE_FAST 0
+#endif
+
+#if ECC_P384_USE_FAST
+#include "noxtls_ecc_p384_fast.h"
+#if NOXTLS_ECC_P384_FLASH_PRECOMPUTE && \
+    ((defined(NOXTLS_NRF52840_CC310_ECC) && NOXTLS_NRF52840_CC310_ECC) || \
+     (defined(NOXTLS_NRF53_CC312_P256_ACCEL) && NOXTLS_NRF53_CC312_P256_ACCEL))
+/**
+ * @brief ECC P-384 comb g table.
+ * @param comb_w Comb w parameter.
+ * @param comb_d Comb d parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
+const uint32_t *noxtls_ecc_p384_comb_g_table(uint32_t *comb_w, uint32_t *comb_d)
+{
+    if(comb_w != NULL) {
+        *comb_w = P384F_COMB_W;
+    }
+    if(comb_d != NULL) {
+        *comb_d = P384F_COMB_D;
+    }
+    return &s_p384_comb_g[0][0];
+}
+#endif
+
+/**
+ * @internal
+ * @brief 1 when @p curve has the secp384r1 prime and a = -3 (what the dedicated code assumes).
+ *
+ * The formulas do not use b, and multiples of a point other than the built-in
+ * generator never use the generator table.
+ * @param curve Elliptic curve parameters.
+ * @return Computed result or status value.
+ */
+static int ecc_curve_is_p384_fast(const ecc_curve_params_t *curve)
+{
+    static const uint8_t s_p384_a_be[P384_FE_BYTES] = {
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFEU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0xFFU, 0xFFU, 0xFCU
+    };
+
+    if((curve == NULL) || (curve->size != P384_FE_BYTES) || (curve->p == NULL) || (curve->a == NULL)) {
+        return 0;
+    }
+    if((curve->p == s_ecc_secp384r1_p) && (curve->a == s_ecc_secp384r1_a)) {
+        return 1;   /* shared descriptor constants: skip the compares */
+    }
+    if(noxtls_ct_memcmp(curve->p, s_p384_prime_be, (size_t)P384_FE_BYTES) != 0) {
+        return 0;
+    }
+    return (noxtls_ct_memcmp(curve->a, s_p384_a_be, (size_t)P384_FE_BYTES) == 0) ? 1 : 0;
+}
+#endif /* ECC_P384_USE_FAST */
+
+#if ECC_P256_USE_FAST
+#include "noxtls_ecc_p256_fast.h"
+#endif
+
+/**
+ * @internal
+ * @brief Load a 48-octet big-endian value into 12 little-endian 32-bit limbs.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
+ */
 static void p384_limbs_from_be(uint32_t out[P384_FE_LIMBS], const uint8_t in[P384_FE_BYTES])
 {
     uint32_t k;
@@ -1871,10 +2127,14 @@ static void p384_limbs_from_be(uint32_t out[P384_FE_LIMBS], const uint8_t in[P38
 }
 
 /**
+ * @internal
  * @brief Propagate carries of signed word sums into 12 limbs; returns the carry out of limb 11.
  *
  * Each input word satisfies |acc[i]| < 2^37, so acc[i] + carry + P384_CARRY_BIAS is a
  * non-negative value and the split into limb and carry uses only unsigned operations.
+ * @param r R parameter.
+ * @param acc Acc input.
+ * @return Computed result or status value.
  */
 static int64_t p384_carry_words(uint32_t r[P384_FE_LIMBS], const int64_t acc[P384_FE_LIMBS])
 {
@@ -1882,15 +2142,20 @@ static int64_t p384_carry_words(uint32_t r[P384_FE_LIMBS], const int64_t acc[P38
     uint32_t i;
 
     for(i = 0U; i < P384_FE_LIMBS; i += 1U) {
-        const uint64_t u = (uint64_t)(acc[i] + carry + P384_CARRY_BIAS);
+        const int64_t sum = acc[i] + carry + P384_CARRY_BIAS;
+        const uint64_t u = (uint64_t)sum;
+        const uint64_t high = u >> 32U;
         r[i] = (uint32_t)(u & 0xFFFFFFFFU);
-        carry = (int64_t)(u >> 32U) - (P384_CARRY_BIAS >> 32U);
+        carry = (int64_t)high - P384_CARRY_BIAS_HIGH;
     }
     return carry;
 }
 
 /**
+ * @internal
  * @brief r = c mod p for a 768-bit product c (24 limbs), canonical, constant time.
+ * @param r R parameter.
+ * @param c C input.
  */
 static void p384_reduce_words(uint32_t r[P384_FE_LIMBS], const uint32_t c[P384_PROD_LIMBS])
 {
@@ -1967,6 +2232,7 @@ static void p384_reduce_words(uint32_t r[P384_FE_LIMBS], const uint32_t c[P384_P
 }
 
 /**
+ * @internal
  * @brief out = a * b mod p384, canonical, for 48-octet operands below 2^384.
  *
  * Bound for the carry folds: after the first propagation the value is r + c * 2^384 with
@@ -2018,10 +2284,16 @@ static void p384_fe_mul(uint8_t *out, const uint8_t *a, const uint8_t *b)
 }
 
 /**
+ * @internal
  * @brief out = a^(p - 2) mod p (Fermat inverse) with the dedicated P-384 / P-521 multiply.
  *
  * Square-and-multiply over the fixed public exponent p - 2: the operation sequence does
  * not depend on @p a. No heap use. @p a must be reduced (< p); a == 0 yields 0.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param p P input.
+ * @param size Size in bytes or limbs.
+ * @param field Field parameter.
  */
 static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, uint32_t size, uint32_t field)
 {
@@ -2052,10 +2324,18 @@ static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, 
     for(i = 0U; i < (size * 8U); i += 1U) {
         const uint32_t bit = ((uint32_t)e[i >> 3U] >> (7U - (i & 7U))) & 1U;
         if(started != 0U) {
-            if(field == ECC_FE_P384) { p384_fe_mul(r, r, r); } else { p521_fe_mul(r, r, r); }
+            if(field == ECC_FE_P384) {
+                p384_fe_mul(r, r, r);
+            } else {
+                p521_fe_mul(r, r, r);
+            }
         }
         if(bit != 0U) {
-            if(field == ECC_FE_P384) { p384_fe_mul(r, r, base); } else { p521_fe_mul(r, r, base); }
+            if(field == ECC_FE_P384) {
+                p384_fe_mul(r, r, base);
+            } else {
+                p521_fe_mul(r, r, base);
+            }
             started = 1U;
         }
     }
@@ -2065,6 +2345,7 @@ static void ecc_fe_inv_fermat(uint8_t *out, const uint8_t *a, const uint8_t *p, 
 }
 
 /**
+ * @internal
  * @brief Merge a field/point operation status into a running status
  *
  * The first failure is sticky: once @p acc reports an error, later statuses
@@ -2081,6 +2362,7 @@ static noxtls_return_t ecc_rc_merge(noxtls_return_t acc, noxtls_return_t rc)
 
 /* Field multiply + reduce helper. Uses specialized 32-byte multiply on P-256-class curves. */
 /**
+ * @internal
  * @brief Multiply two field elements modulo the modulus
  *
  * @param out The output buffer
@@ -2123,6 +2405,7 @@ static noxtls_return_t ecc_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t
 }
 
 /**
+ * @internal
  * @brief Multiply a field element by a one-byte constant modulo the modulus
  *
  * @param out The output buffer (may alias @p tmp)
@@ -2158,6 +2441,8 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
             if(rc == NOXTLS_RETURN_SUCCESS) {
                 rc = ecc_mod_add(out, t, t, p, size);/* out = 8*a */
             }
+        } else {
+            /* MISRA 15.7: doubling failed; rc is handled below. */
         }
         noxtls_secure_zero(t, size);
         if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -2191,6 +2476,7 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
 }
 
 /**
+ * @internal
  * @brief Compute (a - b) mod p (big-endian)
  *
  * Uses (a - b) mod p = (a + (p - b)) mod p when a < b to avoid unsigned wrap handling.
@@ -2204,8 +2490,8 @@ static noxtls_return_t ecc_mul_small_mod(uint8_t *out, const uint8_t *a, const u
  */
 static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 {
-    uint8_t diff[ECC_MAX_KEY_SIZE] = {0};
-    uint8_t corr[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t diff[ECC_MAX_KEY_SIZE] = {0U};
+    uint8_t corr[ECC_MAX_KEY_SIZE] = {0U};
     uint32_t borrow = 0U;
     uint32_t carry = 0U;
     uint32_t i = 0U;
@@ -2235,6 +2521,7 @@ static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t
 }
 
 /**
+ * @internal
  * @brief Compute (a + b) mod p (big-endian, branchless NX-B26)
  *
  * @param out Output buffer
@@ -2248,8 +2535,8 @@ static noxtls_return_t ecc_mod_sub(uint8_t *out, const uint8_t *a, const uint8_t
 static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t *b, const uint8_t *p, uint32_t size)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t sum[ECC_MAX_KEY_SIZE] = {0};
-    uint8_t sub[ECC_MAX_KEY_SIZE] = {0};
+    uint8_t sum[ECC_MAX_KEY_SIZE] = {0U};
+    uint8_t sub[ECC_MAX_KEY_SIZE] = {0U};
     uint32_t carry = 0U;
     uint32_t borrow = 0U;
     uint32_t i = 0U;
@@ -2282,7 +2569,10 @@ static noxtls_return_t ecc_mod_add(uint8_t *out, const uint8_t *a, const uint8_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if !ECC_P256_USE_FAST   /* byte-oriented P-256 point formulas (secp256r1 scalar multiplication runs on the limb code; the
+                          * remaining affine helpers use the generic formulas with the P-256 field routines) */
 /**
+ * @internal
  * @brief Double a Jacobian point
  *
  * @param out The output buffer
@@ -2339,7 +2629,12 @@ static noxtls_return_t p256_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t 
 }
 
 /**
+ * @internal
  * @brief Branchless mixed addition of Jacobian P and affine Q (Q.Z == 1 or 0) (NX-B26)
+ * @param out Output buffer or value.
+ * @param P P input.
+ * @param Q_affine Q affine input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t p256_jpoint_add_mixed(ecc_jpoint_t *out,
                                              const ecc_jpoint_t *P,
@@ -2430,6 +2725,14 @@ static noxtls_return_t p256_jpoint_add_mixed(ecc_jpoint_t *out,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief P-256 Jacobian point add.
+ * @param out Output buffer or value.
+ * @param P P input.
+ * @param Q Q input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t p256_jpoint_add(ecc_jpoint_t *out,
                                        const ecc_jpoint_t *P,
                                        const ecc_jpoint_t *Q)
@@ -2508,10 +2811,12 @@ static noxtls_return_t p256_jpoint_add(ecc_jpoint_t *out,
     noxtls_secure_zero(&res, sizeof(res));
     return NOXTLS_RETURN_SUCCESS;
 }
+#endif /* !ECC_P256_USE_FAST */
 
 static noxtls_return_t ecc_jpoint_to_affine(uint8_t *x, uint8_t *y, const ecc_jpoint_t *J, const ecc_curve_params_t *curve);
 
 /**
+ * @internal
  * @brief Jacobian doubling: out = 2*P. No inversion. Identity (Z=0) remains identity.
  *
  * @param out Output buffer
@@ -2596,6 +2901,15 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_double_generic(ecc_jpoint_t *out,
     return rc;
 }
 
+/**
+ * @internal
+ * @brief ECC Jacobian point add generic.
+ * @param out Output buffer or value.
+ * @param P P input.
+ * @param Q Q input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static ECC_NOINLINE noxtls_return_t ecc_jpoint_add_generic(ecc_jpoint_t *out, const ecc_jpoint_t *P, const ecc_jpoint_t *Q, const ecc_curve_params_t *curve)
 {
     uint32_t size = (uint32_t)(curve->size);
@@ -2708,13 +3022,20 @@ static ECC_NOINLINE noxtls_return_t ecc_jpoint_add_generic(ecc_jpoint_t *out, co
 }
 
 /**
+ * @internal
  * @brief Jacobian doubling dispatch: dedicated P-256 formulas, otherwise the generic body.
+ * @param out Output buffer or value.
+ * @param P P input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecc_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t *P, const ecc_curve_params_t *curve)
 {
+#if !ECC_P256_USE_FAST
     if(ecc_curve_is_secp256r1(curve) != 0) {
         return p256_jpoint_double(out, P);
     }
+#endif
     return ecc_jpoint_double_generic(out, P, curve);
 }
 
@@ -2729,9 +3050,15 @@ static noxtls_return_t ecc_jpoint_double(ecc_jpoint_t *out, const ecc_jpoint_t *
  * @return The return value
  */
 /**
+ * @internal
  * @brief Jacobian add dispatch: identities, then the dedicated P-256 (mixed) formulas,
  *        otherwise the generic body. The generic temporaries live only in the
  *        out-of-line generic frame, never on the P-256 path.
+ * @param out Output buffer or value.
+ * @param P P input.
+ * @param Q Q input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecc_jpoint_add(ecc_jpoint_t *out, const ecc_jpoint_t *P, const ecc_jpoint_t *Q, const ecc_curve_params_t *curve)
 {
@@ -2741,9 +3068,11 @@ static noxtls_return_t ecc_jpoint_add(ecc_jpoint_t *out, const ecc_jpoint_t *P, 
         return NOXTLS_RETURN_FAILED;
     }
     /* Never branch on secret P->Z / Q->Z values (infinity or Z==1) (NX-B26). */
+#if !ECC_P256_USE_FAST
     if(ecc_curve_is_secp256r1(curve) != 0) {
         return p256_jpoint_add(out, P, Q);
     }
+#endif
     return ecc_jpoint_add_generic(out, P, Q, curve);
 }
 
@@ -2800,8 +3129,8 @@ noxtls_return_t noxtls_ecc_point_add(ecc_point_t *result, const ecc_point_t *p1,
         ecc_cond_select(temp2, temp1, temp2, size, y2_zero);
     }
 
-    if((noxtls_ct_equal(p1->x, p2->x, (size_t)size) &
-        noxtls_ct_equal(p1->y, temp2, (size_t)size)) != 0) {
+    if(((uint32_t)noxtls_ct_equal(p1->x, p2->x, (size_t)size) &
+        (uint32_t)noxtls_ct_equal(p1->y, temp2, (size_t)size)) != 0U) {
         /* Result is point at infinity */
         (void)noxtls_bn_zero(result->x, size);
         (void)noxtls_bn_zero(result->y, size);
@@ -2874,6 +3203,7 @@ noxtls_return_t noxtls_ecc_point_double(ecc_point_t *result, const ecc_point_t *
 }
 
 /**
+ * @internal
  * @brief Convert Jacobian (X,Y,Z) to affine (x,y). Single mod_inv(Z); then x = X*inv^2, y = Y*inv^3.
  *
  * @param x Output x coordinate
@@ -2895,20 +3225,28 @@ static noxtls_return_t ecc_jpoint_to_affine(uint8_t *x, uint8_t *y, const ecc_jp
         return NOXTLS_RETURN_FAILED;
     }
 
-    if((ecc_jpoint_is_infinity(J, size) != 0)) {
-        (void)noxtls_bn_zero(x, size);
-        (void)noxtls_bn_zero(y, size);
-        return NOXTLS_RETURN_SUCCESS;
-    }
-
     (void)noxtls_bn_zero(inv, size);
     (void)noxtls_bn_zero(z2, size);
     (void)noxtls_bn_zero(z3, size);
     (void)noxtls_bn_zero(t1, size * 2U);
 
-    rc = ecc_mod_inv_prime(inv, J->Z, p, size);
-    if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_is_zero(inv, size) != 0)) {
-        rc = NOXTLS_RETURN_FAILED;
+    /* For P-384 and P-521, Fermat inversion Z^(p-2) mod p is strictly branchless
+     * and maps Z == 0 (point at infinity) to inv = 0 -> (x, y) = (0, 0) without
+     * branching on the secret Z coordinate. */
+    if(ecc_modulus_is_secp521r1(p, size) != 0) {
+        ecc_fe_inv_fermat(inv, J->Z, p, size, ECC_FE_P521);
+    } else if(ecc_modulus_is_secp384r1(p, size) != 0) {
+        ecc_fe_inv_fermat(inv, J->Z, p, size, ECC_FE_P384);
+    } else {
+        if((ecc_jpoint_is_infinity(J, size) != 0)) {
+            (void)noxtls_bn_zero(x, size);
+            (void)noxtls_bn_zero(y, size);
+            return NOXTLS_RETURN_SUCCESS;
+        }
+        rc = ecc_mod_inv_prime(inv, J->Z, p, size);
+        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_is_zero(inv, size) != 0)) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
     }
     rc = ecc_rc_merge(rc, ecc_mul_mod(z2, inv, inv, p, size, t1));
     rc = ecc_rc_merge(rc, ecc_mul_mod(z3, z2, inv, p, size, t1));
@@ -2941,14 +3279,27 @@ static noxtls_return_t ecc_jpoint_to_affine(uint8_t *x, uint8_t *y, const ecc_jp
 /** Bytes of a recoded scalar: bitlen(n) + 1 bits, or up to d * w <= 264 bits for the P-256 comb. */
 #define ECC_SCALAR_EXT_BYTES (ECC_MAX_KEY_SIZE + 2U)
 
-/** Bit @p b (0 = least significant) of an ECC_SCALAR_EXT_BYTES-byte big-endian value. */
+/**
+ * @internal
+ * @brief Bit @p b (0 = least significant) of an ECC_SCALAR_EXT_BYTES-byte big-endian value.
+ * @param k K input.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ecc_ext_bit(const uint8_t *k, uint32_t b)
 {
     return ((uint32_t)k[ECC_SCALAR_EXT_BYTES - 1U - (b >> 3U)] >> (b & 7U)) & 1U;
 }
 
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
-/** Digit made of bits [lo, lo + width) of a recoded scalar (bit lo is the digit's LSB). */
+/**
+ * @internal
+ * @brief Digit made of bits [lo, lo + width) of a recoded scalar (bit lo is the digit's LSB).
+ * @param k K input.
+ * @param lo Lo parameter.
+ * @param width Width parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ecc_ext_digit(const uint8_t *k, uint32_t lo, uint32_t width)
 {
     uint32_t d = 0U;
@@ -2961,7 +3312,13 @@ static uint32_t ecc_ext_digit(const uint8_t *k, uint32_t lo, uint32_t width)
 }
 #endif
 
-/** out = a + b over ECC_SCALAR_EXT_BYTES bytes (callers keep the sum below 2^(8*EXT)). */
+/**
+ * @internal
+ * @brief out = a + b over ECC_SCALAR_EXT_BYTES bytes (callers keep the sum below 2^(8*EXT)).
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ */
 static void ecc_ext_add(uint8_t *out, const uint8_t *a, const uint8_t *b)
 {
     uint32_t carry = 0U;
@@ -2974,7 +3331,14 @@ static void ecc_ext_add(uint8_t *out, const uint8_t *a, const uint8_t *b)
     }
 }
 
-/** out = a - b over ECC_SCALAR_EXT_BYTES bytes; returns 1 when a < b (borrow), else 0. */
+/**
+ * @internal
+ * @brief out = a - b over ECC_SCALAR_EXT_BYTES bytes; returns 1 when a < b (borrow), else 0.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ * @return Computed result or status value.
+ */
 static uint8_t ecc_ext_sub(uint8_t *out, const uint8_t *a, const uint8_t *b)
 {
     uint32_t borrow = 0U;
@@ -2988,7 +3352,13 @@ static uint8_t ecc_ext_sub(uint8_t *out, const uint8_t *a, const uint8_t *b)
     return (uint8_t)borrow;
 }
 
-/** Bit length of the (public) group order. */
+/**
+ * @internal
+ * @brief Bit length of the (public) group order.
+ * @param n N input.
+ * @param nlen Nlen parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ecc_order_bit_length(const uint8_t *n, uint32_t nlen)
 {
     uint32_t i;
@@ -3008,6 +3378,7 @@ static uint32_t ecc_order_bit_length(const uint8_t *n, uint32_t nlen)
 }
 
 /**
+ * @internal
  * @brief Recode @p scalar (curve->size bytes) as k' = 2^top_bit + ((k - 2^top_bit) mod n).
  *
  * The result is ECC_SCALAR_EXT_BYTES bytes, big-endian, with bit @p top_bit set and every
@@ -3054,9 +3425,36 @@ static noxtls_return_t ecc_scalar_recode_fixed(uint8_t out[ECC_SCALAR_EXT_BYTES]
     noxtls_copy_u8(&nw[ECC_SCALAR_EXT_BYTES - nlen], (size_t)nlen, curve->n, (size_t)nlen);
     noxtls_copy_u8(&kw[ECC_SCALAR_EXT_BYTES - size], (size_t)size, scalar, (size_t)size);
 
-    /* k < n for every scalar the library generates; only a caller-supplied k >= n
-     * is reduced here, with the constant-time bignum reduction. */
-    if(ecc_ext_sub(dw, kw, nw) == 0U) {
+    /* Reduce k mod n without branching on secret k (size, nlen, n_bits are public).
+     * When size <= nlen:
+     *   - If size*8 < n_bits, then k < 2^(8*size) <= 2^(n_bits - 1) < n already.
+     *   - Otherwise let shift = size*8 - n_bits: k < 2^(n_bits + shift) <= 2*(n << shift),
+     *     so (shift + 1) constant-time conditional subtractions of (n << s) for
+     *     s = shift..0 reduce k to [0, n - 1] with zero heap allocation (1 step for
+     *     P-256/P-384, 8 steps for P-521).
+     * When size > nlen, unconditionally use constant-time bignum reduction. */
+    if(size <= nlen) {
+        if((size * 8U) >= n_bits) {
+            const uint32_t shift = (size * 8U) - n_bits;
+            uint32_t s = 0U;
+            noxtls_copy_u8(cw, sizeof(cw), nw, sizeof(nw));
+            for(s = 0U; s < shift; s += 1U) {
+                ecc_ext_add(cw, cw, cw);
+            }
+            for(s = 0U; s <= shift; s += 1U) {
+                uint32_t b_idx = 0U;
+                uint8_t rcarry = 0U;
+                borrow = ecc_ext_sub(dw, kw, cw);
+                ecc_cond_select(kw, kw, dw, ECC_SCALAR_EXT_BYTES, borrow);
+                for(b_idx = 0U; b_idx < ECC_SCALAR_EXT_BYTES; b_idx += 1U) {
+                    const uint8_t next_carry = (uint8_t)((cw[b_idx] & 1U) << 7U);
+                    cw[b_idx] = (uint8_t)((cw[b_idx] >> 1U) | rcarry);
+                    rcarry = next_carry;
+                }
+            }
+            noxtls_fill_u8(cw, sizeof(cw), 0U, sizeof(cw));
+        }
+    } else {
         uint8_t red[ECC_SCALAR_EXT_BYTES];
         rc = noxtls_bn_mod_ct(red, kw, ECC_SCALAR_EXT_BYTES, curve->n, nlen);
         noxtls_fill_u8(kw, sizeof(kw), 0U, sizeof(kw));
@@ -3092,6 +3490,13 @@ static noxtls_return_t ecc_scalar_recode_fixed(uint8_t out[ECC_SCALAR_EXT_BYTES]
     return rc;
 }
 
+/**
+ * @brief ECC random scalar.
+ * @param out Output buffer or value.
+ * @param curve Elliptic curve parameters.
+ * @param rng_slot RNG slot parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_random_scalar(uint8_t *out, const ecc_curve_params_t *curve, uint32_t rng_slot)
 {
     const uint32_t size = (curve != NULL) ? curve->size : 0U;
@@ -3189,7 +3594,8 @@ typedef struct {
 #endif
 #if (NOXTLS_ECC_FIXED_POINT_OPTIM) && (NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE)
 /* Opt-in process-global caches, keyed by curve id (curve_tag), never by the address of a
- * parameter structure. Shared mutable state: callers must serialize ECC use. */
+ * parameter structure. Shared mutable state: held under NOXTLS_LOCK_ECC_CACHE from lookup
+ * until the table is no longer used (without NOXTLS_FEATURE_THREADING callers serialize). */
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
 typedef struct {
     uint32_t curve_tag;   /* curve id + 1 (never 0 for a valid entry) */
@@ -3215,7 +3621,13 @@ typedef struct {
 static ecc_muladd_cache_t s_muladd_cache;
 #endif
 
-/** All-ones when a == b, 0 otherwise, without a data-dependent branch. */
+/**
+ * @internal
+ * @brief All-ones when a == b, 0 otherwise, without a data-dependent branch.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ecc_ct_eq_mask_u32(uint32_t a, uint32_t b)
 {
     uint32_t x = a ^ b;
@@ -3224,7 +3636,16 @@ static uint32_t ecc_ct_eq_mask_u32(uint32_t a, uint32_t b)
     return (uint32_t)0U - (nz ^ 1U);
 }
 
-/** Constant-time select of entry @p idx (0 <= idx < len) into Jacobian @p out (Z = 1 or 0). */
+/**
+ * @internal
+ * @brief Constant-time select of entry @p idx (0 <= idx < len) into Jacobian @p out (Z = 1 or 0).
+ * @param out Output buffer or value.
+ * @param xy Xy input.
+ * @param id_mask Id mask input.
+ * @param len Length in bytes or elements.
+ * @param size Size in bytes or limbs.
+ * @param idx Idx parameter.
+ */
 static void ecc_ctable_select_raw(ecc_jpoint_t *out,
                                   const uint8_t *xy,
                                   const uint32_t *id_mask,
@@ -3251,12 +3672,26 @@ static void ecc_ctable_select_raw(ecc_jpoint_t *out,
     out->size = size;
 }
 
+/**
+ * @internal
+ * @brief ECC ctable select.
+ * @param out Output buffer or value.
+ * @param t T input.
+ * @param idx Idx parameter.
+ */
 static void ecc_ctable_select(ecc_jpoint_t *out, const ecc_ctable_t *t, uint32_t idx)
 {
     ecc_ctable_select_raw(out, t->xy, t->id_mask, t->len, t->size, idx);
 }
 
-/** Allocate an all-identity table of @p len entries. */
+/**
+ * @internal
+ * @brief Allocate an all-identity table of @p len entries.
+ * @param t T parameter.
+ * @param len Length in bytes or elements.
+ * @param size Size in bytes or limbs.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t ecc_ctable_alloc(ecc_ctable_t *t, uint32_t len, uint32_t size)
 {
     uint32_t j;
@@ -3278,11 +3713,14 @@ static noxtls_return_t ecc_ctable_alloc(ecc_ctable_t *t, uint32_t len, uint32_t 
 }
 
 /**
+ * @internal
  * @brief Erase and release a precompute buffer of @p len bytes (NULL is ignored).
  *
  * Tables, their Z arrays and inversion prefixes hold multiples of the base point,
  * which is secret or password-derived for ECDH, SPAKE2+ (T, L) and EC-JPAKE, and
  * are therefore always erased before release.
+ * @param buf Buf parameter.
+ * @param len Length in bytes or elements.
  */
 static void ecc_free_wiped(uint8_t *buf, size_t len)
 {
@@ -3292,13 +3730,25 @@ static void ecc_free_wiped(uint8_t *buf, size_t len)
     }
 }
 
+/**
+ * @internal
+ * @brief ECC ctable free.
+ * @param t T parameter.
+ */
 static void ecc_ctable_free(ecc_ctable_t *t)
 {
     ecc_free_wiped(t->xy, (size_t)t->len * 2U * (size_t)t->size);
     noxtls_fill_u8((uint8_t *)(void *)t, sizeof(*t), 0U, sizeof(*t));
 }
 
-/** Store Jacobian @p P as build entry @p j (X, Y in the table, Z in @p z). */
+/**
+ * @internal
+ * @brief Store Jacobian @p P as build entry @p j (X, Y in the table, Z in @p z).
+ * @param t T parameter.
+ * @param z Z parameter.
+ * @param j J parameter.
+ * @param P P input.
+ */
 static void ecc_ctable_store_j(ecc_ctable_t *t, uint8_t *z, uint32_t j, const ecc_jpoint_t *P)
 {
     const uint32_t size = t->size;
@@ -3309,8 +3759,15 @@ static void ecc_ctable_store_j(ecc_ctable_t *t, uint8_t *z, uint32_t j, const ec
     noxtls_copy_u8(&z[(size_t)j * size], (size_t)size, P->Z, (size_t)size);
 }
 
-#if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
-/** Load build entry @p j as a Jacobian point (X, Y from the table, Z from @p z). */
+#if (NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2) && !ECC_P256_USE_FAST
+/**
+ * @internal
+ * @brief Load build entry @p j as a Jacobian point (X, Y from the table, Z from @p z).
+ * @param out Output buffer or value.
+ * @param t T input.
+ * @param z Z input.
+ * @param j J parameter.
+ */
 static void ecc_ctable_load_j(ecc_jpoint_t *out, const ecc_ctable_t *t, const uint8_t *z, uint32_t j)
 {
     const uint32_t size = t->size;
@@ -3323,7 +3780,13 @@ static void ecc_ctable_load_j(ecc_jpoint_t *out, const ecc_ctable_t *t, const ui
 }
 #endif
 
-/** Load normalized entry @p j (public index) as a Jacobian point with Z = 1, or Z = 0 for the identity. */
+/**
+ * @internal
+ * @brief Load normalized entry @p j (public index) as a Jacobian point with Z = 1, or Z = 0 for the identity.
+ * @param out Output buffer or value.
+ * @param t T input.
+ * @param j J parameter.
+ */
 static void ecc_ctable_load_affine(ecc_jpoint_t *out, const ecc_ctable_t *t, uint32_t j)
 {
     const uint32_t size = t->size;
@@ -3339,10 +3802,15 @@ static void ecc_ctable_load_affine(ecc_jpoint_t *out, const ecc_ctable_t *t, uin
 }
 
 /**
+ * @internal
  * @brief Convert every build entry to affine with one inversion (Montgomery's trick).
  *
  * Entries whose Z is 0 become identity entries (X = Y = 0, identity bit set); all others
  * become (X / Z^2, Y / Z^3). On failure the table content is undefined (callers discard it).
+ * @param t T parameter.
+ * @param z Z input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecc_ctable_normalize(ecc_ctable_t *t, const uint8_t *z, const ecc_curve_params_t *curve)
 {
@@ -3435,10 +3903,16 @@ static noxtls_return_t ecc_ctable_normalize(ecc_ctable_t *t, const uint8_t *z, c
 }
 
 /**
+ * @internal
  * @brief Build the window table T[i] = i * P (i = 0 .. len-1), normalized to affine.
  *
  * Peak memory: the table (len * 2 * size) plus the Z array and the inversion prefix array
  * (len * size each), both released before returning.
+ * @param t T parameter.
+ * @param len Length in bytes or elements.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecc_ctable_build_window(ecc_ctable_t *t, uint32_t len, const ecc_point_t *point,
                                                const ecc_curve_params_t *curve)
@@ -3497,9 +3971,16 @@ static noxtls_return_t ecc_ctable_build_window(ecc_ctable_t *t, uint32_t len, co
 }
 
 /**
+ * @internal
  * @brief Build the P-256 joint table J[a * 2^w + b] = a * P1 + b * P2 (normalized to affine).
  *
  * The two 2^w-entry side tables are compact too; they are released before returning.
+ * @param joint Joint parameter.
+ * @param w W parameter.
+ * @param point1 First elliptic curve point.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t p256_ctable_build_joint(ecc_ctable_t *joint,
                                                uint32_t w,
@@ -3567,6 +4048,7 @@ static noxtls_return_t p256_ctable_build_joint(ecc_ctable_t *joint,
 }
 
 /**
+ * @internal
  * @brief P-256 joint multiplication k1*P1 + k2*P2 with the joint window table (Shamir).
  *
  * @param[out] result The result
@@ -3613,6 +4095,7 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_windowed(ecc_point_t *
     }
 
 #if (NOXTLS_ECC_FIXED_POINT_OPTIM) && (NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE)
+    NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_ECC_CACHE);
     if((s_muladd_cache.valid != 0) &&
        (curve->curve_tag != 0U) && (s_muladd_cache.curve_tag == curve->curve_tag) &&
        (s_muladd_cache.w == w) &&
@@ -3628,6 +4111,9 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_windowed(ecc_point_t *
     if(table == NULL) {
         rc = p256_ctable_build_joint(&owned, w, point1, point2, curve);
         if(rc != NOXTLS_RETURN_SUCCESS) {
+#if (NOXTLS_ECC_FIXED_POINT_OPTIM) && (NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE)
+            NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_ECC_CACHE);
+#endif
             return rc;
         }
         table = &owned;
@@ -3672,6 +4158,9 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_windowed(ecc_point_t *
         }
     }
 
+#if (NOXTLS_ECC_FIXED_POINT_OPTIM) && (NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE)
+    NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_ECC_CACHE);
+#endif
     ecc_ctable_free(&owned);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
@@ -3695,8 +4184,74 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_windowed(ecc_point_t *
 
 #endif /* NOXTLS_ECC_POINT_MUL_WINDOW_SIZE > 0 */
 
-#if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
 /**
+ * @internal
+ * @brief Coron's randomized projective coordinates: (X, Y, Z) -> (l^2 X, l^3 Y, l Z).
+ *
+ * The represented point is unchanged for any l != 0. @p lambda NULL (public scalar, or
+ * NOXTLS_ECC_RANDOMIZE_COORDINATES=0) leaves the point as it is.
+ * @param P P parameter.
+ * @param lambda Optional projective randomization factor.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecc_jpoint_randomize(ecc_jpoint_t *P, const uint8_t *lambda, const ecc_curve_params_t *curve)
+{
+    const uint32_t size = curve->size;
+    uint8_t l2[ECC_MAX_KEY_SIZE];
+    uint8_t tmp[ECC_MAX_KEY_SIZE * 2U];
+    noxtls_return_t rc;
+
+    if(lambda == NULL) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    noxtls_secure_zero(tmp, sizeof(tmp));
+    rc = ecc_mul_mod(l2, lambda, lambda, curve->p, size, tmp);
+    rc = ecc_rc_merge(rc, ecc_mul_mod(P->X, P->X, l2, curve->p, size, tmp));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(l2, l2, lambda, curve->p, size, tmp));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(P->Y, P->Y, l2, curve->p, size, tmp));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(P->Z, P->Z, lambda, curve->p, size, tmp));
+    noxtls_secure_zero(l2, sizeof(l2));
+    noxtls_secure_zero(tmp, sizeof(tmp));
+    return rc;
+}
+
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+/**
+ * @internal
+ * @brief Draw the blinding element l (curve->size octets) from the PKC DRBG.
+ *
+ * l is uniform below 2^(bitlen(p) - 1) < p, so no reduction (and no allocation) is
+ * needed; l = 0 is replaced by 1.
+ * @param lambda Optional projective randomization factor.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecc_draw_lambda(uint8_t *lambda, const ecc_curve_params_t *curve)
+{
+    const uint32_t size = curve->size;
+    const uint32_t p_bits = ecc_order_bit_length(curve->p, size);
+    uint8_t one[ECC_MAX_KEY_SIZE];
+    noxtls_return_t rc;
+
+    if(p_bits < 2U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = noxtls_pkc_rng_generate(NOXTLS_PKC_RNG_SLOT_ECC, lambda, size * 8U);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        lambda[0] &= (uint8_t)(0xFFU >> (((size * 8U) - p_bits) + 1U));
+        noxtls_fill_u8(one, sizeof(one), 0U, sizeof(one));
+        one[size - 1U] = 0x01U;
+        ecc_cond_select(lambda, one, lambda, size, ecc_ct_is_zero_bytes(lambda, size));
+    }
+    return rc;
+}
+#endif
+
+#if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
+#if !ECC_P256_USE_FAST   /* byte-oriented P-256 comb (the dedicated limb code replaces it) */
+/**
+ * @internal
  * @brief Comb tooth spacing d for width @p w.
  *
  * d * w >= 257 so the comb covers the recoded scalar (bitlen(n) + 1 = 257 bits); for the
@@ -3711,6 +4266,7 @@ static uint32_t p256_comb_spacing(uint32_t w)
 }
 
 /**
+ * @internal
  * @brief Comb digit of column @p col: bit j is bit (col + d * j) of the recoded scalar.
  *
  * @param[in] ks Recoded scalar (ECC_SCALAR_EXT_BYTES bytes)
@@ -3731,6 +4287,7 @@ static uint32_t p256_comb_digit(const uint8_t *ks, uint32_t col, uint32_t d, uin
 }
 
 /**
+ * @internal
  * @brief Build the P-256 comb table for @p point (normalized to affine).
  *
  * table[2^i] = 2^(i*d) * P, table[i + j] = table[i] + table[j] for j < i (subset sums).
@@ -3826,6 +4383,7 @@ static noxtls_return_t p256_ctable_build_comb(ecc_ctable_t *t,
 }
 
 /**
+ * @internal
  * @brief P-256 comb multiplication R = k * P from a compact affine comb table.
  *
  * The scalar is recoded to k' = 2^(d*w - 1) + ((k - 2^(d*w - 1)) mod n), so the top column
@@ -3839,6 +4397,7 @@ static noxtls_return_t p256_ctable_build_comb(ecc_ctable_t *t,
  * @param[in] xy Table entries (X || Y), built with spacing p256_comb_spacing(w)
  * @param[in] id_mask Identity bits of the entries
  * @param[in] w The comb width (table has 2^w entries)
+ * @param lambda Optional projective randomization factor.
  * @return The return value
  */
 static noxtls_return_t p256_ecc_jpoint_mul_comb(ecc_jpoint_t *result,
@@ -3846,7 +4405,8 @@ static noxtls_return_t p256_ecc_jpoint_mul_comb(ecc_jpoint_t *result,
                                                 const ecc_curve_params_t *curve,
                                                 const uint8_t *xy,
                                                 const uint32_t *id_mask,
-                                                uint32_t w)
+                                                uint32_t w,
+                                                const uint8_t *lambda)
 {
     const uint32_t d = p256_comb_spacing(w);
     const uint32_t table_len = ecc_window_table_len(w);
@@ -3875,6 +4435,7 @@ static noxtls_return_t p256_ecc_jpoint_mul_comb(ecc_jpoint_t *result,
         /* Top column: bit d*w - 1 is set, so the digit is non-zero. */
         digit = p256_comb_digit(ks, d - 1U, d, w);
         ecc_ctable_select_raw(&R, xy, id_mask, table_len, 32U, digit);
+        rc = ecc_jpoint_randomize(&R, lambda, curve);
     }
     for(i = d - 1U; (i > 0U) && (rc == NOXTLS_RETURN_SUCCESS); i -= 1U) {
         noxtls_ecc_yield();
@@ -3907,17 +4468,29 @@ static noxtls_return_t p256_ecc_jpoint_mul_comb(ecc_jpoint_t *result,
 static const uint32_t s_p256_flash_g_id_mask[ECC_CTABLE_MAX_LEN / 32U] = { 0x00000001U, 0x00000000U };
 
 /* P-256 fixed-base comb multiplication using the compact read-only G table. */
+/**
+ * @internal
+ * @brief P-256 ECC Jacobian point mul comb flash.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param curve Elliptic curve parameters.
+ * @param lambda Optional projective randomization factor.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t p256_ecc_jpoint_mul_comb_flash(
     ecc_jpoint_t *result,
     const uint8_t *scalar,
-    const ecc_curve_params_t *curve)
+    const ecc_curve_params_t *curve,
+    const uint8_t *lambda)
 {
     return p256_ecc_jpoint_mul_comb(result, scalar, curve, &s_noxtls_p256_g_comb_w5[0][0],
-                                    s_p256_flash_g_id_mask, NOXTLS_P256_FLASH_G_WINDOW);
+                                    s_p256_flash_g_id_mask, NOXTLS_P256_FLASH_G_WINDOW, lambda);
 }
 #endif
+#endif /* !ECC_P256_USE_FAST */
 
 /**
+ * @internal
  * @brief Fixed-window multiplication R = k * P from a compact affine window table T[i] = i * P.
  *
  * The scalar is recoded to bitlen(n) + 1 bits with the top bit set (ecc_scalar_recode_fixed),
@@ -3929,13 +4502,15 @@ static noxtls_return_t p256_ecc_jpoint_mul_comb_flash(
  * @param[in] curve The curve
  * @param[in] table The window table (2^w entries)
  * @param[in] w The window width
+ * @param lambda Optional projective randomization factor.
  * @return The return value
  */
 static noxtls_return_t ecc_jpoint_mul_windowed(ecc_jpoint_t *result,
                                                const uint8_t *scalar,
                                                const ecc_curve_params_t *curve,
                                                const ecc_ctable_t *table,
-                                               uint32_t w)
+                                               uint32_t w,
+                                               const uint8_t *lambda)
 {
     const uint32_t size = (uint32_t)(curve->size);
     const uint32_t n_bits = (curve->n != NULL) ?
@@ -3966,6 +4541,7 @@ static noxtls_return_t ecc_jpoint_mul_windowed(ecc_jpoint_t *result,
         /* First window: R = T[d_top], d_top != 0 (its top bit is bit n_bits). */
         d = ecc_ext_digit(ks, (t - 1U) * w, first_w);
         ecc_ctable_select(&R, table, d);
+        rc = ecc_jpoint_randomize(&R, lambda, curve);
     }
 
     for(i = t - 1U; (i > 0U) && (rc == NOXTLS_RETURN_SUCCESS); i -= 1U) {
@@ -4000,23 +4576,34 @@ static noxtls_return_t ecc_jpoint_mul_windowed(ecc_jpoint_t *result,
 }
 
 /**
+ * @internal
  * @brief Windowed / comb scalar multiplication R = k * P into a Jacobian result.
  *
  * P-256 uses the read-only generator comb (G) or a compact comb table built for P; other
  * curves use a fixed window table. The optional fixed-base cache keeps the generator table
  * of curves without a read-only table (keyed by curve id).
  *
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param lambda Optional projective randomization factor.
  * @return NOXTLS_RETURN_SUCCESS, or an error (table allocation / arithmetic) after which the
  *         caller falls back to the Montgomery ladder
  */
 static noxtls_return_t ecc_point_mul_windowed_jpoint(ecc_jpoint_t *result,
                                                      const uint8_t *scalar,
                                                      const ecc_point_t *point,
-                                                     const ecc_curve_params_t *curve)
+                                                     const ecc_curve_params_t *curve,
+                                                     const uint8_t *lambda)
 {
     const uint32_t size = curve->size;
     const int is_fixed_base = ecc_point_equal(point, &curve->G, size);
+#if ECC_P256_USE_FAST
+    const int is_p256 = 0;      /* secp256r1 never reaches the byte-oriented code */
+#else
     const int is_p256 = ecc_curve_is_secp256r1(curve);
+#endif
     const uint32_t w = ecc_point_mul_window_size_for_curve(curve, is_fixed_base);
     const uint32_t table_len = ecc_window_table_len(w);
     ecc_ctable_t owned;
@@ -4025,7 +4612,7 @@ static noxtls_return_t ecc_point_mul_windowed_jpoint(ecc_jpoint_t *result,
 
 #if ECC_P256_USE_FLASH_TABLE
     if((is_fixed_base != 0) && (is_p256 != 0)) {
-        return p256_ecc_jpoint_mul_comb_flash(result, scalar, curve);
+        return p256_ecc_jpoint_mul_comb_flash(result, scalar, curve, lambda);
     }
 #endif
     if((w < 2U) || (table_len > ECC_CTABLE_MAX_LEN)) {
@@ -4034,6 +4621,9 @@ static noxtls_return_t ecc_point_mul_windowed_jpoint(ecc_jpoint_t *result,
     noxtls_fill_u8((uint8_t *)(void *)(&owned), sizeof(owned), 0U, sizeof(owned));
 
 #if NOXTLS_ECC_FIXED_POINT_OPTIM && NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE
+    if(is_fixed_base != 0) {
+        NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_ECC_CACHE);
+    }
     if((is_fixed_base != 0) && (s_fixed_base_cache.valid != 0) && (curve->curve_tag != 0U) &&
        (s_fixed_base_cache.curve_tag == curve->curve_tag) &&
        (s_fixed_base_cache.w == w) && (s_fixed_base_cache.table.size == size) &&
@@ -4043,12 +4633,20 @@ static noxtls_return_t ecc_point_mul_windowed_jpoint(ecc_jpoint_t *result,
     }
 #endif
     if(table == NULL) {
+#if !ECC_P256_USE_FAST
         if(is_p256 != 0) {
             rc = p256_ctable_build_comb(&owned, point, curve, w, p256_comb_spacing(w));
-        } else {
+        } else
+#endif
+        {
             rc = ecc_ctable_build_window(&owned, table_len, point, curve);
         }
         if(rc != NOXTLS_RETURN_SUCCESS) {
+#if NOXTLS_ECC_FIXED_POINT_OPTIM && NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE
+            if(is_fixed_base != 0) {
+                NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_ECC_CACHE);
+            }
+#endif
             return rc;
         }
         table = &owned;
@@ -4067,17 +4665,27 @@ static noxtls_return_t ecc_point_mul_windowed_jpoint(ecc_jpoint_t *result,
 #endif
     }
 
+#if !ECC_P256_USE_FAST
     if(is_p256 != 0) {
-        rc = p256_ecc_jpoint_mul_comb(result, scalar, curve, table->xy, table->id_mask, w);
-    } else {
-        rc = ecc_jpoint_mul_windowed(result, scalar, curve, table, w);
+        rc = p256_ecc_jpoint_mul_comb(result, scalar, curve, table->xy, table->id_mask, w, lambda);
+    } else
+#endif
+    {
+        rc = ecc_jpoint_mul_windowed(result, scalar, curve, table, w, lambda);
     }
+    (void)is_p256;
+#if NOXTLS_ECC_FIXED_POINT_OPTIM && NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE
+    if(is_fixed_base != 0) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_ECC_CACHE);
+    }
+#endif
     ecc_ctable_free(&owned);
     return rc;
 }
 #endif /* NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2 */
 
 /**
+ * @internal
  * @brief Scalar multiplication into a Jacobian result (no final inversion)
  *
  * @param[out] result The result
@@ -4124,7 +4732,7 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
 
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
     if((size != 66U) && (size != 64U)) {
-        rc = ecc_point_mul_windowed_jpoint(result, k_eff, point, curve);
+        rc = ecc_point_mul_windowed_jpoint(result, k_eff, point, curve, NULL);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             ecc_jpoint_cond_select(result, &inf_pt, result, size, k_is_zero);
             noxtls_secure_zero(k_eff, sizeof(k_eff));
@@ -4139,7 +4747,7 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
         ecc_point_t affine;
 
         (void)noxtls_ecc_point_init(&affine, size);
-        rc = noxtls_ecc_point_multiply(&affine, k_eff, point, curve);
+        rc = noxtls_ecc_point_multiply_public(&affine, k_eff, point, curve);
         noxtls_secure_zero(k_eff, sizeof(k_eff));
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
@@ -4159,14 +4767,22 @@ static noxtls_return_t ecc_point_multiply_jpoint(ecc_jpoint_t *result,
 
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
 /**
+ * @internal
  * @brief Windowed / comb multiplication with the final affine conversion.
  *
  * Out of line so its Jacobian temporaries are not part of the caller's frame.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param lambda Optional projective randomization factor.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static ECC_NOINLINE noxtls_return_t ecc_point_mul_windowed_affine(ecc_point_t *result,
                                                                   const uint8_t *scalar,
                                                                   const ecc_point_t *point,
-                                                                  const ecc_curve_params_t *curve)
+                                                                  const ecc_curve_params_t *curve,
+                                                                  const uint8_t *lambda)
 {
     const uint32_t size = curve->size;
     ecc_jpoint_t R;
@@ -4174,7 +4790,7 @@ static ECC_NOINLINE noxtls_return_t ecc_point_mul_windowed_affine(ecc_point_t *r
 
     noxtls_fill_u8((uint8_t *)(void *)(&R), sizeof(R), 0U, sizeof(R));
     R.size = size;
-    rc = ecc_point_mul_windowed_jpoint(&R, scalar, point, curve);
+    rc = ecc_point_mul_windowed_jpoint(&R, scalar, point, curve, lambda);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = ecc_jpoint_to_affine(result->x, result->y, &R, curve);
     }
@@ -4187,17 +4803,72 @@ static ECC_NOINLINE noxtls_return_t ecc_point_mul_windowed_affine(ecc_point_t *r
 #endif
 
 /**
+ * @internal
+ * @brief One Montgomery ladder step with invariant R1 = R0 + P:
+ *        bit 1: (R0, R1) = (R0 + R1, 2 R1); bit 0: (2 R0, R0 + R1).
+ * @param R0 R0 parameter.
+ * @param R1 R1 parameter.
+ * @param bit Bit parameter.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static ECC_NOINLINE noxtls_return_t ecc_ladder_step(ecc_jpoint_t *R0, ecc_jpoint_t *R1, uint8_t bit,
+                                                    const ecc_curve_params_t *curve)
+{
+    const uint32_t size = curve->size;
+    ecc_jpoint_t T_sum;
+    ecc_jpoint_t T_sel;
+    ecc_jpoint_t T_dbl;
+    noxtls_return_t rc;
+
+    noxtls_fill_u8((uint8_t *)(void *)(&T_sum), sizeof(T_sum), 0U, sizeof(T_sum));
+    noxtls_fill_u8((uint8_t *)(void *)(&T_sel), sizeof(T_sel), 0U, sizeof(T_sel));
+    noxtls_fill_u8((uint8_t *)(void *)(&T_dbl), sizeof(T_dbl), 0U, sizeof(T_dbl));
+    T_sum.size = size;
+    T_sel.size = size;
+    T_dbl.size = size;
+
+    rc = ecc_jpoint_add(&T_sum, R0, R1, curve);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_cond_select(T_sel.X, R1->X, R0->X, size, bit);
+        ecc_cond_select(T_sel.Y, R1->Y, R0->Y, size, bit);
+        ecc_cond_select(T_sel.Z, R1->Z, R0->Z, size, bit);
+        rc = ecc_jpoint_double(&T_dbl, &T_sel, curve);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        ecc_cond_select(R0->X, T_sum.X, T_dbl.X, size, bit);
+        ecc_cond_select(R0->Y, T_sum.Y, T_dbl.Y, size, bit);
+        ecc_cond_select(R0->Z, T_sum.Z, T_dbl.Z, size, bit);
+        ecc_cond_select(R1->X, T_dbl.X, T_sum.X, size, bit);
+        ecc_cond_select(R1->Y, T_dbl.Y, T_sum.Y, size, bit);
+        ecc_cond_select(R1->Z, T_dbl.Z, T_sum.Z, size, bit);
+    }
+    noxtls_secure_zero(&T_sum, sizeof(T_sum));
+    noxtls_secure_zero(&T_sel, sizeof(T_sel));
+    noxtls_secure_zero(&T_dbl, sizeof(T_dbl));
+    return rc;
+}
+
+/**
+ * @internal
  * @brief Montgomery ladder R = k * P (fallback and P-521 / brainpoolP512r1 path).
  *
  * The scalar is recoded to bitlen(n) + 1 bits with the top bit set, so the ladder starts
  * from (R0, R1) = (P, 2P) and runs exactly bitlen(n) steps of one addition and one doubling
  * for every scalar; the operand of the doubling and both results are chosen with
  * constant-time selects. All Jacobian temporaries are wiped on every exit.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param lambda Optional projective randomization factor.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static ECC_NOINLINE noxtls_return_t ecc_point_mul_ladder(ecc_point_t *result,
                                                          const uint8_t *scalar,
                                                          const ecc_point_t *point,
-                                                         const ecc_curve_params_t *curve)
+                                                         const ecc_curve_params_t *curve,
+                                                         const uint8_t *lambda)
 {
     const uint32_t size = curve->size;
     const uint32_t n_bits = (curve->n != NULL) ?
@@ -4205,23 +4876,14 @@ static ECC_NOINLINE noxtls_return_t ecc_point_mul_ladder(ecc_point_t *result,
     uint8_t ks[ECC_SCALAR_EXT_BYTES];
     ecc_jpoint_t R0;
     ecc_jpoint_t R1;
-    ecc_jpoint_t T_sum;
-    ecc_jpoint_t T_sel;
-    ecc_jpoint_t T_dbl;
     uint32_t b = 0U;
     uint8_t bit = 0U;
     noxtls_return_t rc;
 
     noxtls_fill_u8((uint8_t *)(void *)(&R0), sizeof(R0), 0U, sizeof(R0));
     noxtls_fill_u8((uint8_t *)(void *)(&R1), sizeof(R1), 0U, sizeof(R1));
-    noxtls_fill_u8((uint8_t *)(void *)(&T_sum), sizeof(T_sum), 0U, sizeof(T_sum));
-    noxtls_fill_u8((uint8_t *)(void *)(&T_sel), sizeof(T_sel), 0U, sizeof(T_sel));
-    noxtls_fill_u8((uint8_t *)(void *)(&T_dbl), sizeof(T_dbl), 0U, sizeof(T_dbl));
     R0.size = size;
     R1.size = size;
-    T_sum.size = size;
-    T_sel.size = size;
-    T_dbl.size = size;
 
     rc = ecc_scalar_recode_fixed(ks, scalar, curve, n_bits);
     if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -4229,27 +4891,13 @@ static ECC_NOINLINE noxtls_return_t ecc_point_mul_ladder(ecc_point_t *result,
         (void)noxtls_bn_copy(R0.X, point->x, size);
         (void)noxtls_bn_copy(R0.Y, point->y, size);
         R0.Z[size - 1U] = 0x01U;
-        rc = ecc_jpoint_double(&R1, &R0, curve);
+        rc = ecc_jpoint_randomize(&R0, lambda, curve);
+        rc = ecc_rc_merge(rc, ecc_jpoint_double(&R1, &R0, curve));
     }
     for(b = n_bits; (b > 0U) && (rc == NOXTLS_RETURN_SUCCESS); b -= 1U) {
         noxtls_ecc_yield();
         bit = (uint8_t)ecc_ext_bit(ks, b - 1U);
-        /* Invariant R1 = R0 + P. bit 1: (R0, R1) = (R0 + R1, 2 R1); bit 0: (2 R0, R0 + R1). */
-        rc = ecc_jpoint_add(&T_sum, &R0, &R1, curve);
-        if(rc == NOXTLS_RETURN_SUCCESS) {
-            ecc_cond_select(T_sel.X, R1.X, R0.X, size, bit);
-            ecc_cond_select(T_sel.Y, R1.Y, R0.Y, size, bit);
-            ecc_cond_select(T_sel.Z, R1.Z, R0.Z, size, bit);
-            rc = ecc_jpoint_double(&T_dbl, &T_sel, curve);
-        }
-        if(rc == NOXTLS_RETURN_SUCCESS) {
-            ecc_cond_select(R0.X, T_sum.X, T_dbl.X, size, bit);
-            ecc_cond_select(R0.Y, T_sum.Y, T_dbl.Y, size, bit);
-            ecc_cond_select(R0.Z, T_sum.Z, T_dbl.Z, size, bit);
-            ecc_cond_select(R1.X, T_dbl.X, T_sum.X, size, bit);
-            ecc_cond_select(R1.Y, T_dbl.Y, T_sum.Y, size, bit);
-            ecc_cond_select(R1.Z, T_dbl.Z, T_sum.Z, size, bit);
-        }
+        rc = ecc_ladder_step(&R0, &R1, bit, curve);
     }
 
     if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -4265,19 +4913,24 @@ static ECC_NOINLINE noxtls_return_t ecc_point_mul_ladder(ecc_point_t *result,
     noxtls_secure_zero(&bit, sizeof(bit));
     noxtls_secure_zero(&R0, sizeof(R0));
     noxtls_secure_zero(&R1, sizeof(R1));
-    noxtls_secure_zero(&T_sum, sizeof(T_sum));
-    noxtls_secure_zero(&T_sel, sizeof(T_sel));
-    noxtls_secure_zero(&T_dbl, sizeof(T_dbl));
     return rc;
 }
 
 /**
+ * @internal
  * @brief ECC Scalar Multiplication: R = k * P
  *
  * Uses windowed precomputation when NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2,
  * with optional fixed-base cache for G. Falls back to constant-time Montgomery ladder otherwise.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param secret Secret parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve)
+static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point,
+                                               const ecc_curve_params_t *curve, uint8_t secret)
 {
 #if NOXTLS_ECC_PERFORMANCE_DIAGNOSTICS
     uint64_t total_start_us;
@@ -4303,6 +4956,10 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
     uint8_t k_one[ECC_MAX_KEY_SIZE];
     uint8_t zeros[ECC_MAX_KEY_SIZE];
     uint8_t k_is_zero = 0U;
+    const uint8_t *lambda = NULL;
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    uint8_t lambda_buf[ECC_MAX_KEY_SIZE];
+#endif
 
     if((size == 0U) || (size > ECC_MAX_KEY_SIZE)) {
         return NOXTLS_RETURN_FAILED;
@@ -4357,6 +5014,50 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
 
     noxtls_ecc_accel_note_fallback();
 
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    if(secret != 0U) {
+        rc = ecc_draw_lambda(lambda_buf, curve);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(k_eff, sizeof(k_eff));
+            noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+            return rc;
+        }
+        lambda = lambda_buf;
+    }
+#else
+    (void)secret;
+#endif
+
+#if ECC_P256_USE_FAST
+    /* secp256r1: dedicated constant-time limb arithmetic, no heap; with a secret scalar
+     * the Jacobian representation is randomized by lambda (NULL for public scalars). */
+    if(ecc_curve_is_secp256r1(curve) != 0) {
+        p256f_point_multiply(result, k_eff, point, lambda);
+        ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
+        ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
+        noxtls_secure_zero(k_eff, sizeof(k_eff));
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+        noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+#endif
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
+
+#if ECC_P384_USE_FAST
+    /* secp384r1: dedicated constant-time limb arithmetic, no heap; with a secret scalar
+     * the Jacobian representation is randomized by lambda (NULL for public scalars). */
+    if(ecc_curve_is_p384_fast(curve) != 0) {
+        p384f_point_multiply(result, k_eff, point, lambda);
+        ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
+        ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
+        noxtls_secure_zero(k_eff, sizeof(k_eff));
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+        noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+#endif
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
+
 #if NOXTLS_ECC_POINT_MUL_WINDOW_SIZE >= 2
     /*
      * secp521r1 (66-byte coordinates) and brainpoolP512r1 (64-byte coordinates):
@@ -4364,11 +5065,14 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
      * ECDSA CertificateVerify interop; use the Montgomery ladder only for these sizes.
      */
     if((size != 66U) && (size != 64U)) {
-        rc = ecc_point_mul_windowed_affine(result, k_eff, point, curve);
+        rc = ecc_point_mul_windowed_affine(result, k_eff, point, curve, lambda);
         if(rc == NOXTLS_RETURN_SUCCESS) {
             ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
             ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
             noxtls_secure_zero(k_eff, sizeof(k_eff));
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+            noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+#endif
             return rc;
         }
         /* Table allocation or arithmetic failure: fall back to the ladder. */
@@ -4377,7 +5081,10 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
     }
 #endif
 
-    rc = ecc_point_mul_ladder(result, k_eff, point, curve);
+    rc = ecc_point_mul_ladder(result, k_eff, point, curve, lambda);
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+#endif
     if(rc == NOXTLS_RETURN_SUCCESS) {
         ecc_cond_select(result->x, zeros, result->x, size, k_is_zero);
         ecc_cond_select(result->y, zeros, result->y, size, k_is_zero);
@@ -4392,10 +5099,33 @@ static noxtls_return_t ecc_point_multiply_core(ecc_point_t *result, const uint8_
  * On any failure (including a field-arithmetic allocation failure deep in
  * the point formulas) the result is wiped, so a caller never sees a
  * partially computed point together with an error.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_multiply(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve)
 {
-    noxtls_return_t rc = ecc_point_multiply_core(result, scalar, point, curve);
+    noxtls_return_t rc = ecc_point_multiply_core(result, scalar, point, curve, 1U);
+    if((rc != NOXTLS_RETURN_SUCCESS) && (result != NULL)) {
+        noxtls_secure_zero(result->x, sizeof(result->x));
+        noxtls_secure_zero(result->y, sizeof(result->y));
+    }
+    return rc;
+}
+
+/**
+ * @brief ECC point multiply public.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_multiply_public(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve)
+{
+    noxtls_return_t rc = ecc_point_multiply_core(result, scalar, point, curve, 0U);
     if((rc != NOXTLS_RETURN_SUCCESS) && (result != NULL)) {
         noxtls_secure_zero(result->x, sizeof(result->x));
         noxtls_secure_zero(result->y, sizeof(result->y));
@@ -4406,6 +5136,16 @@ noxtls_return_t noxtls_ecc_point_multiply(ecc_point_t *result, const uint8_t *sc
 #if ECC_P256_USE_LOW_RAM_VERIFY
 /* Compute k1*G + k2*Q without the 64-entry joint table. G comes from the
  * read-only comb table; only an 8-entry compact table for runtime Q is kept. */
+/**
+ * @internal
+ * @brief P-256 ECC point muladd low ram.
+ * @param result Output result.
+ * @param scalar_g Scalar g input.
+ * @param scalar_q Scalar q input.
+ * @param point_q Point q input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_low_ram(
     ecc_point_t *result,
     const uint8_t *scalar_g,
@@ -4414,7 +5154,7 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_low_ram(
     const ecc_curve_params_t *curve)
 {
     const uint32_t q_window = 3U;
-    const uint32_t q_table_len = 1U << q_window;
+    const uint32_t q_table_len = (uint32_t)1U << q_window;
     ecc_ctable_t q_table;
     ecc_jpoint_t Jg;
     ecc_jpoint_t Jq;
@@ -4431,18 +5171,18 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_low_ram(
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
     }
-    rc = p256_ecc_jpoint_mul_comb_flash(&Jg, scalar_g, curve);
+    rc = p256_ecc_jpoint_mul_comb_flash(&Jg, scalar_g, curve, NULL);
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = ecc_jpoint_mul_windowed(&Jq, scalar_q, curve, &q_table, q_window);
+        rc = ecc_jpoint_mul_windowed(&Jq, scalar_q, curve, &q_table, q_window, NULL);
     }
     ecc_ctable_free(&q_table);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return rc;
     }
 
-    if(ecc_jpoint_is_infinity(&Jg, NOXTLS_P256_AFFINE_COORD_SIZE)) {
+    if(ecc_jpoint_is_infinity(&Jg, NOXTLS_P256_AFFINE_COORD_SIZE) != 0) {
         noxtls_copy_u8((uint8_t *)(void *)(&sum), (size_t)(sizeof(sum)), (const uint8_t *)(const void *)(&Jq), (size_t)(sizeof(sum)));
-    } else if(ecc_jpoint_is_infinity(&Jq, NOXTLS_P256_AFFINE_COORD_SIZE)) {
+    } else if(ecc_jpoint_is_infinity(&Jq, NOXTLS_P256_AFFINE_COORD_SIZE) != 0) {
         noxtls_copy_u8((uint8_t *)(void *)(&sum), (size_t)(sizeof(sum)), (const uint8_t *)(const void *)(&Jg), (size_t)(sizeof(sum)));
     } else {
         rc = ecc_jpoint_add(&sum, &Jg, &Jq, curve);
@@ -4451,7 +5191,7 @@ static ECC_NOINLINE noxtls_return_t p256_ecc_point_muladd_low_ram(
         }
     }
 
-    if(ecc_jpoint_is_infinity(&sum, NOXTLS_P256_AFFINE_COORD_SIZE)) {
+    if(ecc_jpoint_is_infinity(&sum, NOXTLS_P256_AFFINE_COORD_SIZE) != 0) {
         (void)noxtls_bn_zero(result->x, NOXTLS_P256_AFFINE_COORD_SIZE);
         (void)noxtls_bn_zero(result->y, NOXTLS_P256_AFFINE_COORD_SIZE);
         result->size = NOXTLS_P256_AFFINE_COORD_SIZE;
@@ -4478,6 +5218,17 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_split(ecc_point_t *result,
                                                              const uint8_t *scalar2, const ecc_point_t *point2,
                                                              const ecc_curve_params_t *curve);
 
+/**
+ * @internal
+ * @brief ECC point muladd 32.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
                                                           const uint8_t *scalar1, const ecc_point_t *point1,
                                                           const uint8_t *scalar2, const ecc_point_t *point2,
@@ -4489,8 +5240,15 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
 #endif
 
 #if ECC_P256_USE_LOW_RAM_VERIFY
-    if(ecc_curve_is_secp256r1(curve) &&
-       ecc_point_equal(point1, &curve->G, size)) {
+    int g_first = 0;
+    int g_second = 0;
+    if(ecc_curve_is_secp256r1(curve) != 0) {
+        g_first = ecc_point_equal(point1, &curve->G, size);
+        if(g_first == 0) {
+            g_second = ecc_point_equal(point2, &curve->G, size);
+        }
+    }
+    if(g_first != 0) {
         rc = p256_ecc_point_muladd_low_ram(result, scalar1, scalar2,
                                            point2, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -4499,8 +5257,7 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
         if(rc != NOXTLS_RETURN_NOT_ENOUGH_MEMORY) {
             return rc;
         }
-    } else if(ecc_curve_is_secp256r1(curve) &&
-              ecc_point_equal(point2, &curve->G, size)) {
+    } else if(g_second != 0) {
         rc = p256_ecc_point_muladd_low_ram(result, scalar2, scalar1,
                                            point1, curve);
         if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -4529,8 +5286,16 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_32(ecc_point_t *result,
 }
 
 /**
+ * @internal
  * @brief Memory-constrained joint multiplication fallback: both scalar multiplies in
  *        Jacobian form, one side converted to affine, one mixed add, one final inversion.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static ECC_NOINLINE noxtls_return_t ecc_point_muladd_split(ecc_point_t *result,
                                                              const uint8_t *scalar1, const ecc_point_t *point1,
@@ -4586,8 +5351,16 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_split(ecc_point_t *result,
 }
 
 /**
+ * @internal
  * @brief Generic joint multiplication (1-bit Shamir trick) for curves other than the
  *        32-byte ones. Out of line so its five Jacobian temporaries stay off the P-256 path.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static ECC_NOINLINE noxtls_return_t ecc_point_muladd_shamir(ecc_point_t *result,
                                                               const uint8_t *scalar1, const ecc_point_t *point1,
@@ -4709,10 +5482,18 @@ static ECC_NOINLINE noxtls_return_t ecc_point_muladd_shamir(ecc_point_t *result,
 }
 
 /**
+ * @internal
  * @brief Joint scalar multiplication: R = k1*P1 + (k2 * P2)
  *
  * Uses Jacobian arithmetic internally to avoid repeated inversions and performs
  * a single affine conversion at the end.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecc_point_muladd_core(ecc_point_t *result,
                                               const uint8_t *scalar1, const ecc_point_t *point1,
@@ -4747,13 +5528,39 @@ static noxtls_return_t ecc_point_muladd_core(ecc_point_t *result,
             return NOXTLS_RETURN_SUCCESS;
         }
         if(term1_zero != 0) {
-            return noxtls_ecc_point_multiply(result, scalar2, point2, curve);
+            return noxtls_ecc_point_multiply_public(result, scalar2, point2, curve);
         }
         if(term2_zero != 0) {
-            return noxtls_ecc_point_multiply(result, scalar1, point1, curve);
+            return noxtls_ecc_point_multiply_public(result, scalar1, point1, curve);
         }
     }
 
+#if (defined(NOXTLS_NRF52840_CC310_ECC) && NOXTLS_NRF52840_CC310_ECC) || \
+    (defined(NOXTLS_NRF53_CC312_P256_ACCEL) && NOXTLS_NRF53_CC312_P256_ACCEL)
+    {
+        const noxtls_return_t hw_rc = noxtls_ecc_point_muladd_accel_port(
+            result, scalar1, point1, scalar2, point2, curve);
+        if(hw_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            return hw_rc;
+        }
+    }
+#endif
+#if ECC_P256_USE_FAST
+    /* secp256r1: interleaved wNAF, variable time like every path of this function
+     * (public scalars: signature verification). Both terms are non-trivial here. */
+    if(ecc_curve_is_secp256r1(curve) != 0) {
+        p256f_point_muladd_vartime(result, scalar1, point1, scalar2, point2);
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
+#if ECC_P384_USE_FAST
+    /* secp384r1: interleaved wNAF, variable time like every path of this function
+     * (public scalars: signature verification). Both terms are non-trivial here. */
+    if(ecc_curve_is_p384_fast(curve) != 0) {
+        p384f_point_muladd_vartime(result, scalar1, point1, scalar2, point2);
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#endif
     if(size > (UINT32_MAX / 8U)) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -4769,6 +5576,13 @@ static noxtls_return_t ecc_point_muladd_core(ecc_point_t *result,
  * On any failure (including a field-arithmetic allocation failure deep in
  * the point formulas) the result is wiped, so a caller never sees a
  * partially computed point together with an error.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_muladd(ecc_point_t *result,
                                         const uint8_t *scalar1, const ecc_point_t *point1,
@@ -4790,6 +5604,9 @@ noxtls_return_t noxtls_ecc_point_muladd(ecc_point_t *result,
  * formulas (dedicated P-256 / P-384 / P-521 arithmetic, bignum otherwise). The scratch is
  * on the stack (about 5 x ECC_MAX_KEY_SIZE bytes); with NOXTLS_ECC_SHARED_SCRATCH it is
  * shared static storage like the other ECC scratch (callers then serialize ECC use).
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_is_on_curve(const ecc_point_t *point, const ecc_curve_params_t *curve)
 {
@@ -4877,6 +5694,141 @@ noxtls_return_t noxtls_ecc_point_validate_public(const ecc_point_t *point, const
     }
     return NOXTLS_RETURN_SUCCESS;
 }
+
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
+/**
+ * @brief ECC restart mul start.
+ * @param mul Mul parameter.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param secret Secret parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_restart_mul_start(noxtls_ecc_restart_mul_t *mul, const uint8_t *scalar,
+                                             const ecc_point_t *point, const ecc_curve_params_t *curve,
+                                             uint32_t secret)
+{
+    const uint8_t *lambda = NULL;
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    uint8_t lambda_buf[ECC_MAX_KEY_SIZE];
+#endif
+    uint32_t size;
+    uint32_t n_bits;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((mul == NULL) || (scalar == NULL) || (point == NULL) || (curve == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    size = curve->size;
+    noxtls_secure_zero(mul, sizeof(*mul));
+    if((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (curve->n == NULL) ||
+       (ecc_point_is_infinity(point, size) != 0)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    n_bits = ecc_order_bit_length(curve->n, noxtls_ecc_curve_order_size(curve));
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    if(secret != 0U) {
+        rc = ecc_draw_lambda(lambda_buf, curve);
+        lambda = lambda_buf;
+    }
+#else
+    (void)secret;
+#endif
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecc_scalar_recode_fixed(mul->ks, scalar, curve, n_bits);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        mul->R0.size = size;
+        mul->R1.size = size;
+        noxtls_copy_u8(mul->R0.X, sizeof(mul->R0.X), point->x, (size_t)size);
+        noxtls_copy_u8(mul->R0.Y, sizeof(mul->R0.Y), point->y, (size_t)size);
+        mul->R0.Z[size - 1U] = 0x01U;
+        rc = ecc_jpoint_randomize(&mul->R0, lambda, curve);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecc_jpoint_double(&mul->R1, &mul->R0, curve);
+    }
+#if NOXTLS_ECC_RANDOMIZE_COORDINATES
+    noxtls_secure_zero(lambda_buf, sizeof(lambda_buf));
+#endif
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        mul->curve = curve;
+        mul->bits_left = n_bits;
+        mul->active = 1U;
+    } else {
+        noxtls_secure_zero(mul, sizeof(*mul));
+    }
+    return rc;
+}
+
+/**
+ * @brief ECC restart mul step.
+ * @param mul Mul parameter.
+ * @param result Output result.
+ * @param budget Budget parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_restart_mul_step(noxtls_ecc_restart_mul_t *mul, ecc_point_t *result, uint32_t *budget)
+{
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if((mul == NULL) || (result == NULL) || (budget == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(mul->active == 0U) {
+        return NOXTLS_RETURN_BAD_STATE;
+    }
+    while((mul->bits_left > 0U) && (*budget > 0U) && (rc == NOXTLS_RETURN_SUCCESS)) {
+        noxtls_ecc_yield();
+        rc = ecc_ladder_step(&mul->R0, &mul->R1, (uint8_t)ecc_ext_bit(mul->ks, mul->bits_left - 1U), mul->curve);
+        mul->bits_left -= 1U;
+        *budget -= 1U;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        /* The final inversion is one unit of its own. */
+        if((mul->bits_left > 0U) || (*budget == 0U)) {
+            return NOXTLS_RETURN_IN_PROGRESS;
+        }
+        *budget -= 1U;
+        noxtls_secure_zero(result, sizeof(*result));
+        rc = ecc_jpoint_to_affine(result->x, result->y, &mul->R0, mul->curve);
+        result->size = mul->curve->size;
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(result, sizeof(*result));
+    }
+    noxtls_secure_zero(mul, sizeof(*mul));
+    return rc;
+}
+
+/**
+ * @brief ECC restart init.
+ * @param ctx Operation context.
+ * @param max_ops Max ops parameter.
+ */
+void noxtls_ecc_restart_init(noxtls_ecc_restart_t *ctx, uint32_t max_ops)
+{
+    if(ctx != NULL) {
+        noxtls_secure_zero(ctx, sizeof(*ctx));
+        ctx->max_ops = max_ops;
+    }
+}
+
+/**
+ * @brief ECC restart free.
+ * @param ctx Operation context.
+ */
+void noxtls_ecc_restart_free(noxtls_ecc_restart_t *ctx)
+{
+    if(ctx != NULL) {
+        const uint32_t max_ops = ctx->max_ops;
+
+        noxtls_secure_zero(ctx, sizeof(*ctx));
+        ctx->max_ops = max_ops;
+    }
+}
+#endif /* NOXTLS_FEATURE_ECC_RESTARTABLE */
 
 /**
  * @brief Initialize ECC key
@@ -5063,6 +6015,10 @@ noxtls_return_t noxtls_ecc_key_generate(ecc_key_t *key, ecc_curve_t curve_type)
         goto cleanup_keygen;
     }
 
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    rc = noxtls_pct_ecc(key);
+#endif
+
 cleanup_keygen:
     noxtls_secure_zero(random_bytes, (size_t)(sizeof(random_bytes)));
     if((rc != NOXTLS_RETURN_SUCCESS) && (key->d != NULL)) {
@@ -5129,6 +6085,8 @@ noxtls_return_t noxtls_ecc_key_import_private(ecc_key_t *key, ecc_curve_t curve_
         } else if((noxtls_ecc_curve_order_size(key->curve) == size) &&
                   (noxtls_bn_cmp(key->d, key->curve->n, size) >= 0)) {
             rc = NOXTLS_RETURN_INVALID_PARAM;
+        } else {
+            /* MISRA 15.7: the scalar passed the range checks. */
         }
     }
 
@@ -5147,12 +6105,349 @@ noxtls_return_t noxtls_ecc_key_import_private(ecc_key_t *key, ecc_curve_t curve_
     return rc;
 }
 
+#if NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+/* out = base^e mod p; e has size octets. Variable time: only for public values. */
+/**
+ * @internal
+ * @brief ECC pow public.
+ * @param out Output buffer or value.
+ * @param base Base input.
+ * @param e E input.
+ * @param curve Elliptic curve parameters.
+ * @param tmp2n Tmp2n parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecc_pow_public(uint8_t *out, const uint8_t *base, const uint8_t *e,
+                                      const ecc_curve_params_t *curve, uint8_t *tmp2n)
+{
+    const uint32_t size = curve->size;
+    uint8_t r[ECC_MAX_KEY_SIZE];
+    uint32_t i;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    noxtls_fill_u8(r, sizeof(r), 0U, sizeof(r));
+    r[size - 1U] = 0x01U;
+    for(i = 0U; (i < (size * 8U)) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
+        rc = ecc_mul_mod(r, r, r, curve->p, size, tmp2n);
+        if((rc == NOXTLS_RETURN_SUCCESS) && ((((uint32_t)e[i >> 3U] >> (7U - (i & 7U))) & 1U) != 0U)) {
+            rc = ecc_mul_mod(r, r, base, curve->p, size, tmp2n);
+        }
+    }
+    noxtls_copy_u8(out, (size_t)size, r, (size_t)size);
+    return rc;
+}
+
+/* Non-zero when a (size octets) equals the small value v. */
+/**
+ * @internal
+ * @brief ECC fe is small.
+ * @param a A input.
+ * @param size Size in bytes or limbs.
+ * @param v V parameter.
+ * @return Computed result or status value.
+ */
+static int ecc_fe_is_small(const uint8_t *a, uint32_t size, uint8_t v)
+{
+    uint32_t i;
+    uint32_t diff = (uint32_t)a[size - 1U] ^ (uint32_t)v;
+
+    for(i = 0U; i < (size - 1U); i += 1U) {
+        diff |= (uint32_t)a[i];
+    }
+    return (diff == 0U) ? 1 : 0;
+}
+
+/**
+ * @internal
+ * @brief Square root modulo the field prime (Tonelli-Shanks; public input).
+ *
+ * For p = 3 mod 4 this is the single exponentiation n^((p+1)/4); P-224 (p = 1 mod 4,
+ * S = 96) and secp224k1 (p = 5 mod 8) take the general steps.
+ *
+ * @param out Output buffer or value.
+ * @param n N input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED when @p n has no square root
+ */
+static noxtls_return_t ecc_sqrt_public(uint8_t *out, const uint8_t *n, const ecc_curve_params_t *curve)
+{
+    const uint32_t size = curve->size;
+    uint8_t q[ECC_MAX_KEY_SIZE];
+    uint8_t e[ECC_MAX_KEY_SIZE];
+    uint8_t z[ECC_MAX_KEY_SIZE];
+    uint8_t c[ECC_MAX_KEY_SIZE];
+    uint8_t t[ECC_MAX_KEY_SIZE];
+    uint8_t r[ECC_MAX_KEY_SIZE];
+    uint8_t b[ECC_MAX_KEY_SIZE];
+    uint8_t tmp[ECC_MAX_KEY_SIZE * 2U];
+    uint32_t s2 = 0U;
+    uint32_t m;
+    uint32_t i;
+    uint32_t round;
+    noxtls_return_t rc;
+
+    if(ecc_ct_is_zero_bytes(n, size) != 0U) {
+        noxtls_fill_u8(out, (size_t)size, 0U, (size_t)size);
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    noxtls_fill_u8(tmp, sizeof(tmp), 0U, sizeof(tmp));
+    /* p - 1 = q * 2^s2 with q odd (p is odd, so clearing its low bit subtracts 1). */
+    noxtls_copy_u8(q, sizeof(q), curve->p, (size_t)size);
+    q[size - 1U] &= 0xFEU;
+    while(((q[size - 1U] & 1U) == 0U) && (s2 < (size * 8U))) {
+        (void)noxtls_bn_rshift1(q, size);
+        s2 += 1U;
+    }
+
+    /* c = z^q for a non-residue z (only needed when s2 > 1). */
+    noxtls_fill_u8(c, sizeof(c), 0U, sizeof(c));
+    rc = NOXTLS_RETURN_SUCCESS;
+    if(s2 > 1U) {
+        uint32_t found = 0U;
+        uint8_t minus_one[ECC_MAX_KEY_SIZE];
+        uint8_t half[ECC_MAX_KEY_SIZE];
+
+        noxtls_copy_u8(minus_one, sizeof(minus_one), curve->p, (size_t)size);
+        minus_one[size - 1U] &= 0xFEU;
+        noxtls_copy_u8(half, sizeof(half), minus_one, (size_t)size);
+        (void)noxtls_bn_rshift1(half, size);
+        noxtls_fill_u8(z, sizeof(z), 0U, sizeof(z));
+        for(i = 2U; (i < 256U) && (found == 0U) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
+            z[size - 1U] = (uint8_t)i;
+            rc = ecc_pow_public(t, z, half, curve, tmp);
+            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_cmp(t, minus_one, size) == 0)) {
+                found = 1U;
+                rc = ecc_pow_public(c, z, q, curve, tmp);
+            }
+        }
+        if((rc == NOXTLS_RETURN_SUCCESS) && (found == 0U)) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
+    }
+
+    /* t = n^q, r = n^((q+1)/2) */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecc_pow_public(t, n, q, curve, tmp);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        /* (q + 1) / 2 = (q >> 1) + 1, q odd */
+        uint32_t carry = 1U;
+
+        noxtls_copy_u8(e, sizeof(e), q, (size_t)size);
+        (void)noxtls_bn_rshift1(e, size);
+        for(i = size; i > 0U; i -= 1U) {
+            const uint32_t sum = (uint32_t)e[i - 1U] + carry;
+            e[i - 1U] = (uint8_t)(sum & 0xFFU);
+            carry = sum >> 8U;
+        }
+        rc = ecc_pow_public(r, n, e, curve, tmp);
+    }
+
+    m = s2;
+    for(round = 0U; (round < s2) && (rc == NOXTLS_RETURN_SUCCESS) && (ecc_fe_is_small(t, size, 1U) == 0); round += 1U) {
+        /* Least k < m with t^(2^k) = 1. */
+        uint32_t k = 0U;
+
+        noxtls_copy_u8(b, sizeof(b), t, (size_t)size);
+        while((ecc_fe_is_small(b, size, 1U) == 0) && (k < m) && (rc == NOXTLS_RETURN_SUCCESS)) {
+            rc = ecc_mul_mod(b, b, b, curve->p, size, tmp);
+            k += 1U;
+        }
+        if((rc != NOXTLS_RETURN_SUCCESS) || (k >= m)) {
+            rc = NOXTLS_RETURN_FAILED;
+            break;
+        }
+        noxtls_copy_u8(b, sizeof(b), c, (size_t)size);
+        for(i = 0U; (i < (m - k - 1U)) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
+            rc = ecc_mul_mod(b, b, b, curve->p, size, tmp);
+        }
+        m = k;
+        rc = ecc_rc_merge(rc, ecc_mul_mod(c, b, b, curve->p, size, tmp));
+        rc = ecc_rc_merge(rc, ecc_mul_mod(t, t, c, curve->p, size, tmp));
+        rc = ecc_rc_merge(rc, ecc_mul_mod(r, r, b, curve->p, size, tmp));
+    }
+
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecc_mul_mod(t, r, r, curve->p, size, tmp);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_cmp(t, n, size) != 0)) {
+        rc = NOXTLS_RETURN_FAILED;
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_copy_u8(out, (size_t)size, r, (size_t)size);
+    }
+    return rc;
+}
+
+/* Recover y from x and the parity bit of a compressed point. */
+/**
+ * @internal
+ * @brief ECC point decompress.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param odd Odd parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecc_point_decompress(ecc_point_t *point, const ecc_curve_params_t *curve, uint8_t odd)
+{
+    const uint32_t size = curve->size;
+    uint8_t rhs[ECC_MAX_KEY_SIZE];
+    uint8_t t1[ECC_MAX_KEY_SIZE];
+    uint8_t tmp[ECC_MAX_KEY_SIZE * 2U];
+    noxtls_return_t rc;
+
+    if(noxtls_bn_cmp(point->x, curve->p, size) >= 0) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    noxtls_fill_u8(tmp, sizeof(tmp), 0U, sizeof(tmp));
+    /* x^3 + a*x + b */
+    rc = ecc_mul_mod(t1, point->x, point->x, curve->p, size, tmp);
+    rc = ecc_rc_merge(rc, ecc_mul_mod(rhs, t1, point->x, curve->p, size, tmp));
+    rc = ecc_rc_merge(rc, ecc_mul_mod(t1, curve->a, point->x, curve->p, size, tmp));
+    rc = ecc_rc_merge(rc, ecc_mod_add(rhs, rhs, t1, curve->p, size));
+    rc = ecc_rc_merge(rc, ecc_mod_add(rhs, rhs, curve->b, curve->p, size));
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecc_sqrt_public(point->y, rhs, curve);
+    }
+    if((rc == NOXTLS_RETURN_SUCCESS) && ((point->y[size - 1U] & 1U) != odd)) {
+        if(noxtls_bn_is_zero(point->y, size) != 0) {
+            rc = NOXTLS_RETURN_FAILED;
+        } else {
+            (void)noxtls_bn_sub(t1, curve->p, point->y, size);
+            noxtls_copy_u8(point->y, sizeof(point->y), t1, (size_t)size);
+        }
+    }
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_ECC_POINT_COMPRESSION */
+
+/**
+ * @brief ECC point decode.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_decode(ecc_point_t *point, const ecc_curve_params_t *curve,
+                                        const uint8_t *data, uint32_t data_len)
+{
+    uint32_t size;
+    noxtls_return_t rc = NOXTLS_RETURN_INVALID_PARAM;
+
+    if((point == NULL) || (curve == NULL) || (data == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    size = curve->size;
+    noxtls_secure_zero(point, sizeof(*point));
+    if((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (curve->p == NULL) || (data_len == 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    point->size = size;
+    if((data[0] == NOXTLS_ECC_POINT_UNCOMPRESSED) && (data_len == (1U + (2U * size)))) {
+        noxtls_copy_u8(point->x, sizeof(point->x), &data[1], (size_t)size);
+        noxtls_copy_u8(point->y, sizeof(point->y), &data[1U + size], (size_t)size);
+        rc = NOXTLS_RETURN_SUCCESS;
+    } else if(((data[0] == NOXTLS_ECC_POINT_COMPRESSED_EVEN) || (data[0] == NOXTLS_ECC_POINT_COMPRESSED_ODD)) &&
+              (data_len == (1U + size))) {
+#if NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+        noxtls_copy_u8(point->x, sizeof(point->x), &data[1], (size_t)size);
+        rc = ecc_point_decompress(point, curve, (uint8_t)(data[0] & 1U));
+#else
+        rc = NOXTLS_RETURN_NOT_SUPPORTED;
+#endif
+    } else {
+        /* Identity (0x00), hybrid (0x06 / 0x07) and wrong lengths. */
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_ecc_point_validate_public(point, curve);
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        noxtls_secure_zero(point, sizeof(*point));
+    }
+    return rc;
+}
+
+/**
+ * @brief ECC point encode.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param compressed Compressed parameter.
+ * @param out Output buffer or value.
+ * @param out_len Output length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_encode(const ecc_point_t *point, const ecc_curve_params_t *curve,
+                                        uint32_t compressed, uint8_t *out, uint32_t *out_len)
+{
+    uint32_t size;
+    uint32_t need;
+    noxtls_return_t rc;
+
+    if((point == NULL) || (curve == NULL) || (out == NULL) || (out_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+#if !NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+    if(compressed != 0U) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+    rc = noxtls_ecc_point_validate_public(point, curve);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    size = curve->size;
+    need = (compressed != 0U) ? (1U + size) : (1U + (2U * size));
+    if(*out_len < need) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    noxtls_copy_u8(&out[1], (size_t)size, point->x, (size_t)size);
+#if NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+    if(compressed != 0U) {
+        out[0] = (uint8_t)(NOXTLS_ECC_POINT_COMPRESSED_EVEN | (point->y[size - 1U] & 1U));
+    } else
+#endif
+    {
+        out[0] = NOXTLS_ECC_POINT_UNCOMPRESSED;
+        noxtls_copy_u8(&out[1U + size], (size_t)size, point->y, (size_t)size);
+    }
+    *out_len = need;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief ECC key import public.
+ * @param key Cryptographic key structure.
+ * @param curve_type Elliptic curve identifier.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_key_import_public(ecc_key_t *key, ecc_curve_t curve_type,
+                                             const uint8_t *data, uint32_t data_len)
+{
+    noxtls_return_t rc;
+
+    if((key == NULL) || (data == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    rc = noxtls_ecc_key_init(key, curve_type);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    rc = noxtls_ecc_point_decode(&key->Q, key->curve, data, data_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_ecc_key_free(key);
+    }
+    return rc;
+}
+
 /**
  * @brief Free ECC key
  *
  * @param key ECC key
  * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if key is NULL
-*/
+ */
 noxtls_return_t noxtls_ecc_key_free(ecc_key_t *key)
 {
     if(key == NULL) {

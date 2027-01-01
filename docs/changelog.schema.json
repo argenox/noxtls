@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/argenox/noxtls/docs/changelog.schema.json",
   "title": "NoxTLS changelog",
-  "description": "Release history. The docs site reads version, date, changes, fixed and known_issues. Release packaging (noxtls-oem) also reads the optional quality-record fields: summary, highlights, breaking_changes, anomalies, resolved, security and security_recommendations.",
+  "description": "Release history. The docs site reads version, date, changes, fixed and known_issues. Commercial release packaging also reads the optional quality-record fields: summary, highlights, breaking_changes, anomalies, resolved, security and security_recommendations.",
   "type": "object",
   "required": ["releases"],
   "additionalProperties": false,

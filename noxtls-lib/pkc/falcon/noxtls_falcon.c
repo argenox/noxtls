@@ -49,6 +49,15 @@ typedef struct
     uint32_t owned_len;
 } falcon_ws_t;
 
+/**
+ * @internal
+ * @brief Falcon ws acquire.
+ * @param w W parameter.
+ * @param user User parameter.
+ * @param user_len User len in bytes.
+ * @param need Need parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_ws_acquire(falcon_ws_t *w, void *user, uint32_t user_len,
                                          uint32_t need)
 {
@@ -70,11 +79,22 @@ static noxtls_return_t falcon_ws_acquire(falcon_ws_t *w, void *user, uint32_t us
         return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
     }
     p = (uintptr_t)user;
-    p = (p + (uintptr_t)(NOXTLS_FALCON_WS_ALIGN - 1U)) & ~(uintptr_t)(NOXTLS_FALCON_WS_ALIGN - 1U);
-    w->base = (uint8_t *)p;
+    {
+        uintptr_t aligned = (p + (uintptr_t)(NOXTLS_FALCON_WS_ALIGN - 1U)) & ~(uintptr_t)(NOXTLS_FALCON_WS_ALIGN - 1U);
+        size_t off = (size_t)(aligned - p);
+        uint8_t *base = (uint8_t *)user;
+
+        w->base = &base[off];
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon ws release.
+ * @param w W parameter.
+ * @param need Need parameter.
+ */
 static void falcon_ws_release(falcon_ws_t *w, uint32_t need)
 {
     if(w->base != NULL) {
@@ -86,11 +106,22 @@ static void falcon_ws_release(falcon_ws_t *w, uint32_t need)
     w->base = NULL;
 }
 
+/**
+ * @internal
+ * @brief Falcon keygen need.
+ * @param spec Parameter specification.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_keygen_need(const noxtls_falcon_param_spec_t *spec)
 {
     return noxtls_falcon_internal_keygen_ws_len(spec->logn) + (6U * (uint32_t)spec->n);
 }
 
+/**
+ * @brief Falcon public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_public_key_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -98,6 +129,11 @@ uint32_t noxtls_falcon_public_key_len(noxtls_falcon_param_t param)
     return (noxtls_falcon_internal_get_param_spec(param, &spec) == NOXTLS_RETURN_SUCCESS) ? spec.public_key_len : 0U;
 }
 
+/**
+ * @brief Falcon secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_secret_key_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -105,6 +141,11 @@ uint32_t noxtls_falcon_secret_key_len(noxtls_falcon_param_t param)
     return (noxtls_falcon_internal_get_param_spec(param, &spec) == NOXTLS_RETURN_SUCCESS) ? spec.secret_key_len : 0U;
 }
 
+/**
+ * @brief Falcon signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_signature_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -112,6 +153,11 @@ uint32_t noxtls_falcon_signature_len(noxtls_falcon_param_t param)
     return (noxtls_falcon_internal_get_param_spec(param, &spec) == NOXTLS_RETURN_SUCCESS) ? spec.signature_len : 0U;
 }
 
+/**
+ * @brief Falcon keygen workspace len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_keygen_workspace_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -122,6 +168,11 @@ uint32_t noxtls_falcon_keygen_workspace_len(noxtls_falcon_param_t param)
     return falcon_keygen_need(&spec) + NOXTLS_FALCON_WS_ALIGN;
 }
 
+/**
+ * @brief Falcon sign workspace len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_sign_workspace_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -132,6 +183,11 @@ uint32_t noxtls_falcon_sign_workspace_len(noxtls_falcon_param_t param)
     return noxtls_falcon_internal_sign_ws_len(spec.logn) + NOXTLS_FALCON_WS_ALIGN;
 }
 
+/**
+ * @brief Falcon verify workspace len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_verify_workspace_len(noxtls_falcon_param_t param)
 {
     noxtls_falcon_param_spec_t spec;
@@ -142,6 +198,17 @@ uint32_t noxtls_falcon_verify_workspace_len(noxtls_falcon_param_t param)
     return noxtls_falcon_internal_verify_ws_len(spec.logn) + NOXTLS_FALCON_WS_ALIGN;
 }
 
+/**
+ * @brief Falcon keygen ex.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param workspace Scratch workspace buffer.
+ * @param workspace_len Workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_keygen_ex(noxtls_falcon_param_t param,
                                         uint8_t *public_key,
                                         uint32_t public_key_len,
@@ -222,6 +289,15 @@ noxtls_return_t noxtls_falcon_keygen_ex(noxtls_falcon_param_t param,
     return rc;
 }
 
+/**
+ * @brief Falcon keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_keygen(noxtls_falcon_param_t param,
                                      uint8_t *public_key,
                                      uint32_t public_key_len,
@@ -232,6 +308,18 @@ noxtls_return_t noxtls_falcon_keygen(noxtls_falcon_param_t param,
                                    NULL, 0U);
 }
 
+/**
+ * @brief Falcon sign ex.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param workspace Scratch workspace buffer.
+ * @param workspace_len Workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_sign_ex(noxtls_falcon_param_t param,
                                       const uint8_t *secret_key,
                                       const uint8_t *message,
@@ -340,6 +428,16 @@ noxtls_return_t noxtls_falcon_sign_ex(noxtls_falcon_param_t param,
     return rc;
 }
 
+/**
+ * @brief Falcon sign.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_sign(noxtls_falcon_param_t param,
                                    const uint8_t *secret_key,
                                    const uint8_t *message,
@@ -351,6 +449,18 @@ noxtls_return_t noxtls_falcon_sign(noxtls_falcon_param_t param,
                                  NULL, 0U);
 }
 
+/**
+ * @brief Falcon verify ex.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param workspace Scratch workspace buffer.
+ * @param workspace_len Workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_verify_ex(noxtls_falcon_param_t param,
                                         const uint8_t *public_key,
                                         const uint8_t *message,
@@ -399,6 +509,16 @@ noxtls_return_t noxtls_falcon_verify_ex(noxtls_falcon_param_t param,
     return rc;
 }
 
+/**
+ * @brief Falcon verify.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_verify(noxtls_falcon_param_t param,
                                      const uint8_t *public_key,
                                      const uint8_t *message,

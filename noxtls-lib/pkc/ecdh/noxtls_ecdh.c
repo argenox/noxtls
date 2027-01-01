@@ -36,16 +36,15 @@
 
 
 /**
+ * @internal
  * @brief ECDH Compute Shared Secret
- * 
+ *
  * Computes the shared secret from our private key and peer's public key.
  * Shared secret = d * Q_peer, where d is our private key and Q_peer is peer's public point.
- * 
- * @param private_key Our private key
- * @param peer_public_key Peer's public key point
- * @param shared_secret Output buffer for shared secret
- * @param shared_secret_len Input: buffer size, Output: actual shared secret length
- * @return NOXTLS_RETURN_SUCCESS on success
+ *
+ * @param diagnostic Diagnostic parameter.
+ * @param stage Stage parameter.
+ * @param internal_rc Internal rc parameter.
  */
 static void noxtls_ecdh_set_diagnostic(
     noxtls_ecdh_diagnostic_t *diagnostic,
@@ -58,6 +57,15 @@ static void noxtls_ecdh_set_diagnostic(
     }
 }
 
+/**
+ * @brief ECDH compute shared secret ex.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @param diagnostic Diagnostic parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecdh_compute_shared_secret_ex(
     ecc_key_t *private_key,
     const ecc_point_t *peer_public_key,
@@ -133,13 +141,13 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret_ex(
         return NOXTLS_RETURN_ECDH_SCALAR_MULTIPLY_FAILED;
     }
     
-    /* Verify shared point is not at infinity (should not happen with valid inputs) */
-    is_infinity = 1U;
-    for(i = 0U; i < required_len; i += 1U) {
-        if((shared_point.x[i] != 0U) || (shared_point.y[i] != 0U)) {
-            is_infinity = 0U;
-            break;
+    /* Verify shared point is not at infinity (full-buffer scan, no early exit) */
+    {
+        uint32_t acc = 0U;
+        for(i = 0U; i < required_len; i += 1U) {
+            acc |= (uint32_t)shared_point.x[i] | (uint32_t)shared_point.y[i];
         }
+        is_infinity = (acc == 0U) ? 1U : 0U;
     }
     if(is_infinity != 0U) {
         noxtls_ecdh_set_diagnostic(diagnostic,
@@ -156,6 +164,14 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret_ex(
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief ECDH compute shared secret.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecdh_compute_shared_secret(
     ecc_key_t *private_key,
     const ecc_point_t *peer_public_key,
@@ -166,5 +182,77 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret(
                                                 shared_secret, shared_secret_len,
                                                 NULL);
 }
+
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
+/**
+ * @brief ECDH compute shared secret restartable.
+ * @param ctx Operation context.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdh_compute_shared_secret_restartable(
+    noxtls_ecc_restart_t *ctx,
+    const ecc_key_t *private_key,
+    const ecc_point_t *peer_public_key,
+    uint8_t *shared_secret,
+    uint32_t *shared_secret_len)
+{
+    uint32_t budget;
+    uint32_t size;
+    noxtls_return_t rc;
+
+    if((ctx == NULL) || (private_key == NULL) || (peer_public_key == NULL) ||
+       (shared_secret == NULL) || (shared_secret_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((private_key->curve == NULL) || (private_key->d == NULL)) {
+        return NOXTLS_RETURN_ECDH_PRIVATE_KEY_INVALID;
+    }
+    size = private_key->curve->size;
+    if(*shared_secret_len < size) {
+        return NOXTLS_RETURN_ECDH_OUTPUT_TOO_SMALL;
+    }
+    if(ctx->op == NOXTLS_ECC_RESTART_IDLE) {
+#if NOXTLS_FEATURE_ATECC608
+        if(noxtls_ecc_opaque_is_bound(private_key) != 0) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+#endif
+        if(noxtls_ecc_point_validate_public(peer_public_key, private_key->curve) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_ECDH_PEER_PUBLIC_KEY_INVALID;
+        }
+        rc = noxtls_ecc_restart_mul_start(&ctx->mul, private_key->d, peer_public_key, private_key->curve, 1U);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
+        ctx->op = NOXTLS_ECC_RESTART_ECDH;
+    } else if((ctx->op != NOXTLS_ECC_RESTART_ECDH) || (ctx->mul.curve != private_key->curve)) {
+        return NOXTLS_RETURN_BAD_STATE;
+    } else {
+        /* MISRA 15.7: resume */
+    }
+
+    budget = (ctx->max_ops == 0U) ? UINT32_MAX : ctx->max_ops;
+    rc = noxtls_ecc_restart_mul_step(&ctx->mul, &ctx->point, &budget);
+    if(rc == NOXTLS_RETURN_IN_PROGRESS) {
+        return rc;
+    }
+    /* (0, 0) is the identity: a zero private key. */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(noxtls_ecc_point_validate_public(&ctx->point, private_key->curve) != NOXTLS_RETURN_SUCCESS) {
+            rc = NOXTLS_RETURN_ECDH_SHARED_POINT_INFINITY;
+        }
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_copy_u8(shared_secret, (size_t)size, ctx->point.x, (size_t)size);
+        *shared_secret_len = size;
+    }
+    noxtls_ecc_restart_free(ctx);
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_ECC_RESTARTABLE */
 
 #endif /* NOXTLS_FEATURE_ECDH */

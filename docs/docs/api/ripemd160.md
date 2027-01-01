@@ -95,15 +95,13 @@ int main(void)
 noxtls_return_t noxtls_ripemd160_init(noxtls_sha_ctx_t * ctx);
 ```
 
-Start a new RIPEMD-160 computation (ISO/IEC 10118-3).
-
-Sets the context tag to NOXTLS_HASH_RIPEMD160, loads the initial chaining value and clears the block buffer.
+Initialize RIPEMD-160 hashing (ISO/IEC 10118-3).
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated generic hash context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: Context to initialize; uses noxtls_sha_ctx_t. Must not be NULL.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
 
 ### `noxtls_ripemd160_update`
 
@@ -111,17 +109,15 @@ Sets the context tag to NOXTLS_HASH_RIPEMD160, loads the initial chaining value 
 noxtls_return_t noxtls_ripemd160_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into a RIPEMD-160 computation.
-
-May be called any number of times between noxtls_ripemd160_init and noxtls_ripemd160_finish. Bytes that do not fill a 64-byte block are buffered in the context.
+Feed data into the RIPEMD-160 hash.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_ripemd160_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx`: Initialized RIPEMD-160 context from noxtls_ripemd160_init.
+- `data`: Input data; may be NULL only if len is 0.
+- `len`: Number of bytes to hash.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL or data is NULL with len non-zero.
 
 ### `noxtls_ripemd160_finish`
 
@@ -129,16 +125,14 @@ May be called any number of times between noxtls_ripemd160_init and noxtls_ripem
 noxtls_return_t noxtls_ripemd160_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash);
 ```
 
-Pad the message, finish the RIPEMD-160 computation and write the digest.
-
-Initialise the context again before reuse.
+Finalize RIPEMD-160 and write the 20-byte digest.
 
 **Parameters:**
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives HASH_RIPEMD160_OUT_LEN (20) bytes. Caller-allocated. Must not be NULL.
+- `ctx`: Initialized RIPEMD-160 context.
+- `hash`: Output buffer; must hold at least HASH_RIPEMD160_OUT_LEN (20) bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_FAILED if the internal block processing fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx or hash is NULL.
 
 ### `noxtls_ripemd160_verify`
 
@@ -146,15 +140,13 @@ Initialise the context again before reuse.
 noxtls_return_t noxtls_ripemd160_verify(const uint8_t * data, uint32_t len, const uint8_t * expected);
 ```
 
-Hash a buffer with RIPEMD-160 in one call and compare the result with an expected digest.
-
-The comparison is constant time (noxtls_ct_equal). The temporary context and digest are zeroed before returning.
+Compute RIPEMD-160 of data and compare to expected digest.
 
 **Parameters:**
 
-- `data` (in): Message bytes, len readable bytes. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data.
-- `expected` (in): Expected digest, HASH_RIPEMD160_OUT_LEN (20) readable bytes. Must not be NULL.
+- `data`: Input data to hash; may be NULL only if len is 0.
+- `len`: Number of bytes to hash.
+- `expected`: Expected 20-byte RIPEMD-160 digest for comparison.
 
-**Returns:** NOXTLS_RETURN_SUCCESS if the digests are equal. NOXTLS_RETURN_FAILED if they differ or on any error.
+**Returns:** NOXTLS_RETURN_SUCCESS if digest matches, NOXTLS_RETURN_FAILED otherwise or on error.
 

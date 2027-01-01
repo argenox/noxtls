@@ -1,182 +1,128 @@
 ---
 sidebar_position: 7
-title: Port to your platform
-description: Checklist for bringing NoxTLS up on Zephyr, ESP-IDF, an RTOS or bare metal. Covers build integration, configuration, memory, entropy, time and transport.
+title: Port NoxTLS to Your Platform
+description: Integrate NoxTLS on Zephyr, custom RTOS, or bare-metal with CMake, memory, entropy, and I/O hooks.
 keywords:
   - porting
   - zephyr
-  - esp-idf
   - embedded
   - platform
 ---
 
-# Port to your platform
+# Port NoxTLS to Your Platform
 
-NoxTLS is C99 with no operating system dependency in the core. A port connects six things: the build, the configuration, memory, entropy, time and the transport. This page is the checklist. The [Porting reference](../porting-guide.md) has the details for each item.
+NoxTLS is **C99** and designed to port to embedded targets, desktop hosts, and RTOS environments. This page is a practical checklist; the [Porting Guide](../porting-guide) has additional detail.
 
-## Checklist
+## Porting checklist
 
-| Step | What to do | Details |
-|------|------------|---------|
-| 1. Build | Add the library to your build with CMake, the Zephyr module or the ESP-IDF component | Below |
-| 2. Configure | Enable only the protocols and algorithms you ship | [Configuration reference](../configuration-guide.md), [Footprint tuning](../guides/footprint-tuning.md) |
-| 3. Memory | Choose the system heap, a static buffer pool or build-time sized static memory | [Memory usage](../memory-usage.md), [Static memory](../static-memory.md) |
-| 4. Entropy | Install a callback that returns full-entropy random bytes | [Entropy and RNG](../guides/entropy.md) |
-| 5. Time | Provide wall-clock time for certificate validity and a millisecond clock for DTLS | Below |
-| 6. Transport | Write the send and receive callbacks for your network stack | [Your first TLS client](./tls-client.md), [Your first DTLS endpoint](./dtls-embedded.md) |
-| 7. Threads | If several threads use the library, install the locks | [Threading](../guides/threading.md) |
-| 8. Test | Run a handshake against a host you control | Below |
+| Step | What to do |
+|------|------------|
+| 1. Build integration | CMake subdirectory, or compile `noxtls-lib/` sources in your IDE/Makefile |
+| 2. Configuration | Pick a [profile](../configuration-guide); disable unused algorithms |
+| 3. Memory | Route allocations to your heap or static pools |
+| 4. Entropy | Provide a CSPRNG (`/dev/urandom`, hardware TRNG, RTOS service) |
+| 5. Time (optional) | RTC for certificate validity; or test-only time bypass |
+| 6. Transport | TCP for TLS, UDP for DTLS - send/recv callbacks |
+| 7. Test | Run unit tests on host; target smoke tests on device |
 
-## 1. Build integration
-
-### CMake project
+## CMake integration (recommended)
 
 ```cmake
-set(BUILD_APPLICATIONS OFF CACHE BOOL "" FORCE)
-set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
-add_subdirectory(path/to/noxtls noxtls)
-
-target_link_libraries(your_app PRIVATE noxtls_tls)
+add_subdirectory(path/to/noxtls)
+target_link_libraries(your_app PRIVATE noxtls_tls noxtls_pkc noxtls_hash noxtls_common)
+# Link only the targets your app needs — see the top-level CMakeLists.txt
 ```
 
-`noxtls_tls` carries its include directories and the libraries it depends on. A product that uses only cryptography links the narrower targets instead, for example `noxtls_encryption`, `noxtls_hash` or `noxtls_pkc`.
+When NoxTLS is added as a subproject via `add_subdirectory()`, `BUILD_TESTS` and `BUILD_APPLICATIONS` default to `OFF` automatically, so only the NoxTLS library targets you link are compiled.
 
-A target that links the NoxTLS targets compiles the NoxTLS headers with the configuration the library was built with. The `NOXTLS_` settings are written to `noxtls_build_config/noxtls_build_config.h` in the build tree, and the NoxTLS targets pass `NOXTLS_BUILD_CONFIG=1` and that directory to every consumer outside the NoxTLS source tree. A source file that includes NoxTLS headers but is compiled without linking these targets does not get the settings. It must use the same definitions itself, or the link fails on the ABI fingerprint symbol `noxtls_abi_*`.
+Available library targets include `noxtls_tls`, `noxtls_cert`, `noxtls_pkc`, `noxtls_hash`, `noxtls_encryption`, `noxtls_mac`, `noxtls_kdf`, `noxtls_drbg`, and `noxtls_common`. For `crypto_only` builds that call hash or PKC APIs directly without `noxtls_tls`, include `noxtls_hash` in `target_link_libraries(...)` (for example `noxtls_pkc noxtls_hash noxtls_encryption noxtls_common`).
 
-For a library-only build from the command line:
+A target that links the NoxTLS targets compiles the NoxTLS headers with the library's
+configuration, whatever its own compile definitions say. The `NOXTLS_*` settings
+(features, static memory and its profile, the ABI layout id) are written to
+`noxtls_build_config/noxtls_build_config.h` in the build tree, and the NoxTLS targets
+pass `NOXTLS_BUILD_CONFIG=1` and that directory to every consumer outside the NoxTLS
+source tree; `noxtls_config.h` includes the header first. A source compiled without the
+NoxTLS targets (no `target_link_libraries`) does not get it and must use the same
+definitions itself, or it fails to link on the ABI fingerprint (`noxtls_abi_*`).
+
+For library-only firmware (run from the NoxTLS repository root):
 
 ```bash
-cmake -S . -B build -D BUILD_APPLICATIONS=OFF -D BUILD_TESTS=OFF
-cmake --build build
+cmake -S . -B build \
+  -D BUILD_APPLICATIONS=OFF \
+  -D BUILD_TESTS=OFF \
+  -D NOXTLS_PROFILE=minimal_tls_client
 ```
 
-Set `-D NOXTLS_OMIT_UT_SOURCES=ON` for firmware builds to leave out sources that only the unit tests and debug helpers use.
+## Zephyr RTOS
 
-### Zephyr
+Typical pattern:
 
-NoxTLS is a Zephyr module. Add it to the west manifest of your workspace:
+1. Add NoxTLS as a west module or `add_subdirectory` from your app CMake.
+2. Set `NOXTLS_OMIT_UT_SOURCES ON` so unit-test sources are excluded.
+3. Link against `zephyr_interface` / NoxTLS targets so ABI matches the kernel build.
+4. Implement socket or offloaded networking that feeds TLS/DTLS record read/write.
+5. Map entropy to the Zephyr random API or hardware driver.
 
-```yaml
-manifest:
-  projects:
-    - name: noxtls
-      url: https://github.com/argenox/noxtls
-      revision: master
-      path: modules/crypto/noxtls
-```
+See Zephyr-specific notes in [Porting Guide](../porting-guide) and [Getting Started](../getting-started).
 
-Run `west update`, then enable the module in `prj.conf`:
+## Memory
 
-```ini
-CONFIG_NOXTLS=y
-CONFIG_ENTROPY_GENERATOR=y
-CONFIG_NOXTLS_USE_ZEPHYR_ENTROPY=y
-CONFIG_COMMON_LIBC_MALLOC=y
-```
+Default allocation uses `malloc` / `free`. Options:
 
-Link it from the application `CMakeLists.txt`:
+- Wrap standard library allocators at link time
+- Use static buffers for TLS contexts where possible ([Memory usage](../memory-usage))
+- Enable bounded allocator patterns for safety-critical firmware (see library memory APIs in [Common](../api/common))
 
-```cmake
-target_link_libraries(app PRIVATE noxtls)
-```
+## Entropy and DRBG
 
-With `CONFIG_NOXTLS_USE_ZEPHYR_ENTROPY=y` the module registers the Zephyr entropy driver at start-up. Features and buffer sizes are set with `CONFIG_NOXTLS_` options in `prj.conf` or `menuconfig`. The [Zephyr port README](https://github.com/argenox/noxtls/blob/master/ports/zephyr/README.md) covers the sample, Twister tests and the Kconfig options.
+Key generation, DTLS cookies, and nonces require unpredictable bytes. Wire the platform hook used by the DRBG seed path (see [DRBG](../api/drbg) and port-specific notes under `ports/`).
 
-### ESP-IDF
+Never ship with a stub RNG that returns predictable values.
 
-NoxTLS is an ESP-IDF component in the ESP Component Registry:
+## TLS and DTLS I/O
 
-```bash
-idf.py add-dependency "argenox/noxtls"
-```
+The stack is **transport-agnostic**:
 
-Enable it with `CONFIG_NOXTLS=y` and `CONFIG_NOXTLS_USE_ESP_ENTROPY=y`. See the [ESP32 page](../demos/esp32.md) and the [ESP-IDF port README](https://github.com/argenox/noxtls/blob/master/ports/esp-idf/README.md).
+- **TLS:** read/write encrypted records on a connected TCP stream
+- **DTLS:** datagram-oriented send/receive with MTU awareness
 
-### Other build systems
+Start from host samples (`https_client`, `https_server`), then replace socket calls with your driver. [Run DTLS on Embedded Devices](./dtls-embedded) covers UDP-specific tuning.
 
-Compile the sources under `noxtls-lib/` that match your configuration and add the same include directories as the CMake targets. The `CMakeLists.txt` file in each module directory lists the sources and the feature option that selects each one. Define the same `NOXTLS_` macros for the library and for your application.
+## Hardware acceleration (optional)
 
-## 2. Configuration
-
-Each feature is a CMake option named `NOXTLS_CFG_FEATURE_` followed by the feature, and a matching `NOXTLS_FEATURE_` macro in `noxtls_config.h`. Presets set many of them at once:
-
-| Preset | Contents |
-|--------|----------|
-| `minimal_tls_client` | TLS 1.2 and 1.3 with AES-GCM, SHA-256, ECDSA and ECDH on the NIST curves, and X25519. No RSA, SHA-384, ChaCha20-Poly1305, EdDSA or DTLS. |
-| `tls_server_pki` | TLS and DTLS with RSA, ECDSA, Ed25519 and certificate writing. No legacy ciphers, SHA-1, MD5 or SHA-3. |
-| `crypto_only` | Algorithms without certificates, TLS or DTLS. |
-| `fips_like_profile` | NIST algorithm families only. No ChaCha20-Poly1305, X25519, X448, Ed25519 or DTLS. |
-| `cnsa2_tls13` | TLS 1.3 with ML-KEM, ML-DSA, AES-256-GCM and SHA-384. No TLS 1.2. See [CNSA 2.0 readiness](../cnsa2-readiness.md). |
-
-Select one with `-D NOXTLS_PROFILE=name`. Check that a preset contains what your peers need before you adopt it: a client built with `minimal_tls_client` cannot verify a server whose certificate chain uses RSA or SHA-384.
-
-## 3. Memory
-
-| Mode | Setting | Behavior |
-|------|---------|----------|
-| System heap | default | Allocations go through `noxtls_malloc()` to `malloc()` and `free()` |
-| Static buffer pool | `NOXTLS_USE_STATIC_BUFFERS=1` | The library allocator serves requests from one buffer that you pass to `noxtls_mem_init()` |
-| Static memory | `NOXTLS_CONFIG_STATIC_MEMORY=ON` | Every byte is sized at build time. Each connection gets a caller-provided block and nothing reaches a heap |
-
-A `tls13_context_t` is a few kilobytes (about 3.3 KB on a 64-bit host). Place contexts in static storage or on a heap, not on a small task stack.
-
-## 4. Entropy
-
-Key generation, handshake randoms and DTLS cookies need unpredictable bytes. On Linux, macOS and Windows the library reads the operating system generator. The Zephyr and ESP-IDF ports install their platform source. Everywhere else, install a callback before the first cryptographic call:
-
-```c
-#include "noxtls_drbg.h"
-
-/* Fill out with len bytes from the hardware TRNG. Return another code on failure. */
-static noxtls_return_t board_entropy(uint8_t *out, uint32_t len)
-{
-    return board_trng_read(out, len) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
-}
-
-void board_crypto_init(void)
-{
-    noxtls_drbg_set_entropy_callback(board_entropy);
-    noxtls_drbg_set_entropy_source(NOXTLS_ENTROPY_SOURCE_CUSTOM);
-}
-```
-
-This is a fragment: `board_trng_read()` stands for your driver. The callback must fill exactly `len` bytes and every byte must carry full entropy. Never ship a build that uses `NOXTLS_ENTROPY_SOURCE_DUMMY`. It is predictable and exists for tests.
-
-## 5. Time
-
-- Certificate validity. With `NOXTLS_HAVE_TIME=1` (the default) the library calls `time()`. Set the system clock from an RTC or the network before the first handshake. With `NOXTLS_HAVE_TIME=0` the validity dates are not checked.
-- DTLS retransmission. Register a monotonic millisecond clock with `noxtls_tls_set_time_callback()`.
-
-## 6. Transport
-
-NoxTLS does not own sockets. For TLS you provide two functions that move a byte stream. For DTLS each call moves one datagram, and the receive function returns 0 when nothing arrived in time. The tutorials show both with BSD sockets, and the callback bodies are the only part you rewrite for lwIP, Zephyr sockets or a modem driver.
-
-## Hardware acceleration
-
-Acceleration is selected at build time and falls back to the portable C code for operations the hardware does not support.
-
-| Platform | Option or page |
-|----------|----------------|
-| x86 and x86-64 with AES-NI | `NOXTLS_CFG_FEATURE_AES_ACCEL_NI=ON` |
+| Platform | Option |
+|----------|--------|
+| x86/x64 | `NOXTLS_CFG_FEATURE_AES_ACCEL_NI=ON` |
 | Apple Silicon | `NOXTLS_CFG_FEATURE_AES_ACCEL_APPLE=ON` |
-| ESP32 family | Enabled by the ESP-IDF component. See [ESP32](../demos/esp32.md) |
-| STM32 | `NOXTLS_CFG_FEATURE_STM32_HW_ACCEL=ON`. See [STM32F413ZH](../demos/stm32/stm32f413zh.md) and [STM32WB](../stm32wb-accelerator.md) |
-| TI CC13xx | [CC13xx accelerator](../cc13xx-accelerator.md) |
-| Silicon Labs EFR32xG2x | [EFR32xG2x accelerator](../efr32xg2x-accelerator.md) |
-| Microchip ATECC608 | [ATECC608 secure element](../atecc608-secure-element.md) |
+| STM32 / ESP | Vendor files under `ports/` and `vendor/` |
 
-The backends are in `noxtls-lib/vendor/`. The ESP32 backends are in `ports/esp-idf/target/`.
+Acceleration is selected at build time; see [Configuration Guide](../configuration-guide).
 
-## 8. Test on the target
+## Feature trimming
 
-Bring the port up in this order, so that each step tests one new thing:
+Use `NOXTLS_PROFILE=crypto_only` if you only need algorithms without TLS. Use `minimal_tls_client` for TLS client + modern crypto without server-heavy legacy suites.
 
-1. Run a known-answer test for one hash and one AEAD, for example SHA-256 and AES-GCM. This proves the build and the configuration.
-2. Generate random bytes twice across a reset and compare. Identical output means the entropy source is not connected.
-3. Run a TLS client against `https_server` on your development machine. Start it with `-if` and the address of the network interface the device can reach, because it listens on `127.0.0.1` by default.
-4. For DTLS, run `dtls_psk_min server` on the host and your client on the device, then repeat with packet loss.
-5. Measure heap and stack at the handshake peak and compare with [Memory usage](../memory-usage.md).
+Preprocessor flags mirror CMake options - see `noxtls_config.h` and [Build config API](../api/build_config).
 
-## Next step
+## Validate on the target
 
-The [Porting reference](../porting-guide.md) describes each hook in detail. For problems during bring-up, see [Troubleshooting](../guides/troubleshooting.md).
+1. Build a minimal app that runs AES-SHA self-tests or known-answer tests from your CI vectors.
+2. Run TLS client against a known public server (or your staging HTTPS endpoint).
+3. Run DTLS PSK against OpenSSL on a host (commands in [DTLS PSK demo](../applications/app_dtls_psk_demo)).
+4. Stress-test MTU and packet loss on your radio link.
+
+## Get help from reference material
+
+| Resource | Topic |
+|----------|--------|
+| [Architecture](../architecture) | Module layout |
+| [Configuration Guide](../configuration-guide) | Flags and profiles |
+| [Security](../security) | Hardening expectations |
+| [Porting Guide](../porting-guide) | Extended porting narrative |
+| [Start Here - Quickstart](./quickstart) | Host build sanity |
+
+## Next steps
+
+You should now have a path from host build to TLS or DTLS app to certificates to target port. Keep the [Crypto API](../api) and [TLS component](../tls) guides open as you implement production features.

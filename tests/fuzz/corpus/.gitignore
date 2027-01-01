@@ -1,0 +1,2 @@
+# Track curated fuzzing seed corpora despite root *.bin/*.der/*.pem ignores
+!*

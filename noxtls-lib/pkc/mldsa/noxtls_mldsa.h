@@ -71,34 +71,107 @@ typedef uint32_t noxtls_mldsa_prehash_t;
 
 /** Largest value returned by noxtls_mldsa_workspace_len() (ML-DSA-87 sign). */
 #define NOXTLS_MLDSA_MAX_WORKSPACE_LEN 11264u
+/** Largest value returned by noxtls_mldsa_sign_workspace_len() (ML-DSA-87, level 2). */
+#define NOXTLS_MLDSA_MAX_SIGN_CACHE_WORKSPACE_LEN 99328u
 
 #if NOXTLS_FEATURE_ML_DSA
+/**
+ * @brief ML-DSA public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mldsa_public_key_len(noxtls_mldsa_param_t param);
+/**
+ * @brief ML-DSA secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mldsa_secret_key_len(noxtls_mldsa_param_t param);
+/**
+ * @brief ML-DSA signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_mldsa_signature_len(noxtls_mldsa_param_t param);
 /**
  * @brief Workspace bytes covering every operation of a parameter set
  *        (sign (k+3) KiB, verify (l+3) KiB, keygen 3 KiB): 7168 / 9216 / 11264.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_mldsa_workspace_len(noxtls_mldsa_param_t param);
-/** @deprecated No-op kept for ABI compatibility; use noxtls_mldsa_keygen_ex() with a seed. */
+/**
+ * @brief Workspace bytes for signing at a cache level (ML-DSA-44 / -65 / -87).
+ *
+ * Level 0: 7168 / 9216 / 11264, the minimum; every rejection round expands the public matrix
+ * again and samples the mask vector twice. Level 1: 27648 / 45056 / 75776; the matrix is
+ * expanded once per signature and the mask sampled once per round. Level 2: 39936 / 62464 /
+ * 99328; NTT(s1), NTT(s2) and NTT(t0) are also computed once per signature. A signing call
+ * uses the highest level that fits in the workspace it is given; the signature bytes do not
+ * depend on the level, only time and memory do. Returns 0 for an unsupported set or level.
+ * @param param Algorithm parameter set identifier.
+ * @param cache_level Cache level parameter.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_mldsa_sign_workspace_len(noxtls_mldsa_param_t param, uint32_t cache_level);
+/**
+ * @brief ML-DSA set test seed sequence.
+ * @deprecated No-op kept for ABI compatibility; use noxtls_mldsa_keygen_ex() with a seed.
+ * @param bytes Bytes input.
+ * @param byte_len Byte len in bytes.
+ */
 void noxtls_mldsa_set_test_seed_sequence(const uint8_t *bytes, uint32_t byte_len);
-/** @deprecated No-op kept for ABI compatibility; use the _ex / _internal signing APIs. */
+/**
+ * @brief ML-DSA set test signing overrides.
+ * @deprecated No-op kept for ABI compatibility; use the _ex / _internal signing APIs.
+ * @param pre Pre input.
+ * @param pre_len Pre len in bytes.
+ * @param rnd Rnd input.
+ * @param rnd_len Rnd len in bytes.
+ * @param externalmu Externalmu parameter.
+ */
 void noxtls_mldsa_set_test_signing_overrides(const uint8_t *pre,
                                              uint32_t pre_len,
                                              const uint8_t *rnd,
                                              uint32_t rnd_len,
                                              uint8_t externalmu);
 
+/**
+ * @brief ML-DSA keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_keygen(noxtls_mldsa_param_t param,
                                     uint8_t *public_key,
                                     uint8_t *secret_key);
+/**
+ * @brief ML-DSA sign.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_sign(noxtls_mldsa_param_t param,
                                   const uint8_t *secret_key,
                                   const uint8_t *noxtls_message,
                                   uint32_t message_len,
                                   uint8_t *signature,
                                   uint32_t *signature_len);
+/**
+ * @brief ML-DSA verify.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_verify(noxtls_mldsa_param_t param,
                                     const uint8_t *public_key,
                                     const uint8_t *noxtls_message,
@@ -117,14 +190,37 @@ noxtls_return_t noxtls_mldsa_verify(noxtls_mldsa_param_t param,
  * a signature of the wrong length.
  */
 
-/** @brief ML-DSA.KeyGen; seed = 32-byte xi (KeyGen_internal) or NULL for a DRBG seed. */
+/**
+ * @brief ML-DSA.KeyGen; seed = 32-byte xi (KeyGen_internal) or NULL for a DRBG seed.
+ * @param param Algorithm parameter set identifier.
+ * @param seed Seed buffer.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_keygen_ex(noxtls_mldsa_param_t param,
                                        const uint8_t *seed,
                                        uint8_t *public_key,
                                        uint8_t *secret_key,
                                        void *ws,
                                        uint32_t ws_len);
-/** @brief Pure ML-DSA.Sign with a context string (ctx_len <= 255). */
+/**
+ * @brief Pure ML-DSA.Sign with a context string (ctx_len <= 255).
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param rnd Rnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_sign_ex(noxtls_mldsa_param_t param,
                                      const uint8_t *secret_key,
                                      const uint8_t *message,
@@ -136,7 +232,20 @@ noxtls_return_t noxtls_mldsa_sign_ex(noxtls_mldsa_param_t param,
                                      uint32_t *signature_len,
                                      void *ws,
                                      uint32_t ws_len);
-/** @brief Pure ML-DSA.Verify with a context string. */
+/**
+ * @brief Pure ML-DSA.Verify with a context string.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_verify_ex(noxtls_mldsa_param_t param,
                                        const uint8_t *public_key,
                                        const uint8_t *message,
@@ -147,7 +256,22 @@ noxtls_return_t noxtls_mldsa_verify_ex(noxtls_mldsa_param_t param,
                                        uint32_t signature_len,
                                        void *ws,
                                        uint32_t ws_len);
-/** @brief HashML-DSA.Sign over a caller-computed digest PH(M). */
+/**
+ * @brief HashML-DSA.Sign over a caller-computed digest PH(M).
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param ph Ph parameter.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param rnd Rnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_hash_sign_ex(noxtls_mldsa_param_t param,
                                           const uint8_t *secret_key,
                                           noxtls_mldsa_prehash_t ph,
@@ -160,7 +284,21 @@ noxtls_return_t noxtls_mldsa_hash_sign_ex(noxtls_mldsa_param_t param,
                                           uint32_t *signature_len,
                                           void *ws,
                                           uint32_t ws_len);
-/** @brief HashML-DSA.Verify over a caller-computed digest PH(M). */
+/**
+ * @brief HashML-DSA.Verify over a caller-computed digest PH(M).
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param ph Ph parameter.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_hash_verify_ex(noxtls_mldsa_param_t param,
                                             const uint8_t *public_key,
                                             noxtls_mldsa_prehash_t ph,
@@ -172,7 +310,20 @@ noxtls_return_t noxtls_mldsa_hash_verify_ex(noxtls_mldsa_param_t param,
                                             uint32_t signature_len,
                                             void *ws,
                                             uint32_t ws_len);
-/** @brief ML-DSA.Sign_internal over M' (or a 64-byte external mu when external_mu != 0). */
+/**
+ * @brief ML-DSA.Sign_internal over M' (or a 64-byte external mu when external_mu != 0).
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param mprime Mprime input.
+ * @param mprime_len Mprime len in bytes.
+ * @param external_mu External mu parameter.
+ * @param rnd Rnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_sign_internal(noxtls_mldsa_param_t param,
                                            const uint8_t *secret_key,
                                            const uint8_t *mprime,
@@ -183,7 +334,19 @@ noxtls_return_t noxtls_mldsa_sign_internal(noxtls_mldsa_param_t param,
                                            uint32_t *signature_len,
                                            void *ws,
                                            uint32_t ws_len);
-/** @brief ML-DSA.Verify_internal over M' (or a 64-byte external mu when external_mu != 0). */
+/**
+ * @brief ML-DSA.Verify_internal over M' (or a 64-byte external mu when external_mu != 0).
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param mprime Mprime input.
+ * @param mprime_len Mprime len in bytes.
+ * @param external_mu External mu parameter.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_mldsa_verify_internal(noxtls_mldsa_param_t param,
                                              const uint8_t *public_key,
                                              const uint8_t *mprime,

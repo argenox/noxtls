@@ -10,6 +10,15 @@ endif()
 if(NOXTLS_CFG_FEATURE_PBKDF2)
     list(APPEND NOXTLS_KDF_SOURCES noxtls_pbkdf.c)
 endif()
+if(NOXTLS_CFG_FEATURE_SP800_108 OR NOXTLS_CFG_FEATURE_SP800_56C OR NOXTLS_CFG_FEATURE_X963KDF)
+    list(APPEND NOXTLS_KDF_SOURCES noxtls_kbkdf.c)
+endif()
+if(NOXTLS_CFG_FEATURE_SCRYPT)
+    list(APPEND NOXTLS_KDF_SOURCES noxtls_scrypt.c)
+endif()
+if(NOXTLS_CFG_FEATURE_ARGON2)
+    list(APPEND NOXTLS_KDF_SOURCES noxtls_argon2.c)
+endif()
 
 add_library(noxtls_kdf STATIC
     ${NOXTLS_KDF_SOURCES}
@@ -32,3 +41,11 @@ target_link_libraries(noxtls_kdf PUBLIC
     noxtls_mac
     noxtls_common
 )
+
+# AES-CMAC PRF (SP 800-108 / 800-56C) and BLAKE2b (Argon2id).
+if((NOXTLS_CFG_FEATURE_SP800_108 OR NOXTLS_CFG_FEATURE_SP800_56C) AND NOXTLS_CFG_FEATURE_AES_CMAC)
+    target_link_libraries(noxtls_kdf PUBLIC noxtls_encryption)
+endif()
+if(NOXTLS_CFG_FEATURE_X963KDF OR NOXTLS_CFG_FEATURE_SP800_56C OR NOXTLS_CFG_FEATURE_ARGON2)
+    target_link_libraries(noxtls_kdf PUBLIC noxtls_hash)
+endif()

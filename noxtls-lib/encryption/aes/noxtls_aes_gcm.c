@@ -23,8 +23,12 @@
 
 #include <string.h>
 #include "noxtls_aes_gcm.h"
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+#include "common/noxtls_crypto_provider.h"
+#endif
 #include "noxtls_aes_internal.h"
 #include "noxtls_aes_accel.h"
+#include "../aead/noxtls_ghash.h"
 #include "noxtls_common.h"
 #include "common/noxtls_ct.h"
 #include "noxtls_ct.h"
@@ -61,10 +65,7 @@ static void gcm_xor(uint8_t *out, const uint8_t *a, const uint8_t *b)
 
 static void gcm_xor_inplace(uint8_t *out, const uint8_t *in)
 {
-    uint32_t i = 0U;
-    for (i = 0U; i < 16U; i += 1U) {
-        out[i] = (uint8_t)(out[i] ^ in[i]);
-    }
+    noxtls_aes_xor_block(out, out, in);
 }
 
 static void gcm_xor_stream_partial(uint8_t *out, const uint8_t *in, const uint8_t *stream, uint32_t len)
@@ -75,74 +76,8 @@ static void gcm_xor_stream_partial(uint8_t *out, const uint8_t *in, const uint8_
     }
 }
 
-/** Shoup 4-bit GHASH H-table size (H[i] = i * H). */
-#define NOXTLS_GCM_HTABLE_SIZE          16U
-/** Index of H^1 in the Shoup H-table (binary 1000b). */
-#define NOXTLS_GCM_HTABLE_H1_INDEX      (NOXTLS_GCM_HTABLE_SIZE / 2U)
-/** last4[] reduction lookup size (one entry per 4-bit remainder). */
-#define NOXTLS_GCM_LAST4_SIZE           16U
-/** GF(2^128) reduction byte for the degree-128 term (R = x^128+x^7+x^2+x+1). */
-#define NOXTLS_GCM_POLY_R_BYTE          0xE1U
-/** Bit width of one GHASH nibble. */
-#define NOXTLS_GCM_NIBBLE_BITS          4U
-/** Mask for a low nibble. */
-#define NOXTLS_GCM_NIBBLE_MASK          0x0FU
-/** Shift used to place last4[rem] into the high half of u64z[0]. */
-#define NOXTLS_GCM_LAST4_SHIFT          48U
 /** Bytes in a GCM/GHASH block. */
 #define NOXTLS_GCM_BLOCK_BYTES          16U
-
-#ifndef NOXTLS_GCM_TABLE_BITS
-#define NOXTLS_GCM_TABLE_BITS 0
-#endif
-#if (NOXTLS_GCM_TABLE_BITS != 0) && (NOXTLS_GCM_TABLE_BITS != 4)
-#error "NOXTLS_GCM_TABLE_BITS must be 0 (bit-serial) or 4 (Shoup 4-bit table)"
-#endif
-
-/**
- * GHASH key material for one GCM operation. It lives on the caller's stack
- * for the duration of one encrypt/decrypt call and is wiped before return:
- * there is no static cache, so the code is reentrant and a hash subkey never
- * outlives the operation that derived it.
- */
-typedef struct
-{
-#if NOXTLS_GCM_TABLE_BITS == 4
-    uint64_t table[NOXTLS_GCM_HTABLE_SIZE][2];  /* Shoup table, H[i] = i * H */
-#else
-    uint64_t h[2];                              /* H as two big-endian halves */
-#endif
-} gcm_ghash_key_t;
-
-#if NOXTLS_GCM_TABLE_BITS == 4
-/**
- * last4[x] = x * P^128 in GF(2^128) (Shoup / MGV 4-bit method).
- * Public field arithmetic constants.
- */
-static const uint16_t gcm_last4[NOXTLS_GCM_LAST4_SIZE] = {
-    0x0000U, 0x1c20U, 0x3840U, 0x2460U,
-    0x7080U, 0x6ca0U, 0x48c0U, 0x54e0U,
-    0xe100U, 0xfd20U, 0xd940U, 0xc560U,
-    0x9180U, 0x8da0U, 0xa9c0U, 0xb5e0U
-};
-#endif
-
-/**
- * @brief Load a big-endian uint64 from a byte buffer.
- * @param p Source pointer (8 bytes).
- * @return Big-endian interpreted value.
- */
-static uint64_t gcm_load_be64(const uint8_t *p)
-{
-    return ((uint64_t)p[0] << 56) |
-           ((uint64_t)p[1] << 48) |
-           ((uint64_t)p[2] << 40) |
-           ((uint64_t)p[3] << 32) |
-           ((uint64_t)p[4] << 24) |
-           ((uint64_t)p[5] << 16) |
-           ((uint64_t)p[6] << 8) |
-           (uint64_t)p[7];
-}
 
 /**
  * @brief Store a uint64 as big-endian bytes.
@@ -162,189 +97,6 @@ static void gcm_store_be64(uint8_t *p, uint64_t v)
     p[7] = (uint8_t)v;
 }
 
-#if (NOXTLS_GCM_TABLE_BITS == 0) || defined(NOXTLS_GCM_GHASH_SELFCHECK)
-/**
- * @brief Constant-time bit-serial GF(2^128) multiply (SP 800-38D Algorithm 1).
- *
- * No table and no secret-dependent branches or memory indices: each of the
- * 128 steps conditionally accumulates V with a mask derived from one bit of
- * x and shifts V right with reduction.
- *
- * @param x Field element; replaced with x * H.
- * @param hkey H as two big-endian halves.
- * @return None.
- */
-static void gcm_mul_bitserial(uint8_t *x, const uint64_t hkey[2])
-{
-    uint64_t z0 = 0U;
-    uint64_t z1 = 0U;
-    uint64_t v0 = hkey[0];
-    uint64_t v1 = hkey[1];
-    uint64_t x0 = gcm_load_be64(x);
-    uint64_t x1 = gcm_load_be64(&x[8U]);
-    uint32_t i;
-
-    for (i = 0U; i < 128U; i += 1U) {
-        uint64_t bit = (i < 64U) ? ((x0 >> (63U - i)) & 1U) : ((x1 >> (127U - i)) & 1U);
-        uint64_t mask = (uint64_t)0U - bit;
-        uint64_t lsb = v1 & 1U;
-
-        z0 ^= (v0 & mask);
-        z1 ^= (v1 & mask);
-        v1 = (v1 >> 1) | (v0 << 63);
-        v0 = (v0 >> 1) ^ (((uint64_t)0U - lsb) & ((uint64_t)NOXTLS_GCM_POLY_R_BYTE << 56));
-    }
-
-    gcm_store_be64(&x[0U], z0);
-    gcm_store_be64(&x[8U], z1);
-}
-#endif
-
-#if NOXTLS_GCM_TABLE_BITS == 4
-/**
- * @brief One-bit right shift of a BE-packed GHASH element with reduction.
- *
- * Operates on H-table entries packed as two big-endian uint64 halves
- * (bytes 0..7 in dst[0]/src[0], bytes 8..15 in dst[1]/src[1]).
- *
- * @param dst Destination element.
- * @param src Source element.
- * @return None.
- */
-static void gcm_gen_table_rightshift(uint64_t dst[2], const uint64_t src[2])
-{
-    const uint64_t hi = src[0];
-    const uint64_t lo = src[1];
-    const uint64_t lsb_mask = (uint64_t)0U - (lo & 1ULL);
-
-    dst[1] = (lo >> 1) | (hi << 63);
-    dst[0] = (hi >> 1) ^ (lsb_mask & ((uint64_t)NOXTLS_GCM_POLY_R_BYTE << 56));
-}
-
-/**
- * @brief GF(2^128) multiply x by H using Shoup's 4-bit small table.
- *
- * Processes x from byte 15 down to 0; for each byte the low nibble is
- * applied, then a 4-bit word shift with last4 reduction, then the high
- * nibble (matching the standard small-table GHASH multiply).
- *
- * @param x Field element; replaced with x * H.
- * @param H Precomputed Shoup table.
- * @return None.
- */
-static void gcm_mult_smalltable(uint8_t *x,
-                               const uint64_t (*H)[2])
-{
-    int i;
-    uint8_t lo;
-    uint8_t hi;
-    uint8_t rem;
-    uint64_t u64z[2];
-    const uint64_t *pu64z;
-
-    lo = (uint8_t)(x[15] & NOXTLS_GCM_NIBBLE_MASK);
-    hi = (uint8_t)(((uint32_t)x[15] >> NOXTLS_GCM_NIBBLE_BITS) & NOXTLS_GCM_NIBBLE_MASK);
-
-    pu64z = H[lo];
-    rem = (uint8_t)(pu64z[1] & NOXTLS_GCM_NIBBLE_MASK);
-    u64z[1] = (pu64z[0] << 60) | (pu64z[1] >> NOXTLS_GCM_NIBBLE_BITS);
-    u64z[0] = (pu64z[0] >> NOXTLS_GCM_NIBBLE_BITS);
-    u64z[0] ^= ((uint64_t)gcm_last4[rem] << NOXTLS_GCM_LAST4_SHIFT);
-    u64z[0] ^= H[hi][0];
-    u64z[1] ^= H[hi][1];
-
-    for(i = 14; i >= 0; i--) {
-        lo = (uint8_t)(x[i] & NOXTLS_GCM_NIBBLE_MASK);
-        hi = (uint8_t)(((uint32_t)x[i] >> NOXTLS_GCM_NIBBLE_BITS) & NOXTLS_GCM_NIBBLE_MASK);
-
-        rem = (uint8_t)(u64z[1] & NOXTLS_GCM_NIBBLE_MASK);
-        u64z[1] = (u64z[0] << 60) | (u64z[1] >> NOXTLS_GCM_NIBBLE_BITS);
-        u64z[0] = (u64z[0] >> NOXTLS_GCM_NIBBLE_BITS);
-        u64z[0] ^= ((uint64_t)gcm_last4[rem] << NOXTLS_GCM_LAST4_SHIFT);
-        u64z[0] ^= H[lo][0];
-        u64z[1] ^= H[lo][1];
-
-        rem = (uint8_t)(u64z[1] & NOXTLS_GCM_NIBBLE_MASK);
-        u64z[1] = (u64z[0] << 60) | (u64z[1] >> NOXTLS_GCM_NIBBLE_BITS);
-        u64z[0] = (u64z[0] >> NOXTLS_GCM_NIBBLE_BITS);
-        u64z[0] ^= ((uint64_t)gcm_last4[rem] << NOXTLS_GCM_LAST4_SHIFT);
-        u64z[0] ^= H[hi][0];
-        u64z[1] ^= H[hi][1];
-    }
-
-    gcm_store_be64(&x[0U], u64z[0]);
-    gcm_store_be64(&x[8U], u64z[1]);
-    noxtls_secure_zero(u64z, sizeof(u64z));
-}
-#endif /* NOXTLS_GCM_TABLE_BITS == 4 */
-
-/**
- * @brief Derive the per-operation GHASH key from the hash subkey H.
- *
- * Table mode: H[NOXTLS_GCM_HTABLE_H1_INDEX] = H; successive right-shifts fill
- * powers of two; remaining indices are XOR combinations (H[i] = i * H).
- *
- * @param key Destination GHASH key.
- * @param h Hash subkey (AES-ECB(K, 0^128)).
- * @return None.
- */
-static void gcm_ghash_key_init(gcm_ghash_key_t *key, const uint8_t *h)
-{
-#if NOXTLS_GCM_TABLE_BITS == 4
-    unsigned int i;
-    unsigned int j;
-
-    key->table[NOXTLS_GCM_HTABLE_H1_INDEX][0] = gcm_load_be64(h);
-    key->table[NOXTLS_GCM_HTABLE_H1_INDEX][1] = gcm_load_be64(&h[8U]);
-
-    key->table[0][0] = 0U;
-    key->table[0][1] = 0U;
-
-    for(i = NOXTLS_GCM_HTABLE_SIZE / 4U; i > 0U; i >>= 1) {
-        gcm_gen_table_rightshift(key->table[i], key->table[i * 2U]);
-    }
-
-    for(i = 2U; i < NOXTLS_GCM_HTABLE_SIZE; i <<= 1) {
-        for(j = 1U; j < i; j++) {
-            key->table[i + j][0] = key->table[i][0] ^ key->table[j][0];
-            key->table[i + j][1] = key->table[i][1] ^ key->table[j][1];
-        }
-    }
-#else
-    key->h[0] = gcm_load_be64(h);
-    key->h[1] = gcm_load_be64(&h[8U]);
-#endif
-}
-
-/**
- * @brief Multiply x by H with the configured GHASH implementation.
- * @param x Field element; replaced with x * H.
- * @param key Per-operation GHASH key.
- * @return None.
- */
-static void gcm_mul(uint8_t *x, const gcm_ghash_key_t *key)
-{
-#if NOXTLS_GCM_TABLE_BITS == 4
-#if defined(NOXTLS_GCM_GHASH_SELFCHECK)
-    {
-        uint8_t ref[NOXTLS_GCM_BLOCK_BYTES];
-        noxtls_copy_u8(ref, sizeof(ref), x, (size_t)(NOXTLS_GCM_BLOCK_BYTES));
-        gcm_mul_bitserial(ref, key->table[NOXTLS_GCM_HTABLE_H1_INDEX]);
-        gcm_mult_smalltable(x, (const uint64_t (*)[2])key->table);
-        if(memcmp(ref, x, NOXTLS_GCM_BLOCK_BYTES) != 0) {
-            /* Keep bitserial result if smalltable diverges (debug builds). */
-            noxtls_copy_u8(x, (size_t)(NOXTLS_GCM_BLOCK_BYTES), ref, (size_t)(NOXTLS_GCM_BLOCK_BYTES));
-        }
-        noxtls_secure_zero(ref, sizeof(ref));
-    }
-#else
-    gcm_mult_smalltable(x, (const uint64_t (*)[2])key->table);
-#endif
-#else
-    gcm_mul_bitserial(x, key->h);
-#endif
-}
-
 /**
  * @brief Update GHASH state with additional authenticated data or ciphertext.
  * @param x Running GHASH state.
@@ -355,26 +107,25 @@ static void gcm_mul(uint8_t *x, const gcm_ghash_key_t *key)
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static void ghash_update(uint8_t *x,
-                         const gcm_ghash_key_t *key,
+                         const noxtls_ghash_key_t *key,
                          const uint8_t *data,
                          uint32_t len)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     uint8_t block[NOXTLS_GCM_BLOCK_BYTES];
-    uint32_t offset = 0;
+    uint32_t full_blocks = len / NOXTLS_GCM_BLOCK_BYTES;
+    uint32_t offset = full_blocks * NOXTLS_GCM_BLOCK_BYTES;
 
-    while((len - offset) >= NOXTLS_GCM_BLOCK_BYTES) {
-        gcm_xor_inplace(x, &data[offset]);
-        gcm_mul(x, key);
-        offset += NOXTLS_GCM_BLOCK_BYTES;
+    if (full_blocks > 0U) {
+        noxtls_ghash_update(x, key, data, full_blocks);
     }
 
-    if(offset < len) {
+    if (offset < len) {
         uint32_t take = len - offset;
         noxtls_secure_zero(block, (size_t)(sizeof(block)));
         noxtls_copy_u8((uint8_t *)(void *)(block), (size_t)(take), (const uint8_t *)(const void *)(&data[offset]), (size_t)(take));
         gcm_xor_inplace(x, block);
-        gcm_mul(x, key);
+        noxtls_ghash_mul(x, key);
         noxtls_secure_zero(block, (size_t)(sizeof(block)));
     }
 }
@@ -389,7 +140,7 @@ static void ghash_update(uint8_t *x,
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static void ghash_finalize(uint8_t *x,
-                           const gcm_ghash_key_t *key,
+                           const noxtls_ghash_key_t *key,
                            uint64_t aad_bits,
                            uint64_t data_bits)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
@@ -399,7 +150,7 @@ static void ghash_finalize(uint8_t *x,
     gcm_store_be64(&len_block[0U], aad_bits);
     gcm_store_be64(&len_block[8U], data_bits);
     gcm_xor_inplace(x, len_block);
-    gcm_mul(x, key);
+    noxtls_ghash_mul(x, key);
 }
 
 /**
@@ -415,7 +166,7 @@ static noxtls_return_t aes_block(const noxtls_aes_context_t *ctx, const uint8_t 
 {
     /* Prefer the configured block backend (STM32/nRF port, AES-NI, â€¦) so
      * HW builds accelerate GCM CTR/GHASH keystream, not only H7 full-AEAD. */
-    return noxtls_aes_encrypt_block_ctx_internal(ctx, in, out);
+    return noxtls_aes_encrypt_block_ctx_nowipe_internal(ctx, in, out);
 }
 
 /**
@@ -424,7 +175,7 @@ static noxtls_return_t aes_block(const noxtls_aes_context_t *ctx, const uint8_t 
 typedef struct
 {
     noxtls_aes_context_t aes;   /* expanded key schedule */
-    gcm_ghash_key_t ghash;      /* GHASH key (table or H) */
+    noxtls_ghash_key_t ghash;      /* GHASH key (table or H) */
     uint8_t j0[16];             /* pre-counter block */
     uint8_t ctr[16];            /* running counter block */
     uint8_t s[16];              /* keystream / tag mask */
@@ -448,7 +199,7 @@ static noxtls_return_t gcm_setup(gcm_work_t *w, const uint8_t *nonce, const uint
     noxtls_secure_zero(w->s, sizeof(w->s));
     rc = aes_block(&w->aes, w->s, w->s);
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        gcm_ghash_key_init(&w->ghash, w->s);
+        noxtls_ghash_key_init(&w->ghash, w->s);
         noxtls_secure_zero(w->s, sizeof(w->s));
 
         noxtls_copy_u8(w->j0, sizeof(w->j0), nonce, 12U);
@@ -477,23 +228,49 @@ static noxtls_return_t gcm_setup(gcm_work_t *w, const uint8_t *nonce, const uint
 static noxtls_return_t gcm_ctr_crypt(gcm_work_t *w, const uint8_t *in, uint8_t *out, uint32_t len,
                                      uint8_t ghash_out)
 {
+#if (NOXTLS_FEATURE_AES_ACCEL_NI || NOXTLS_FEATURE_AES_ACCEL_APPLE)
+#define GCM_CTR_BATCH_BLOCKS 8U
+#else
+#define GCM_CTR_BATCH_BLOCKS 4U
+#endif
+    /* Counter blocks of one group of up to GCM_CTR_BATCH_BLOCKS blocks, encrypted in place. */
+    uint8_t stream[GCM_CTR_BATCH_BLOCKS * NOXTLS_GCM_BLOCK_BYTES];
     uint32_t offset = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     while ((rc == NOXTLS_RETURN_SUCCESS) && (offset < len)) {
         uint32_t remain = (uint32_t)(len - offset);
-        uint32_t take = (uint32_t)((remain >= 16U) ? 16U : remain);
+        uint32_t blocks = (remain + (NOXTLS_GCM_BLOCK_BYTES - 1U)) / NOXTLS_GCM_BLOCK_BYTES;
+        uint32_t take = 0U;
+        uint32_t b = 0U;
+        uint32_t done = 0U;
 
-        rc = aes_block(&w->aes, w->ctr, w->s);
+        if (blocks > GCM_CTR_BATCH_BLOCKS) {
+            blocks = GCM_CTR_BATCH_BLOCKS;
+        }
+        take = blocks * NOXTLS_GCM_BLOCK_BYTES;
+        if (take > remain) {
+            take = remain;
+        }
+        for (b = 0U; b < blocks; b += 1U) {
+            (void)memcpy(&stream[(size_t)b * NOXTLS_GCM_BLOCK_BYTES], w->ctr, NOXTLS_GCM_BLOCK_BYTES);
+            (void)gcm_inc32(w->ctr);
+        }
+        rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(&w->aes, stream, stream, blocks);
         if (rc == NOXTLS_RETURN_SUCCESS) {
-            gcm_xor_stream_partial(&out[offset], &in[offset], w->s, take);
+            for (done = 0U; (done + NOXTLS_GCM_BLOCK_BYTES) <= take; done += NOXTLS_GCM_BLOCK_BYTES) {
+                noxtls_aes_xor_block(&out[offset + done], &in[offset + done], &stream[done]);
+            }
+            if (done < take) {
+                gcm_xor_stream_partial(&out[offset + done], &in[offset + done], &stream[done], take - done);
+            }
             if (ghash_out != 0U) {
                 ghash_update(w->x, &w->ghash, &out[offset], take);
             }
             offset += take;
-            (void)gcm_inc32(w->ctr);
         }
     }
+    noxtls_secure_zero(stream, sizeof(stream));
     return rc;
 }
 
@@ -531,6 +308,26 @@ noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
         return NOXTLS_RETURN_NULL;
     }
 
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
+
+        if (hooks->aes_gcm_encrypt != NULL) {
+            const noxtls_return_t hook_result = hooks->aes_gcm_encrypt(hooks->ctx, key, 16U + (8U * (uint32_t)type), nonce, aad, aad_len,
+                                                               plaintext, plaintext_len, ciphertext, tag);
+
+            if (hook_result == NOXTLS_RETURN_SUCCESS) {
+                return hook_result;
+            }
+            if (hook_result != NOXTLS_RETURN_NOT_SUPPORTED) {
+                noxtls_secure_zero(ciphertext, plaintext_len);
+                noxtls_secure_zero(tag, 16U);
+                return hook_result;
+            }
+        }
+    }
+#endif
+
     {
         const noxtls_return_t port_result = noxtls_aes_gcm_encrypt_accel_port(
             key, type, nonce, aad, aad_len, plaintext, plaintext_len, ciphertext, tag);
@@ -567,6 +364,7 @@ noxtls_return_t noxtls_aes_gcm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
         noxtls_secure_zero(ciphertext, plaintext_len);
         noxtls_secure_zero(tag, 16U);
     }
+    noxtls_aes_wipe_stack_internal();
     noxtls_secure_zero(&w, sizeof(w));
     return rc;
 }
@@ -605,6 +403,25 @@ noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t typ
     if ((aad == NULL) && (aad_len > 0U)) {
         return NOXTLS_RETURN_NULL;
     }
+
+#if NOXTLS_FEATURE_CRYPTO_HOOKS
+    {
+        const noxtls_crypto_hooks_t *hooks = noxtls_crypto_get_hooks();
+
+        if (hooks->aes_gcm_decrypt != NULL) {
+            const noxtls_return_t hook_result = hooks->aes_gcm_decrypt(hooks->ctx, key, 16U + (8U * (uint32_t)type), nonce, aad, aad_len,
+                                                               ciphertext, ciphertext_len, tag, plaintext);
+
+            if (hook_result == NOXTLS_RETURN_SUCCESS) {
+                return hook_result;
+            }
+            if (hook_result != NOXTLS_RETURN_NOT_SUPPORTED) {
+                noxtls_secure_zero(plaintext, ciphertext_len);
+                return hook_result;
+            }
+        }
+    }
+#endif
 
     {
         noxtls_return_t port_rc = noxtls_aes_gcm_decrypt_accel_port(key, type, nonce, aad, aad_len,
@@ -647,6 +464,7 @@ noxtls_return_t noxtls_aes_gcm_decrypt(const uint8_t *key, noxtls_aes_type_t typ
         /* Authentication or block failure: release no plaintext. */
         noxtls_secure_zero(plaintext, ciphertext_len);
     }
+    noxtls_aes_wipe_stack_internal();
     noxtls_secure_zero(&w, sizeof(w));
     noxtls_secure_zero(expected_tag, sizeof(expected_tag));
     return rc;

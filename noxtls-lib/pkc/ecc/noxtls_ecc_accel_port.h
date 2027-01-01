@@ -19,21 +19,37 @@ extern "C" {
 #endif
 
 /**
- * @brief Platform hook: compute result = scalar * point with a hardware accelerator.
- *
- * @details Implemented by the selected accelerator port. The portable build provides a version
- * that returns NOXTLS_RETURN_NOT_SUPPORTED. Applications call noxtls_ecc_point_multiply().
- * @param[out] result Receives the product as an affine point.
- * @param[in] scalar Scalar, big-endian, curve->size bytes. Secret.
- * @param[in] point Point to multiply.
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS if the accelerator produced the result. Any other value, normally
- *         NOXTLS_RETURN_NOT_SUPPORTED, makes the caller use the software implementation.
+ * @brief ECC point multiply accel port.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
                                                       const uint8_t *scalar,
                                                       const ecc_point_t *point,
                                                       const ecc_curve_params_t *curve);
+
+#if (defined(NOXTLS_NRF52840_CC310_ECC) && NOXTLS_NRF52840_CC310_ECC) || \
+    (defined(NOXTLS_NRF53_CC312_P256_ACCEL) && NOXTLS_NRF53_CC312_P256_ACCEL)
+/**
+ * @brief ECC point muladd accel port.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_muladd_accel_port(ecc_point_t *result,
+                                                   const uint8_t *scalar1,
+                                                   const ecc_point_t *point1,
+                                                   const uint8_t *scalar2,
+                                                   const ecc_point_t *point2,
+                                                   const ecc_curve_params_t *curve);
+#endif
 
 #ifdef __cplusplus
 }

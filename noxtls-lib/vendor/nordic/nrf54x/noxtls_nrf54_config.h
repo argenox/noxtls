@@ -173,6 +173,30 @@
 #define NOXTLS_NRF54_CONFIG_PTMUL_DOUBLE_CHECK 1
 #endif
 
+/**
+ * @brief Minimum AES payload bytes routed to CRACEN by the NoxTLS AES ports.
+ *        Below this threshold software AES avoids per-job DMA and power-cycle
+ *        overhead on single-block ECB, CMAC, and CTR-DRBG calls. Host builds
+ *        default to 1 so unit tests exercise single-block hardware paths.
+ */
+#ifndef NOXTLS_NRF54_CONFIG_AES_MIN_BYTES
+#if defined(__ARM_ARCH) && !defined(__aarch64__)
+#define NOXTLS_NRF54_CONFIG_AES_MIN_BYTES   64U
+#else
+#define NOXTLS_NRF54_CONFIG_AES_MIN_BYTES   1U
+#endif
+#endif
+
+/**
+ * @brief Minimum SHA-224/256 block count routed to CRACEN by the NoxTLS
+ *        SHA-256 port. Below this threshold software SHA-256 avoids per-job
+ *        setup overhead on single-block calls. Host builds default to 1 so
+ *        unit tests exercise single-block hardware paths.
+ */
+#ifndef NOXTLS_NRF54_CONFIG_SHA256_MIN_BLOCKS
+#define NOXTLS_NRF54_CONFIG_SHA256_MIN_BLOCKS 1U
+#endif
+
 #if ((NOXTLS_NRF54_CONFIG_BOUNCE_SIZE < 128U) || ((NOXTLS_NRF54_CONFIG_BOUNCE_SIZE % 128U) != 0U))
 #error "NOXTLS_NRF54_CONFIG_BOUNCE_SIZE must be a non-zero multiple of 128"
 #endif
@@ -185,6 +209,9 @@
 #endif
 #if ((NOXTLS_NRF54_CONFIG_WAIT_SLICE_MS == 0U) || (NOXTLS_NRF54_CONFIG_SPINS_PER_US == 0U))
 #error "NOXTLS_NRF54_CONFIG_WAIT_SLICE_MS and NOXTLS_NRF54_CONFIG_SPINS_PER_US must be at least 1"
+#endif
+#if ((NOXTLS_NRF54_CONFIG_AES_MIN_BYTES == 0U) || (NOXTLS_NRF54_CONFIG_SHA256_MIN_BLOCKS == 0U))
+#error "NOXTLS_NRF54_CONFIG_AES_MIN_BYTES and NOXTLS_NRF54_CONFIG_SHA256_MIN_BLOCKS must be at least 1"
 #endif
 
 #endif /* NOXTLS_NRF54_CONFIG_H */

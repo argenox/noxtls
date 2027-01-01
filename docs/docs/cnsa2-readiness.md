@@ -59,7 +59,7 @@ For software or firmware signature verification, use the separate [firmware inte
 ## References
 
 - [NSA CNSA 2.0 FAQ, October 2026 version 2.2 (PDF)](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/1/CSI_CNSA_2.0_FAQ_.PDF)
-- [CNSS policy issuances portal](https://www.cnss.gov/CNSS/issuances/Policies.cfm): obtain and apply the current CNSSP 15 text for the customer's use case.
+- [CNSS policy issuances portal](https://www.cnss.gov/CNSS/issuances/Policies.cfm) - obtain and apply the current CNSSP 15 text for the customer's use case.
 - [CNSS Policy 15 background and NSA CSfC resources](https://www.nsa.gov/Resources/Commercial-Solutions-for-Classified-Program/capability-packages/)
 - [CNSA 2.0 TLS 1.3 profile, revision 06](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/06/)
 - [CNSA 2.0 certificate and CRL profile, revision 08](https://datatracker.ietf.org/doc/draft-jenkins-cnsa2-pkix-profile/08/)

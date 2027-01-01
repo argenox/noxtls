@@ -10,8 +10,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 else()
     # Building as part of main project
     set(BUILDING_STANDALONE FALSE)
-    set(LIB_ROOT "${CMAKE_SOURCE_DIR}")
-    set(NOXTLS_LIB_ROOT "${CMAKE_SOURCE_DIR}/noxtls-lib")
+    set(LIB_ROOT "${NOXTLS_PROJECT_ROOT}")
+    set(NOXTLS_LIB_ROOT "${NOXTLS_PROJECT_ROOT}/noxtls-lib")
 endif()
 
 # Set C standard
@@ -35,8 +35,11 @@ include_directories(
     ${NOXTLS_LIB_ROOT}
     ${NOXTLS_LIB_ROOT}/common
     ${NOXTLS_LIB_ROOT}/mdigest
+    ${NOXTLS_LIB_ROOT}/mac
+    ${NOXTLS_LIB_ROOT}/kdf
     ${NOXTLS_LIB_ROOT}/encryption
     ${NOXTLS_LIB_ROOT}/encryption/aes
+    ${NOXTLS_LIB_ROOT}/encryption/chacha20
     ${NOXTLS_LIB_ROOT}/tls
     ${NOXTLS_LIB_ROOT}/drbg
     ${NOXTLS_LIB_ROOT}/certs
@@ -50,13 +53,13 @@ include_directories(
     ${NOXTLS_LIB_ROOT}/pkc/x448
     ${NOXTLS_LIB_ROOT}/pkc/ed25519
     ${NOXTLS_LIB_ROOT}/pkc/dsa
+    ${NOXTLS_LIB_ROOT}/pkc/mldsa
     ${LIB_ROOT}/utility
     ${LIB_ROOT}/applications/noxtls
 )
 
 # If building standalone, build libraries inline
 if(BUILDING_STANDALONE)
-    # Common library
     add_library(noxtls_common STATIC
         ${NOXTLS_LIB_ROOT}/common/string_common.c
         ${NOXTLS_LIB_ROOT}/common/noxtls_memory.c
@@ -64,12 +67,15 @@ if(BUILDING_STANDALONE)
         ${NOXTLS_LIB_ROOT}/common/noxtls_ct.c
     )
 
+    if(WIN32)
+        target_sources(noxtls_common PRIVATE ${NOXTLS_LIB_ROOT}/common/getopt_win.c)
+    endif()
+
     add_library(noxtls_utility STATIC
         ${LIB_ROOT}/utility/utility.c
         ${LIB_ROOT}/utility/base64.c
     )
-    
-    # Hash library
+
     add_library(noxtls_hash STATIC
         ${NOXTLS_LIB_ROOT}/mdigest/noxtls_hash.c
         ${NOXTLS_LIB_ROOT}/mdigest/noxtls_sha.c
@@ -82,11 +88,11 @@ if(BUILDING_STANDALONE)
         ${NOXTLS_LIB_ROOT}/mdigest/ripemd160/noxtls_ripemd160.c
         ${NOXTLS_LIB_ROOT}/mdigest/blake2/noxtls_blake2.c
     )
-    
-    # Encryption library
+
     add_library(noxtls_encryption STATIC
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_debug.c
+        ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_accel_esp.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_ecb.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_cbc.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_ctr.c
@@ -94,26 +100,37 @@ if(BUILDING_STANDALONE)
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_ofb.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_xts.c
         ${NOXTLS_LIB_ROOT}/encryption/aes/noxtls_aes_gcm.c
+        ${NOXTLS_LIB_ROOT}/encryption/aead/noxtls_ghash.c
     )
-    
     target_link_libraries(noxtls_encryption noxtls_hash)
 
     add_library(noxtls_drbg STATIC
         ${NOXTLS_LIB_ROOT}/drbg/noxtls_drbg.c
+        ${NOXTLS_LIB_ROOT}/drbg/noxtls_drbg_hmac.c
+        ${NOXTLS_LIB_ROOT}/mac/noxtls_hmac.c
     )
     target_link_libraries(noxtls_drbg noxtls_encryption)
 
     add_library(noxtls_pkc STATIC
         ${NOXTLS_LIB_ROOT}/pkc/rsa/noxtls_bignum.c
+        ${NOXTLS_LIB_ROOT}/pkc/rsa/noxtls_bn_platform.c
+        ${NOXTLS_LIB_ROOT}/pkc/noxtls_pkc_rng.c
         ${NOXTLS_LIB_ROOT}/pkc/rsa/noxtls_rsa.c
         ${NOXTLS_LIB_ROOT}/pkc/ecc/noxtls_ecc.c
+        ${NOXTLS_LIB_ROOT}/pkc/ecc/noxtls_ecc_accel_port.c
         ${NOXTLS_LIB_ROOT}/pkc/ecdsa/noxtls_ecdsa.c
+        ${NOXTLS_LIB_ROOT}/pkc/ecdsa/noxtls_ecdsa_accel_port.c
         ${NOXTLS_LIB_ROOT}/pkc/ecdh/noxtls_ecdh.c
+        ${NOXTLS_LIB_ROOT}/pkc/ecdh/noxtls_ecdh_accel_port.c
         ${NOXTLS_LIB_ROOT}/pkc/dh/noxtls_dh.c
         ${NOXTLS_LIB_ROOT}/pkc/dh/noxtls_ffdhe_params.c
         ${NOXTLS_LIB_ROOT}/pkc/x25519/noxtls_x25519.c
         ${NOXTLS_LIB_ROOT}/pkc/x448/noxtls_x448.c
         ${NOXTLS_LIB_ROOT}/pkc/ed25519/noxtls_ed25519.c
+        ${NOXTLS_LIB_ROOT}/pkc/ed25519/noxtls_ed25519_fe.c
+        ${NOXTLS_LIB_ROOT}/pkc/ed25519/noxtls_ed25519_fe_arm.c
+        ${NOXTLS_LIB_ROOT}/pkc/ed25519/noxtls_ed25519_ge.c
+        ${NOXTLS_LIB_ROOT}/pkc/ed25519/noxtls_ed25519_sc.c
         ${NOXTLS_LIB_ROOT}/pkc/dsa/noxtls_dsa.c
     )
     target_link_libraries(noxtls_pkc
@@ -142,17 +159,23 @@ if(BUILDING_STANDALONE)
     )
 endif()
 
-# noxtls digest application
+# Unified noxtls CLI application
 add_executable(noxtls
     main.c
     message_digest.c
     encryption_command.c
+    rand_command.c
+    ${LIB_ROOT}/applications/base64/main.c
+    ${LIB_ROOT}/applications/prime/main.c
     ${LIB_ROOT}/applications/pkc/main.c
     ${LIB_ROOT}/applications/cert/main.c
+    ${LIB_ROOT}/applications/certgen/main.c
+    ${LIB_ROOT}/applications/certgen/ca_commands.c
 )
 
 # App-local noxtls_config.h takes precedence over top-level (per project policy)
 target_include_directories(noxtls BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(noxtls PRIVATE ${LIB_ROOT}/applications/certgen)
 if(DEFINED NOXTLS_APPLICATIONS_BINARY_DIR)
     set_target_properties(noxtls PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${NOXTLS_APPLICATIONS_BINARY_DIR}")
 endif()
@@ -162,11 +185,23 @@ if(MSVC)
     target_compile_options(noxtls PRIVATE /wd4710 /wd5045)
 endif()
 
+set_source_files_properties(message_digest.c PROPERTIES
+    COMPILE_DEFINITIONS "NOXTLS_CLI_HAVE_LIB_HMAC=1"
+)
+set_source_files_properties(${LIB_ROOT}/applications/base64/main.c PROPERTIES
+    COMPILE_DEFINITIONS "main=noxtls_base64_app_main;print_usage=noxtls_base64_print_usage;print_version=noxtls_base64_print_version"
+)
+set_source_files_properties(${LIB_ROOT}/applications/prime/main.c PROPERTIES
+    COMPILE_DEFINITIONS "main=noxtls_prime_app_main;print_usage=noxtls_prime_print_usage;print_version=noxtls_prime_print_version"
+)
 set_source_files_properties(${LIB_ROOT}/applications/pkc/main.c PROPERTIES
     COMPILE_DEFINITIONS "main=noxtls_pkc_app_main;print_usage=noxtls_pkc_print_usage;print_version=noxtls_pkc_print_version;print_hex=noxtls_pkc_print_hex;debug_lvl=noxtls_pkc_debug_lvl"
 )
 set_source_files_properties(${LIB_ROOT}/applications/cert/main.c PROPERTIES
     COMPILE_DEFINITIONS "main=noxtls_cert_app_main;print_usage=noxtls_cert_print_usage;print_version=noxtls_cert_print_version;print_hex=noxtls_cert_print_hex;debug_lvl=noxtls_cert_debug_lvl"
+)
+set_source_files_properties(${LIB_ROOT}/applications/certgen/main.c PROPERTIES
+    COMPILE_DEFINITIONS "main=noxtls_certgen_app_main"
 )
 
 target_link_libraries(noxtls
@@ -179,3 +214,9 @@ target_link_libraries(noxtls
     noxtls_utility
     noxtls_drbg
 )
+if(TARGET noxtls_mac)
+    target_link_libraries(noxtls noxtls_mac)
+endif()
+if(TARGET noxtls_kdf)
+    target_link_libraries(noxtls noxtls_kdf)
+endif()

@@ -12,6 +12,7 @@ endif()
 set(P256_TLS "${NOXTLS_P256_ROOT}/noxtls-lib")
 file(GLOB P256_AES "${P256_TLS}/encryption/aes/*.c")
 list(FILTER P256_AES EXCLUDE REGEX "noxtls_aes_(accel_(ni|apple|nrf52_port|noxv_port|stm32_port|cc13xx_port)|debug).*\\.c$")
+list(APPEND P256_AES "${P256_TLS}/encryption/aead/noxtls_ghash.c")
 # Port contract tests: name|NOXTLS_FEATURE_CC13XX_HW_ACCEL|..._P256_ACCEL. enabled0/1
 # are the original umbrella-off/on targets; p256_only uses the per-engine switch.
 foreach(config IN ITEMS "enabled0|0|0" "enabled1|1|0" "p256_only|0|1")

@@ -50,6 +50,8 @@
 /**
  * @brief Store one little-endian uint32 into four bytes.
  * @internal
+ * @param dst Dst output buffer.
+ * @param v V parameter.
  */
 static void fe25519_store32_le(uint8_t *dst, uint32_t v)
 {
@@ -62,6 +64,8 @@ static void fe25519_store32_le(uint8_t *dst, uint32_t v)
 /**
  * @brief Load one little-endian uint32 from four bytes.
  * @internal
+ * @param src Src input.
+ * @return Computed result or status value.
  */
 static uint32_t fe25519_arm_load32_le(const uint8_t *src)
 {
@@ -86,7 +90,8 @@ static void fe25519_u32_fold255(uint32_t x[8])
     uint32_t i;
 
     for(pass = 0U; pass < 2U; pass++) {
-        uint64_t c = (uint64_t)(x[7] >> 31) * (uint64_t)FE25519_U32_RED_19;
+        uint32_t msb = x[7] >> 31U;
+        uint64_t c = (uint64_t)msb * (uint64_t)FE25519_U32_RED_19;
 
         x[7] &= FE25519_U32_BIT255_MASK;
         for(i = 0U; i < 8U; i++) {
@@ -97,6 +102,11 @@ static void fe25519_u32_fold255(uint32_t x[8])
     }
 }
 
+/**
+ * @brief GF(2^255-19) field element limbs to 32-bit unsigned.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
+ */
 void fe25519_limbs_to_u32(uint32_t *out, const fe25519_native_t *in)
 {
     uint8_t le[NOXTLS_ED25519_FE25519_BYTES];
@@ -112,6 +122,11 @@ void fe25519_limbs_to_u32(uint32_t *out, const fe25519_native_t *in)
     noxtls_secure_zero(le, sizeof(le));
 }
 
+/**
+ * @brief GF(2^255-19) field element 32-bit unsigned to limbs.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
+ */
 void fe25519_u32_to_limbs(fe25519_native_t *out, const uint32_t *in)
 {
     uint8_t le[NOXTLS_ED25519_FE25519_BYTES];
@@ -133,6 +148,8 @@ void fe25519_u32_to_limbs(fe25519_native_t *out, const uint32_t *in)
 /**
  * @brief Weak-reduce a 512-bit product into 8 limbs with bit 255 clear.
  * @internal
+ * @param out Output buffer or value.
+ * @param t T input.
  */
 static void fe25519_u32_reduce_512(uint32_t *out, const uint32_t *t)
 {
@@ -185,6 +202,9 @@ static void fe25519_u32_reduce_512(uint32_t *out, const uint32_t *t)
 /**
  * @brief Portable schoolbook 8×8 → 16 limb multiply (uint64 accumulators).
  * @internal
+ * @param t T parameter.
+ * @param a A input.
+ * @param b B input.
  */
 static void fe25519_u32_mul_schoolbook(uint32_t *t,
                                        const uint32_t *a,
@@ -208,6 +228,12 @@ static void fe25519_u32_mul_schoolbook(uint32_t *t,
     }
 }
 
+/**
+ * @brief GF(2^255-19) field element 32-bit unsigned mul.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ */
 void fe25519_u32_mul(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
     uint32_t t[16];
@@ -223,6 +249,11 @@ void fe25519_u32_mul(uint32_t *out, const uint32_t *a, const uint32_t *b)
     noxtls_secure_zero(bb, sizeof(bb));
 }
 
+/**
+ * @brief GF(2^255-19) field element 32-bit unsigned sqr.
+ * @param out Output buffer or value.
+ * @param a A input.
+ */
 void fe25519_u32_sqr(uint32_t *out, const uint32_t *a)
 {
     uint32_t t[16];
@@ -235,89 +266,12 @@ void fe25519_u32_sqr(uint32_t *out, const uint32_t *a)
     noxtls_secure_zero(aa, sizeof(aa));
 }
 
-#if (defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__)) && \
-    defined(NOXTLS_ED25519_FE_USE_PACKED_ASM)
-
-/* Public-domain Cortex-M4 packed mul/sqr (see asm/noxtls_fe25519_*_armv7em.S). */
-void fe25519_mul_asm(uint32_t *out, const uint32_t *a, const uint32_t *b);
-void fe25519_square_asm(uint32_t *out, const uint32_t *a);
-
-/**
- * @brief Double a packed field element with weak reduction (bit 255 clear).
- * @internal
+#if NOXTLS_ED25519_FE_USE_PACKED_ASM
+/*
+ * Packed ARMv7E-M / ARMv8-M Mainline backend: fe25519_native_t is natively
+ * uint32_t[8], so fe25519_native_mul/sq/sq2 live directly in noxtls_ed25519_fe.c
+ * calling fe25519_mul_asm and fe25519_square_asm without 10-limb conversions.
  */
-static void fe25519_u32_dbl_reduce(uint32_t *x)
-{
-    uint64_t c = 0U;
-    uint32_t i;
-    uint32_t msb;
-
-    for(i = 0U; i < 8U; i++) {
-        c += ((uint64_t)x[i]) << 1;
-        x[i] = (uint32_t)c;
-        c >>= 32;
-    }
-    if(c != 0U) {
-        c *= (uint64_t)FE25519_U32_RED_38;
-        for(i = 0U; i < 8U; i++) {
-            c += (uint64_t)x[i];
-            x[i] = (uint32_t)c;
-            c >>= 32;
-        }
-    }
-    msb = x[7] >> 31;
-    x[7] &= FE25519_U32_BIT255_MASK;
-    c = (uint64_t)msb * (uint64_t)FE25519_U32_RED_19;
-    for(i = 0U; i < 8U; i++) {
-        c += (uint64_t)x[i];
-        x[i] = (uint32_t)c;
-        c >>= 32;
-    }
-}
-
-void fe25519_native_mul(fe25519_native_t *out,
-                        const fe25519_native_t *a,
-                        const fe25519_native_t *b)
-{
-    uint32_t aa[8];
-    uint32_t bb[8];
-    uint32_t rr[8];
-
-    fe25519_limbs_to_u32(aa, a);
-    fe25519_limbs_to_u32(bb, b);
-    fe25519_mul_asm(rr, aa, bb);
-    fe25519_u32_to_limbs(out, rr);
-    /* Operands and result may derive from secrets (nonce point, Z^-1). */
-    noxtls_secure_zero(aa, sizeof(aa));
-    noxtls_secure_zero(bb, sizeof(bb));
-    noxtls_secure_zero(rr, sizeof(rr));
-}
-
-void fe25519_native_sq(fe25519_native_t *out, const fe25519_native_t *a)
-{
-    uint32_t aa[8];
-    uint32_t rr[8];
-
-    fe25519_limbs_to_u32(aa, a);
-    fe25519_square_asm(rr, aa);
-    fe25519_u32_to_limbs(out, rr);
-    noxtls_secure_zero(aa, sizeof(aa));
-    noxtls_secure_zero(rr, sizeof(rr));
-}
-
-void fe25519_native_sq2(fe25519_native_t *out, const fe25519_native_t *a)
-{
-    uint32_t aa[8];
-    uint32_t rr[8];
-
-    fe25519_limbs_to_u32(aa, a);
-    fe25519_square_asm(rr, aa);
-    fe25519_u32_dbl_reduce(rr);
-    fe25519_u32_to_limbs(out, rr);
-    noxtls_secure_zero(aa, sizeof(aa));
-    noxtls_secure_zero(rr, sizeof(rr));
-}
-
-#endif /* ARM + NOXTLS_ED25519_FE_USE_PACKED_ASM */
+#endif /* NOXTLS_ED25519_FE_USE_PACKED_ASM */
 
 #endif /* NOXTLS_FEATURE_ED25519 */

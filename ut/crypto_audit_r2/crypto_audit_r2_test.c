@@ -204,9 +204,8 @@ static void test_aes_gcm_hardening(void)
     uint8_t dec[16];
     uint8_t tag[16];
 
-#if !defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE) || (NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE == 0)
-    check(NOXTLS_GCM_TABLE_BITS == 0, "aes_gcm: NOXTLS_GCM_TABLE_BITS defaults to 0 (CT)");
-#endif
+    /* GHASH uses the 4-bit table by default; the table-free multiply is an explicit option. */
+    check((NOXTLS_GCM_TABLE_BITS == 4) || (NOXTLS_GCM_TABLE_BITS == 0), "aes_gcm: NOXTLS_GCM_TABLE_BITS is 4 (default) or 0");
     check(noxtls_aes_gcm_encrypt(key, NOXTLS_AES_128_BIT, iv, NULL, 8U, pt, sizeof(pt), ct, tag) != NOXTLS_RETURN_SUCCESS,
           "aes_gcm: encrypt rejects NULL aad with aad_len > 0");
     check(noxtls_aes_gcm_encrypt(key, NOXTLS_AES_128_BIT, iv, NULL, 0U, pt, sizeof(pt), ct, tag) == NOXTLS_RETURN_SUCCESS,
@@ -618,7 +617,11 @@ static void test_ecc_edge_cases(void)
         uint8_t scalar[66];
         uint32_t clen = (cp != NULL) ? cp->size : 0U;
 
-        check(cp != NULL, "ecc: curve_get");
+        if (cp == NULL) {
+            /* The profile leaves this curve out (key_init rejects it). */
+            check(noxtls_ecc_key_generate(&a, curves[ci]) != NOXTLS_RETURN_SUCCESS, "ecc: disabled curve rejected");
+            continue;
+        }
         check(noxtls_ecc_key_generate(&a, curves[ci]) == NOXTLS_RETURN_SUCCESS, "ecc: keygen A");
         check(noxtls_ecc_key_generate(&b, curves[ci]) == NOXTLS_RETURN_SUCCESS, "ecc: keygen B");
         check(noxtls_ecdh_compute_shared_secret(&a, &b.Q, ss_a, &ss_a_len) == NOXTLS_RETURN_SUCCESS, "ecc: ECDH A");

@@ -26,8 +26,8 @@
  * @ingroup noxtls_kdf
  *
  * Specification: RFC 8018 (PKCS #5 v2.1), section 5.2 "PBKDF2".
- * The PRF is HMAC (RFC 2104) over SHA-1, SHA-256, SHA-384 or SHA-512 as
- * provided by noxtls_hmac. PBKDF2-HMAC-SHA256 is the variant used by
+ * The PRF is HMAC (RFC 2104) over any digest noxtls_hmac supports except MD5,
+ * as provided by noxtls_hmac. PBKDF2-HMAC-SHA256 is the variant used by
  * Matter PASE (Matter Core specification section 3.9, Crypto_PBKDF).
  */
 
@@ -63,11 +63,9 @@ extern "C" {
  * DK = T_1 || T_2 || ... || T_l, where T_i = U_1 ^ U_2 ^ ... ^ U_c,
  * U_1 = PRF(P, S || INT(i)) and U_j = PRF(P, U_{j-1}).
  *
- * The HMAC context used here is local to the call, so this function is
- * reentrant and may run while other HMAC contexts are active.
  * All intermediate PRF blocks are erased before returning.
  *
- * @param[in] hash_algo HMAC hash: NOXTLS_HASH_SHA1, NOXTLS_HASH_SHA_256, NOXTLS_HASH_SHA_384 or NOXTLS_HASH_SHA_512.
+ * @param[in] hash_algo HMAC hash: SHA-1, SHA-2 or (with NOXTLS_FEATURE_HMAC_SHA3) SHA-3.
  * @param[in] password Password P (may be NULL only when password_len is 0).
  * @param[in] password_len Length of P in bytes.
  * @param[in] salt Salt S (may be NULL only when salt_len is 0).

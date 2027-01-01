@@ -14,24 +14,47 @@ extern "C" {
 /** Signed Unix seconds since 1970-01-01 UTC (same role as POSIX time_t). */
 typedef int64_t noxtls_unix_time_t;
 
+/** Wall-clock source: seconds since the Unix epoch (UTC), negative when unavailable. */
+typedef int64_t (*noxtls_time_fn_t)(void);
+
+/**
+ * @brief Install the wall-clock source used instead of libc time().
+ *
+ * Call during start-up, before other threads use the library; the function is
+ * then called from any thread that needs the time. It serves certificate and CRL
+ * validity checks, OCSP freshness, TLS session and ticket lifetimes, also with
+ * NOXTLS_HAVE_TIME 0. See also NOXTLS_TIME_NO_LIBC and
+ * noxtls_time_source_configured().
+ *
+ * @param[in] time_fn Clock function, or NULL to restore the compile-time default.
+ */
+void noxtls_platform_set_time(noxtls_time_fn_t time_fn);
+
 /**
  * @brief Current calendar time in Unix seconds.
- *
- * @details Wraps the C library time() when NOXTLS_HAVE_TIME is 1. The library uses
- * it for certificate validity checks. Builds with NOXTLS_HAVE_TIME set to 0 have no
- * clock and always get the failure value.
- * @return Seconds since 1970-01-01 UTC, or (noxtls_unix_time_t)-1 when the clock
- *         fails or the build has no time support.
+ * @return Seconds since epoch, or (noxtls_unix_time_t)-1 on failure / no time support.
  */
 noxtls_unix_time_t noxtls_time_unix_seconds(void);
 
 /**
- * @brief Best-effort microsecond tick for profiling.
+ * @brief Whether there is a wall clock to judge certificate, CRL and OCSP times with.
  *
- * @details Source by platform: esp_timer_get_time() on ESP-IDF, the kernel uptime
- * on Zephyr, the C library clock() elsewhere when NOXTLS_HAVE_TIME is 1 (processor
- * time, not wall time). Do not use it for protocol timeouts.
- * @return Microseconds from an arbitrary starting point, or 0 when no source is available.
+ * 1 when a function is installed with noxtls_platform_set_time(), or NOXTLS_HAVE_TIME
+ * is 1. 0 only in a NOXTLS_HAVE_TIME 0 build without an installed function: the
+ * current-clock verification modes then skip the time checks and report it
+ * (NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED). A configured clock that returns a
+ * negative value is unavailable: verification fails.
+ */
+int noxtls_time_source_configured(void);
+
+/**
+ * @brief Monotonic microsecond tick: elapsed time, not processor time.
+ *
+ * ESP-IDF uses esp_timer_get_time() and Zephyr the kernel uptime. Hosted builds with
+ * NOXTLS_HAVE_TIME=1 and NOXTLS_TIME_NO_LIBC=0 use QueryPerformanceCounter() on Windows
+ * and clock_gettime(CLOCK_MONOTONIC) on POSIX. Other targets fall back to clock(), which
+ * is only best-effort.
+ * @return Microseconds from an arbitrary epoch; 0 if unavailable.
  */
 uint64_t noxtls_time_mono_us(void);
 

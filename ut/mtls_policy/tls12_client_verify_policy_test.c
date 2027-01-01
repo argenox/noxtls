@@ -226,7 +226,7 @@ static int test_x509_policy(void)
     /* Key usage and extended key usage. */
     policy_default(&policy, &s_fx.anchors);
     CHECK(verify_der(mtls_client_key_agreement_cert, sizeof(mtls_client_key_agreement_cert), NULL, &policy) ==
-          NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+          NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     policy.required_key_usage = 0U;
     CHECK(verify_der(mtls_client_key_agreement_cert, sizeof(mtls_client_key_agreement_cert), NULL, &policy) ==
           NOXTLS_RETURN_SUCCESS);
@@ -235,10 +235,10 @@ static int test_x509_policy(void)
           NOXTLS_RETURN_SUCCESS);
     policy.required_eku = 0U;
     CHECK(verify_der(mtls_client_key_agreement_cert, sizeof(mtls_client_key_agreement_cert), NULL, &policy) ==
-          NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+          NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     policy_default(&policy, &s_fx.anchors);
     CHECK(verify_der(mtls_client_server_eku_cert, sizeof(mtls_client_server_eku_cert), NULL, &policy) ==
-          NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+          NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     policy.required_eku = 0U;
     CHECK(verify_der(mtls_client_server_eku_cert, sizeof(mtls_client_server_eku_cert), NULL, &policy) ==
           NOXTLS_RETURN_SUCCESS);
@@ -247,12 +247,12 @@ static int test_x509_policy(void)
           NOXTLS_RETURN_SUCCESS);
     policy.require_key_usage_extension = 1U;
     CHECK(verify_der(mtls_client_no_ku_cert, sizeof(mtls_client_no_ku_cert), NULL, &policy) ==
-          NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+          NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
 
     /* A CA certificate is never accepted as a leaf. */
     policy_default(&policy, &s_fx.anchors);
     CHECK(verify_der(mtls_intermediate_cert, sizeof(mtls_intermediate_cert), NULL, &policy) ==
-          NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+          NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
 
     /* Argument checks. */
     CHECK(parse_cert(&leaf, mtls_client_direct_cert, sizeof(mtls_client_direct_cert)) == 0);
@@ -293,6 +293,8 @@ static int session_setup(session_t *session, const uint8_t *client_cert, uint32_
     session->client_ep.rx = &s_s2c;
     CHECK(noxtls_tls12_context_init(&session->server, TLS_ROLE_SERVER) == NOXTLS_RETURN_SUCCESS);
     CHECK(noxtls_tls12_context_init(&session->client, TLS_ROLE_CLIENT) == NOXTLS_RETURN_SUCCESS);
+    /* Client-certificate policy test: the client names no server. */
+    noxtls_tls12_set_no_hostname_check(&session->client, 1);
     session->server.server_cert = (uint8_t *)mtls_server_cert;
     session->server.server_cert_len = (uint32_t)sizeof(mtls_server_cert);
     noxtls_tls12_set_server_private_ecdsa(&session->server, &s_fx.server_key);

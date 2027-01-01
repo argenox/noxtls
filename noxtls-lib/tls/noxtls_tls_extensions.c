@@ -42,9 +42,6 @@
  * (TLS_MAX_EXTENSIONS_PER_BLOCK^2 / 2 comparisons) before any authentication. Real
  * ClientHellos carry about 20 extensions and one to three key shares.
  */
-#ifndef TLS_MAX_EXTENSIONS_PER_BLOCK
-#define TLS_MAX_EXTENSIONS_PER_BLOCK 128U
-#endif
 #ifndef TLS_MAX_KEY_SHARE_ENTRIES
 #define TLS_MAX_KEY_SHARE_ENTRIES 64U
 #endif
@@ -52,6 +49,16 @@
 #define TLS_MAX_ALPN_PROTOCOLS 64U
 #endif
 
+/**
+ * @brief Parse TLS extensions for peer.
+ * @internal
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] extensions Extensions.
+ * @param[in] server_response Server response.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32_t data_len,
     tls_extensions_t *extensions, uint8_t server_response)
 {
@@ -294,14 +301,32 @@ static noxtls_return_t tls_parse_extensions_for_peer(const uint8_t *data, uint32
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/** @copydoc noxtls_tls_parse_extensions */
+/**
+ * @brief Extension Parsing Functions
+ *
+ * @param[in] data Input data buffer.
+ * @param[in] data_len Length of the input data in bytes.
+ * @param[in,out] extensions Extensions.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_parse_extensions(const uint8_t *data, uint32_t data_len,
     tls_extensions_t *extensions)
 {
     return tls_parse_extensions_for_peer(data, data_len, extensions, 0U);
 }
 
-/** @copydoc noxtls_tls_parse_server_extensions */
+/**
+ * @brief Parse a server extension list, accepting only empty server-name acknowledgments.
+ *
+ * RFC 6066 Section 3 and RFC 8446 Section 4.2 distinguish the empty server
+ * acknowledgment from the nonempty ClientHello ServerNameList. ClientHello
+ * callers must continue using noxtls_tls_parse_extensions().
+ *
+ * @param[in] data Complete length-prefixed extension list.
+ * @param[in] data_len Number of bytes available.
+ * @param[out] extensions Parsed list; release with noxtls_tls_extensions_free().
+ * @return Success, allocation failure or a rejected malformed/duplicate list.
+ */
 noxtls_return_t noxtls_tls_parse_server_extensions(const uint8_t *data, uint32_t data_len,
     tls_extensions_t *extensions)
 {
@@ -310,9 +335,9 @@ noxtls_return_t noxtls_tls_parse_server_extensions(const uint8_t *data, uint32_t
 
 /**
  * @brief Free parsed extensions
+ * @internal
  *
  * @param[in] extensions The extensions to free
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the extensions is NULL
  */
 static void tls_extensions_free_raw(tls_extensions_t *extensions)
 {
@@ -329,6 +354,12 @@ static void tls_extensions_free_raw(tls_extensions_t *extensions)
     extensions->extensions = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release SNI.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_sni(tls_extensions_t *extensions)
 {
     if (extensions->sni == NULL) {
@@ -341,6 +372,12 @@ static void tls_extensions_free_sni(tls_extensions_t *extensions)
     extensions->sni = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release supported groups.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_supported_groups(tls_extensions_t *extensions)
 {
     if (extensions->supported_groups == NULL) {
@@ -353,6 +390,12 @@ static void tls_extensions_free_supported_groups(tls_extensions_t *extensions)
     extensions->supported_groups = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release key share.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_key_share(tls_extensions_t *extensions)
 {
     uint32_t i = 0U;
@@ -371,6 +414,12 @@ static void tls_extensions_free_key_share(tls_extensions_t *extensions)
     extensions->key_share = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release signature algorithms.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_signature_algorithms(tls_extensions_t *extensions)
 {
     if (extensions->signature_algorithms == NULL) {
@@ -383,6 +432,12 @@ static void tls_extensions_free_signature_algorithms(tls_extensions_t *extension
     extensions->signature_algorithms = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release ALPN.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_alpn(tls_extensions_t *extensions)
 {
     uint32_t i = 0U;
@@ -401,6 +456,12 @@ static void tls_extensions_free_alpn(tls_extensions_t *extensions)
     extensions->alpn = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release supported versions.
+ * @internal
+ *
+ * @param[in,out] extensions Extensions.
+ */
 static void tls_extensions_free_supported_versions(tls_extensions_t *extensions)
 {
     if (extensions->supported_versions == NULL) {
@@ -413,6 +474,12 @@ static void tls_extensions_free_supported_versions(tls_extensions_t *extensions)
     extensions->supported_versions = NULL;
 }
 
+/**
+ * @brief Handle TLS extensions Release.
+ *
+ * @param[in,out] extensions Extensions.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_tls_extensions_free(tls_extensions_t *extensions)
 {
     if (extensions == NULL) {
@@ -433,6 +500,7 @@ noxtls_return_t noxtls_tls_extensions_free(tls_extensions_t *extensions)
 
 /**
  * @brief Parse Server Name Indication (SNI) extension
+ * @internal
  *
  * @param[in] nm The name to validate
  * @param[in] name_len The length of the name to validate
@@ -796,7 +864,6 @@ noxtls_return_t noxtls_tls_parse_extension_signature_algorithms(const uint8_t *d
  * @param[in] data_len The length of the data to parse the ALPN extension from
  * @param[out] alpn The ALPN extension to parse the ALPN extension into
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the data or alpn is NULL, NOXTLS_RETURN_BAD_DATA if the data is not a valid length for a ALPN extension, NOXTLS_RETURN_BAD_DATA if the alpn is not a valid ALPN extension
- * @return NOXTLS_RETURN_FAILED if the alpn is not a valid ALPN extension
  */
 noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t data_len, tls_alpn_extension_t *alpn)
 {
@@ -912,12 +979,13 @@ noxtls_return_t noxtls_tls_parse_extension_alpn(const uint8_t *data, uint32_t da
 
 /**
  * @brief Check if the ALPN protocols are equal
+ * @internal
  *
  * @param[in] a The first ALPN protocol
  * @param[in] a_len The length of the first ALPN protocol
  * @param[in] b The second ALPN protocol
  * @return 1 if the ALPN protocols are equal, 0 otherwise
-*/
+ */
 static int noxtls_tls_alpn_protocols_equal(const uint8_t *a, uint16_t a_len, const uint8_t *b)
 {
     size_t b_len = 0U;
@@ -945,12 +1013,7 @@ static int noxtls_tls_alpn_protocols_equal(const uint8_t *a, uint16_t a_len, con
  * @param[out] selected The selected protocol to process the ALPN negotiation into
  * @param[in] selected_cap The capacity of the selected protocol
  * @param[out] selected_len The length of the selected protocol
- * @return NOXTLS_TLS_ALPN_STATUS_NONE if the ALPN negotiation is not successful, 
- * @return NOXTLS_TLS_ALPN_STATUS_NEGOTIATED if the ALPN negotiation is successful, 
- * @return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR if the ALPN negotiation is not successful, 
- * @return NOXTLS_TLS_ALPN_STATUS_NO_OVERLAP if the ALPN negotiation is not successful
- * @return NOXTLS_TLS_ALPN_STATUS_DECODE_ERROR if the ALPN negotiation is not successful
- * @return NOXTLS_TLS_ALPN_STATUS_NO_OVERLAP if the ALPN negotiation is not successful
+ * @return NOXTLS_TLS_ALPN_STATUS_NONE if the ALPN negotiation is not successful,
  */
 noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extensions,
                                                         const uint8_t * const *server_protocols,
@@ -1053,8 +1116,7 @@ noxtls_tls_alpn_status_t noxtls_tls_alpn_server_process(tls_extensions_t *extens
  * @param[out] buf The buffer to write the selected ALPN extension into
  * @param[in] buf_cap The capacity of the buffer to write the selected ALPN extension into
  * @return The number of bytes written to the buffer
- * @return 0 if the protocol is NULL, the protocol length is 0, the protocol length is greater than the maximum protocol length, the buffer is NULL, the buffer capacity is less than the body length
- */     
+ */
 uint32_t noxtls_tls_alpn_write_selected_extension(const uint8_t *protocol,
                                                   uint16_t protocol_len,
                                                   uint8_t *buf,
@@ -1155,9 +1217,7 @@ noxtls_return_t noxtls_tls_parse_extension_supported_versions(const uint8_t *dat
  * @param[in] extensions The extensions to find the extension from
  * @param[in] type The type of the extension to find
  * @param[out] extension The extension to find the extension into
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the extensions or extension is NULL, 
- *         NOXTLS_RETURN_FAILED if the extensions is not a valid extension for a TLS extension,
- *         NOXTLS_RETURN_NULL if the extension is not found
+ * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if the extensions or extension is NULL, NOXTLS_RETURN_FAILED if the extensions is not a valid extension for a TLS extension, NOXTLS_RETURN_NULL if the extension is not found
  */
 noxtls_return_t noxtls_tls_find_extension(tls_extensions_t *extensions, uint16_t type, tls_extension_t **extension)
 {

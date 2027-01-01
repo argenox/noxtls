@@ -16,7 +16,7 @@ Outputs in `--out-dir`:
 | File | Content |
 |---|---|
 | `misra-report.md` | Human-readable report: totals, findings by rule and module, guideline coverage, analyst notes |
-| `misra-summary.json` | The same data, machine-readable (schema 1); `noxtls-oem` release packages read it |
+| `misra-summary.json` | The same data, machine-readable (schema 1); commercial release packages read it |
 | `codenox-results.json` | Raw CodeNox output, with every finding and its location |
 | `codenox.yml`, `codenox-profile.json`, `compile_commands.json` | The exact analysis inputs, kept as a record |
 
@@ -36,7 +36,7 @@ Configure with `-DNOXTLS_MISRA_CHECK=ON` to register the `misra_codenox` ctest (
 
 ## Baseline
 
-`misra/misra-baseline.json` records the findings of the 0.3.15 scan (PR #58) with CodeNox 0.2.1: 4,145 findings (28 Mandatory, 940 Required, 3,177 Advisory). It stores finding **counts per category, confidence, rule and file**. The gate fails when a conclusive Mandatory or Required count rises above the baseline, so every change is checked without first clearing the existing debt.
+`misra/misra-baseline.json` gates conclusive Mandatory and Required findings per category, confidence, rule and file. On NoxTLS 0.5.50 (155 TUs, CodeNox 0.2.1), the full scan records **6,086** findings (**59** Mandatory [**0 conclusive**], **1,098** Required [**17 conclusive** — down from 224 in 0.5.0, **−207 / −92.4%**], **4,929** Advisory) and passes the gate (exit `0`). The only 17 remaining conclusive Required findings in the default host-capable M4 profile are the 11 host file-I/O calls inside `#if NOXTLS_HAVE_FILE_IO` in `utility/utility.c` (Rule 21.6) and the 3 single-call heap wrappers (`malloc`/`realloc`/`free`) in `noxtls_memory.c` (3× Rule 21.3 + 3× Dir 4.12); all other 153 translation units have **0 conclusive Mandatory and 0 conclusive Required findings**, and embedded heap-free, stdio-free builds (`-DNOXTLS_CONFIG_STATIC_MEMORY=1 -DNOXTLS_HAVE_FILE_IO=0`) reach **0** across all 155 TUs. The baseline stores finding **counts per category, confidence, rule and file**. The gate fails when a conclusive Mandatory or Required count rises above the baseline, so every change is checked without first clearing the existing debt.
 
 - **Why counts, not CodeNox fingerprints.** CodeNox's own baseline matches fingerprints. Before 0.2.1, CodeNox told several identical findings in one function apart by line and column, so an unrelated edit higher in the file made hundreds of baselined findings look new. 0.2.1 orders them instead, but the fingerprints still include the enclosing symbol and token context. Counts per rule and file do not depend on any of these.
 - **Trade-off.** A new finding that replaces a fixed one of the same rule in the same file is not flagged. The full findings list in every report still shows it.

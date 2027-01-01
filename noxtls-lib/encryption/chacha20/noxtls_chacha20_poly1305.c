@@ -23,9 +23,11 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "common/noxtls_accel_port.h"
 #include "common/noxtls_ct.h"
 #include "common/noxtls_debug_printf.h"
 #include "noxtls_chacha20_poly1305.h"
+#include "noxtls_chacha20_internal.h"
 
 #if NOXTLS_FEATURE_CHACHA20_POLY1305
 
@@ -91,10 +93,24 @@ static uint64_t poly1305_mul(uint32_t a, uint32_t b)
  * s1..s4 are spilled there on Cortex-M (all of r on M0+), and r with one
  * public tag gives s, i.e. the one-time key. The work runs in a non-inlined
  * frame and a larger frame is written over it from the same caller. */
-/* Must exceed the poly1305_blocks_impl() frame (-fstack-usage: about 970 B on
- * Cortex-M4 and 640 B on Cortex-M0+ at -O0, under 260 B at -O2/-Os). */
+/* Must exceed the deepest frame of poly1305_blocks_impl() / poly1305_final_impl()
+ * (measured values below). */
 #ifndef NOXTLS_POLY1305_STACK_BURN_BYTES
+#if !defined(__OPTIMIZE__)
+/* Unoptimised: 880 B on Cortex-M33, 176 B on arm64. */
 #define NOXTLS_POLY1305_STACK_BURN_BYTES 1280U
+#elif (defined(__SIZEOF_POINTER__) && (__SIZEOF_POINTER__ >= 8)) || \
+      ((defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)) && \
+       !NOXTLS_POLY1305_SPLIT_MUL)
+/* Optimised, 64-bit targets and Arm M-profile cores with a single-instruction 32x32->64
+ * multiply (-fstack-usage, GCC 15 / clang, -O1 .. -O3 / -Os): poly1305_blocks_impl()
+ * 88 to 96 B on Cortex-M33, 32 B on arm64; poly1305_final_impl() 32 to 48 B. */
+#define NOXTLS_POLY1305_STACK_BURN_BYTES 256U
+#else
+/* Optimised, other 32-bit targets: 320 B on Cortex-M0+ (plus the 64-bit multiply helper),
+ * 104 to 200 B plus poly1305_mul() on Cortex-M3. */
+#define NOXTLS_POLY1305_STACK_BURN_BYTES 512U
+#endif
 #endif
 #if defined(__GNUC__) || defined(__clang__)
 #define NOXTLS_POLY1305_NOINLINE __attribute__((noinline))
@@ -119,19 +135,67 @@ static NOXTLS_POLY1305_NOINLINE void poly1305_stack_burn(void)
     }
 }
 
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#define NOXTLS_POLY1305_LE_NATIVE 1
+#else
+#define NOXTLS_POLY1305_LE_NATIVE 0
+#endif
+
+#if defined(__SIZEOF_INT128__) && !NOXTLS_POLY1305_SPLIT_MUL
+#define NOXTLS_POLY1305_RADIX64 1
+#else
+#define NOXTLS_POLY1305_RADIX64 0
+#endif
+
+/* Cortex-M4/M7/M33 and ARMv7-A Thumb-2 DSP (UMAAL) Poly1305 block core.
+ * Set -DNOXTLS_POLY1305_ASM=0 to force the portable C fallback. */
+#ifndef NOXTLS_POLY1305_ASM
+#define NOXTLS_POLY1305_ASM 1
+#endif
+#if NOXTLS_POLY1305_ASM && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__arm__) && defined(__thumb2__) && defined(__ARM_FEATURE_DSP) && \
+    !NOXTLS_POLY1305_SPLIT_MUL && \
+    (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#define NOXTLS_POLY1305_THUMB2_UMAAL 1
+#else
+#define NOXTLS_POLY1305_THUMB2_UMAAL 0
+#endif
+
 /**
  * @brief Load the 32-bit little-endian value
  * 
  * @param[in] p The pointer to the value to load.
  * @return The loaded value.
  */
-static uint32_t poly1305_load_le32(const uint8_t *p)
+static inline uint32_t poly1305_load_le32(const uint8_t *p)
 {
+#if NOXTLS_POLY1305_LE_NATIVE
+    uint32_t w = 0U;
+    (void)memcpy((uint8_t *)&w, p, sizeof(w));
+    return w;
+#else
     return ((uint32_t)p[0])
          | (((uint32_t)p[1]) << 8U)
          | (((uint32_t)p[2]) << 16U)
          | (((uint32_t)p[3]) << 24U);
+#endif
 }
+
+#if NOXTLS_POLY1305_RADIX64
+static inline uint64_t poly1305_load_le64(const uint8_t *p)
+{
+#if NOXTLS_POLY1305_LE_NATIVE
+    uint64_t w = 0U;
+    (void)memcpy((uint8_t *)&w, p, sizeof(w));
+    return w;
+#else
+    return ((uint64_t)p[0])         | (((uint64_t)p[1]) << 8U)  |
+           (((uint64_t)p[2]) << 16U) | (((uint64_t)p[3]) << 24U) |
+           (((uint64_t)p[4]) << 32U) | (((uint64_t)p[5]) << 40U) |
+           (((uint64_t)p[6]) << 48U) | (((uint64_t)p[7]) << 56U);
+#endif
+}
+#endif
 
 /**
  * @brief Initialize Poly1305 context from a 32-byte one-time key (RFC 8439: r || pad).
@@ -145,14 +209,16 @@ noxtls_return_t noxtls_poly1305_init(noxtls_poly1305_context_t *ctx, const uint8
         return NOXTLS_RETURN_NULL;
     }
 
-    /* Keep field prime symbol referenced (26-bit limb form uses equivalent reductions). */
+    /* Keep field prime symbol referenced (the limb form uses equivalent reductions). */
     (void)POLY1305_P;
 
-    ctx->r[0] = (poly1305_load_le32(&key[0])) & 0x3ffffffU;
-    ctx->r[1] = ((poly1305_load_le32(&key[3]) >> 2U) & 0x3ffff03U);
-    ctx->r[2] = ((poly1305_load_le32(&key[6]) >> 4U) & 0x3ffc0ffU);
-    ctx->r[3] = ((poly1305_load_le32(&key[9]) >> 6U) & 0x3f03fffU);
-    ctx->r[4] = ((poly1305_load_le32(&key[12]) >> 8U) & 0x00fffffU);
+    /* r as four 32-bit limbs, clamped (RFC 8439, 2.5.1): r < 2^124, the top four bits of
+     * every limb and the low two bits of limbs 1..3 are zero. */
+    ctx->r[0] = poly1305_load_le32(&key[0]) & 0x0fffffffU;
+    ctx->r[1] = poly1305_load_le32(&key[4]) & 0x0ffffffcU;
+    ctx->r[2] = poly1305_load_le32(&key[8]) & 0x0ffffffcU;
+    ctx->r[3] = poly1305_load_le32(&key[12]) & 0x0ffffffcU;
+    ctx->r[4] = 0U;
 
     /* Extract s (pad) from second half of key (RFC 8439: r || s) */
     ctx->pad[0] = poly1305_load_le32(&key[POLY1305_TAG_SIZE]);
@@ -168,76 +234,307 @@ noxtls_return_t noxtls_poly1305_init(noxtls_poly1305_context_t *ctx, const uint8
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if NOXTLS_POLY1305_THUMB2_UMAAL
 /**
- * @brief Process a block in Poly1305
- * @param ctx Poly1305 context
- * @param block Block data (at least block_len bytes)
- * @param block_len Number of bytes in block (1-16). For full block adds 2^128; for partial adds 2^(8*block_len).
+ * @brief Absorb whole 16-byte Poly1305 blocks using Thumb-2 DSP UMAAL.
+ *
+ * Keeps r[0..3] in r4..r7 and s[1..3] = 5*r[1..3]/4 in r8..r10 for the entire
+ * loop (never spilled to stack), and h[0..4] in r0..r3, r11. Computes all 16
+ * limb products with one UMULL + fifteen UMAALs (fixed-time on M4/M7/M33/A9)
+ * and partial mod (2^130 - 5) folding. Wipes all stack scratch slots and
+ * caller-saved registers before return.
+ *
+ * @param[in,out] h     5-limb accumulator h[0..4] (radix 2^32, h[4] <= 4).
+ * @param[in]     r     Clamped key limbs r[0..3].
+ * @param[in]     block Input bytes (may be unaligned).
+ * @param[in]     ctrl  (num_blocks << 1U) | hibit (hibit in {0, 1}).
+ */
+static __attribute__((naked, noinline)) void poly1305_blocks_umaal_thumb2(
+    uint32_t h[5] __attribute__((unused)),
+    const uint32_t r[4] __attribute__((unused)),
+    const uint8_t *block __attribute__((unused)),
+    uint32_t ctrl __attribute__((unused)))
+{
+    __asm__ volatile (
+        ".syntax unified\n\t"
+        "lsrs r12, r3, #1\n\t"
+        "bne 0f\n\t"
+        "bx lr\n\t"
+        "0:\n\t"
+        "push {r4-r11, lr}\n\t"
+        "sub sp, sp, #28\n\t"
+        /* Stack layout (64 bytes total including pushed regs, 8-byte SP aligned):
+         *   [sp, #0..4]  : h1, h2 saved during multiply (8-byte aligned)
+         *   [sp, #8]     : h3 saved during multiply
+         *   [sp, #12]    : hibit (0 or 1)
+         *   [sp, #16]    : block ptr (8-byte aligned for LDRD with block_end)
+         *   [sp, #20]    : block_end ptr (block + num_blocks * 16)
+         *   [sp, #24]    : h ptr
+         */
+        "and r3, r3, #1\n\t"
+        "add r12, r2, r12, lsl #4\n\t"
+        "str r3, [sp, #12]\n\t"
+        "str r12, [sp, #20]\n\t"
+        "str r0, [sp, #24]\n\t"
+        "mov lr, r2\n\t"
+        /* Load clamped r[0..3] into r4..r7 and compute s[1..3] = r[i] + (r[i] >> 2). */
+        "ldmia r1, {r4, r5, r6, r7}\n\t"
+        "add r8, r5, r5, lsr #2\n\t"
+        "add r9, r6, r6, lsr #2\n\t"
+        "add r10, r7, r7, lsr #2\n\t"
+        /* Load accumulator h[0..4] into r0..r3, r11. */
+        "ldr r11, [r0, #16]\n\t"
+        "ldmia r0, {r0, r1, r2, r3}\n\t"
+
+        "1:\n\t"
+        /* h += block (+ hibit * 2^128); unaligned-safe word LDRs. */
+        "ldr r12, [lr, #0]\n\t"
+        "adds r0, r0, r12\n\t"
+        "ldr r12, [lr, #4]\n\t"
+        "adcs r1, r1, r12\n\t"
+        "ldr r12, [lr, #8]\n\t"
+        "adcs r2, r2, r12\n\t"
+        "ldr r12, [lr, #12]\n\t"
+        "adcs r3, r3, r12\n\t"
+        "ldr r12, [sp, #12]\n\t"
+        "adc r11, r11, r12\n\t"
+        "add lr, lr, #16\n\t"
+        "str lr, [sp, #16]\n\t"
+
+        /* Save h1..h3; initialize (t1..t4) = h4 * (s1, s2, s3, r0). */
+        "strd r1, r2, [sp, #0]\n\t"
+        "str r3, [sp, #8]\n\t"
+        "mov lr, r0\n\t"
+        "mul r1, r11, r8\n\t"
+        "mul r2, r11, r9\n\t"
+        "mul r3, r11, r10\n\t"
+        "mul r11, r11, r4\n\t"
+
+        /* Pass 0: h0 * (r0, r1, r2, r3). */
+        "umull r0, r12, lr, r4\n\t"
+        "umaal r1, r12, lr, r5\n\t"
+        "umaal r2, r12, lr, r6\n\t"
+        "umaal r3, r12, lr, r7\n\t"
+        "add r11, r11, r12\n\t"
+
+        /* Pass 1: h1 * (s3, r0, r1, r2). */
+        "ldr lr, [sp, #0]\n\t"
+        "movs r12, #0\n\t"
+        "umaal r0, r12, lr, r10\n\t"
+        "umaal r1, r12, lr, r4\n\t"
+        "umaal r2, r12, lr, r5\n\t"
+        "umaal r3, r12, lr, r6\n\t"
+        "add r11, r11, r12\n\t"
+
+        /* Pass 2: h2 * (s2, s3, r0, r1). */
+        "ldr lr, [sp, #4]\n\t"
+        "movs r12, #0\n\t"
+        "umaal r0, r12, lr, r9\n\t"
+        "umaal r1, r12, lr, r10\n\t"
+        "umaal r2, r12, lr, r4\n\t"
+        "umaal r3, r12, lr, r5\n\t"
+        "add r11, r11, r12\n\t"
+
+        /* Pass 3: h3 * (s1, s2, s3, r0). */
+        "ldr lr, [sp, #8]\n\t"
+        "movs r12, #0\n\t"
+        "umaal r0, r12, lr, r8\n\t"
+        "umaal r1, r12, lr, r9\n\t"
+        "umaal r2, r12, lr, r10\n\t"
+        "umaal r3, r12, lr, r4\n\t"
+        "add r11, r11, r12\n\t"
+
+        /* Fold bits above 2^130: c = (t4 & ~3) + (t4 >> 2) = 5 * (t4 >> 2). */
+        "bic r12, r11, #3\n\t"
+        "add r12, r12, r11, lsr #2\n\t"
+        "and r11, r11, #3\n\t"
+        "adds r0, r0, r12\n\t"
+        "adcs r1, r1, #0\n\t"
+        "adcs r2, r2, #0\n\t"
+        "adcs r3, r3, #0\n\t"
+        "adc r11, r11, #0\n\t"
+
+        /* Loop while block < block_end. */
+        "ldrd lr, r12, [sp, #16]\n\t"
+        "cmp lr, r12\n\t"
+        "bne 1b\n\t"
+
+        /* Store updated h[0..4]. */
+        "ldr r12, [sp, #24]\n\t"
+        "stmia r12!, {r0, r1, r2, r3}\n\t"
+        "str r11, [r12]\n\t"
+
+        /* Wipe all stack scratch slots and caller-saved scratch registers. */
+        "movs r0, #0\n\t"
+        "movs r1, #0\n\t"
+        "strd r0, r1, [sp, #0]\n\t"
+        "strd r0, r1, [sp, #8]\n\t"
+        "strd r0, r1, [sp, #16]\n\t"
+        "str r0, [sp, #24]\n\t"
+        "movs r2, #0\n\t"
+        "movs r3, #0\n\t"
+        "mov r12, r0\n\t"
+        "add sp, sp, #28\n\t"
+        "pop {r4-r11, pc}\n\t"
+    );
+}
+#endif /* NOXTLS_POLY1305_THUMB2_UMAAL */
+
+/**
+ * @brief Absorb whole 16-byte blocks: h = (h + block + 2^128) * r mod 2^130 - 5.
+ *
+ * h and r are held in 32-bit limbs (h: four full limbs and a small fifth). Because r is
+ * clamped, r[i] / 4 is exact for i >= 1 and 2^130 = 5 (mod p), so the high partial products
+ * fold down with s[i] = r[i] + (r[i] >> 2) = 5 * r[i] / 4: 16 limb products and three small
+ * ones per block. Every 64-bit column sum stays below 2^63 (r[i] < 2^28, s[i] < 2^29,
+ * h[i] < 2^32, h4 <= 7). Straight-line code: no branch or index depends on the data.
+ *
+ * @param ctx Poly1305 context.
+ * @param block Input, @p bytes long.
+ * @param bytes Number of bytes; only whole blocks are processed.
+ * @return None.
  */
 static NOXTLS_POLY1305_NOINLINE void poly1305_blocks_impl(noxtls_poly1305_context_t *ctx, const uint8_t *block, uint32_t bytes)
 {
-    const uint32_t hibit = (uint32_t)((ctx->finished != 0U) ? 0U : ((uint32_t)1U << 24U));
-    uint32_t r0 = (uint32_t)(ctx->r[0U]);
-    uint32_t r1 = (uint32_t)(ctx->r[1U]);
-    uint32_t r2 = (uint32_t)(ctx->r[2U]);
-    uint32_t r3 = (uint32_t)(ctx->r[3U]);
-    uint32_t r4 = (uint32_t)(ctx->r[4U]);
-    uint32_t s1 = (uint32_t)(r1 * 5U);
-    uint32_t s2 = (uint32_t)(r2 * 5U);
-    uint32_t s3 = (uint32_t)(r3 * 5U);
-    uint32_t s4 = (uint32_t)(r4 * 5U);
-    uint32_t h0 = (uint32_t)(ctx->h[0U]);
-    uint32_t h1 = (uint32_t)(ctx->h[1U]);
-    uint32_t h2 = (uint32_t)(ctx->h[2U]);
-    uint32_t h3 = (uint32_t)(ctx->h[3U]);
-    uint32_t h4 = (uint32_t)(ctx->h[4U]);
+#if NOXTLS_POLY1305_THUMB2_UMAAL
+    const uint32_t num_blocks = bytes >> 4U;
+    if (num_blocks != 0U) {
+        const uint32_t hibit = (uint32_t)((ctx->finished != 0U) ? 0U : 1U);
+        const uint32_t ctrl = (num_blocks << 1U) | hibit;
+        __asm__ volatile ("" ::: "memory");
+        poly1305_blocks_umaal_thumb2(ctx->h, ctx->r, block, ctrl);
+        __asm__ volatile ("" ::: "memory");
+    }
+#elif NOXTLS_POLY1305_RADIX64
+    typedef unsigned __int128 poly1305_u128_t;
+    const uint64_t hibit = (ctx->finished != 0U) ? 0ULL : 1ULL;
+    const uint64_t r0 = (uint64_t)ctx->r[0U] | ((uint64_t)ctx->r[1U] << 32U);
+    const uint64_t r1 = (uint64_t)ctx->r[2U] | ((uint64_t)ctx->r[3U] << 32U);
+    const uint64_t s1 = r1 + (r1 >> 2U);
+    uint64_t h0 = (uint64_t)ctx->h[0U] | ((uint64_t)ctx->h[1U] << 32U);
+    uint64_t h1 = (uint64_t)ctx->h[2U] | ((uint64_t)ctx->h[3U] << 32U);
+    uint64_t h2 = (uint64_t)ctx->h[4U];
     uint32_t offset = 0U;
     uint32_t remaining = bytes;
 
     while (remaining >= (uint32_t)POLY1305_BLOCK_SIZE) {
-        h0 += (poly1305_load_le32(&block[offset + 0U])) & 0x3ffffffU;
-        h1 += ((poly1305_load_le32(&block[offset + 3U]) >> 2U) & 0x3ffffffU);
-        h2 += ((poly1305_load_le32(&block[offset + 6U]) >> 4U) & 0x3ffffffU);
-        h3 += ((poly1305_load_le32(&block[offset + 9U]) >> 6U) & 0x3ffffffU);
-        h4 += ((poly1305_load_le32(&block[offset + 12U]) >> 8U) | hibit);
+        poly1305_u128_t d0;
+        poly1305_u128_t d1;
+        poly1305_u128_t t0;
+        poly1305_u128_t t1;
+        uint64_t c;
 
-        {
-            uint64_t d0 = POLY1305_MUL(h0, r0) + POLY1305_MUL(h1, s4)
-                        + POLY1305_MUL(h2, s3) + POLY1305_MUL(h3, s2)
-                        + POLY1305_MUL(h4, s1);
-            uint64_t d1 = POLY1305_MUL(h0, r1) + POLY1305_MUL(h1, r0)
-                        + POLY1305_MUL(h2, s4) + POLY1305_MUL(h3, s3)
-                        + POLY1305_MUL(h4, s2);
-            uint64_t d2 = POLY1305_MUL(h0, r2) + POLY1305_MUL(h1, r1)
-                        + POLY1305_MUL(h2, r0) + POLY1305_MUL(h3, s4)
-                        + POLY1305_MUL(h4, s3);
-            uint64_t d3 = POLY1305_MUL(h0, r3) + POLY1305_MUL(h1, r2)
-                        + POLY1305_MUL(h2, r1) + POLY1305_MUL(h3, r0)
-                        + POLY1305_MUL(h4, s4);
-            uint64_t d4 = POLY1305_MUL(h0, r4) + POLY1305_MUL(h1, r3)
-                        + POLY1305_MUL(h2, r2) + POLY1305_MUL(h3, r1)
-                        + POLY1305_MUL(h4, r0);
-            uint32_t c = 0U;
+        /* h += block (+ 2^128) */
+        t0 = (poly1305_u128_t)h0 + (poly1305_u128_t)poly1305_load_le64(&block[offset]);
+        h0 = (uint64_t)t0;
+        t1 = (poly1305_u128_t)h1 + (poly1305_u128_t)poly1305_load_le64(&block[offset + 8U]) + (uint64_t)(t0 >> 64U);
+        h1 = (uint64_t)t1;
+        h2 += (uint64_t)(t1 >> 64U) + hibit;
 
-            c = (uint32_t)(d0 >> 26U);
-            h0 = ((uint32_t)d0) & 0x3ffffffU;
-            d1 += (uint64_t)c;
-            c = (uint32_t)(d1 >> 26U);
-            h1 = ((uint32_t)d1) & 0x3ffffffU;
-            d2 += (uint64_t)c;
-            c = (uint32_t)(d2 >> 26U);
-            h2 = ((uint32_t)d2) & 0x3ffffffU;
-            d3 += (uint64_t)c;
-            c = (uint32_t)(d3 >> 26U);
-            h3 = ((uint32_t)d3) & 0x3ffffffU;
-            d4 += (uint64_t)c;
-            c = (uint32_t)(d4 >> 26U);
-            h4 = ((uint32_t)d4) & 0x3ffffffU;
-            h0 += (c * 5U);
-            c = (uint32_t)h0 >> 26U;
-            h0 &= 0x3ffffffU;
-            h1 += c;
-        }
+        /* h *= r mod (2^130 - 5): four 64x64->128 multiplies + two 64-bit multiplies */
+        d0 = ((poly1305_u128_t)h0 * (poly1305_u128_t)r0) + ((poly1305_u128_t)h1 * (poly1305_u128_t)s1);
+        d1 = ((poly1305_u128_t)h0 * (poly1305_u128_t)r1) + ((poly1305_u128_t)h1 * (poly1305_u128_t)r0) +
+             (poly1305_u128_t)(h2 * s1);
+        h2 = h2 * r0;
+
+        /* Carry propagation */
+        h0 = (uint64_t)d0;
+        d1 += (d0 >> 64U);
+        h1 = (uint64_t)d1;
+        h2 += (uint64_t)(d1 >> 64U);
+
+        /* Fold bits above 2^130: c = 5 * (h2 >> 2) */
+        c = (h2 >> 2U) + (h2 & ~(uint64_t)3U);
+        h2 &= 3U;
+        t0 = (poly1305_u128_t)h0 + (poly1305_u128_t)c;
+        h0 = (uint64_t)t0;
+        t1 = (poly1305_u128_t)h1 + (uint64_t)(t0 >> 64U);
+        h1 = (uint64_t)t1;
+        h2 += (uint64_t)(t1 >> 64U);
+
+        offset += (uint32_t)POLY1305_BLOCK_SIZE;
+        remaining -= (uint32_t)POLY1305_BLOCK_SIZE;
+    }
+
+    ctx->h[0U] = (uint32_t)h0;
+    ctx->h[1U] = (uint32_t)(h0 >> 32U);
+    ctx->h[2U] = (uint32_t)h1;
+    ctx->h[3U] = (uint32_t)(h1 >> 32U);
+    ctx->h[4U] = (uint32_t)h2;
+#else
+    /* 2^128 is added to every block except a final one that carries its own 0x01 marker. */
+    const uint32_t hibit = (uint32_t)((ctx->finished != 0U) ? 0U : 1U);
+    const uint32_t r0 = ctx->r[0U];
+    const uint32_t r1 = ctx->r[1U];
+    const uint32_t r2 = ctx->r[2U];
+    const uint32_t r3 = ctx->r[3U];
+    const uint32_t s1 = r1 + (r1 >> 2U);
+    const uint32_t s2 = r2 + (r2 >> 2U);
+    const uint32_t s3 = r3 + (r3 >> 2U);
+    uint32_t h0 = ctx->h[0U];
+    uint32_t h1 = ctx->h[1U];
+    uint32_t h2 = ctx->h[2U];
+    uint32_t h3 = ctx->h[3U];
+    uint32_t h4 = ctx->h[4U];
+    uint32_t offset = 0U;
+    uint32_t remaining = bytes;
+
+    while (remaining >= (uint32_t)POLY1305_BLOCK_SIZE) {
+        uint64_t d0;
+        uint64_t d1;
+        uint64_t d2;
+        uint64_t d3;
+        uint32_t c;
+        uint32_t h4s1;
+        uint32_t h4s2;
+        uint32_t h4s3;
+
+        /* h += block (+ 2^128) */
+        d0 = (uint64_t)h0 + (uint64_t)poly1305_load_le32(&block[offset + 0U]);
+        d1 = (uint64_t)h1 + (uint64_t)poly1305_load_le32(&block[offset + 4U]) + (d0 >> 32U);
+        d2 = (uint64_t)h2 + (uint64_t)poly1305_load_le32(&block[offset + 8U]) + (d1 >> 32U);
+        d3 = (uint64_t)h3 + (uint64_t)poly1305_load_le32(&block[offset + 12U]) + (d2 >> 32U);
+        h0 = (uint32_t)d0;
+        h1 = (uint32_t)d1;
+        h2 = (uint32_t)d2;
+        h3 = (uint32_t)d3;
+        h4 += (uint32_t)(d3 >> 32U) + hibit;
+
+        /* h *= r, high limbs folded with 2^130 = 5 (mod p); the h4 products are 32-bit, as before */
+        h4s1 = h4 * s1;
+        h4s2 = h4 * s2;
+        h4s3 = h4 * s3;
+        d0 = POLY1305_MUL(h0, r0) + POLY1305_MUL(h1, s3) + POLY1305_MUL(h2, s2) + POLY1305_MUL(h3, s1);
+        d1 = POLY1305_MUL(h0, r1) + POLY1305_MUL(h1, r0) + POLY1305_MUL(h2, s3) + POLY1305_MUL(h3, s2) +
+             (uint64_t)h4s1;
+        d2 = POLY1305_MUL(h0, r2) + POLY1305_MUL(h1, r1) + POLY1305_MUL(h2, r0) + POLY1305_MUL(h3, s3) +
+             (uint64_t)h4s2;
+        d3 = POLY1305_MUL(h0, r3) + POLY1305_MUL(h1, r2) + POLY1305_MUL(h2, r1) + POLY1305_MUL(h3, r0) +
+             (uint64_t)h4s3;
+        h4 = h4 * r0;
+
+        /* carry into 32-bit limbs */
+        h0 = (uint32_t)d0;
+        d1 += d0 >> 32U;
+        h1 = (uint32_t)d1;
+        d2 += d1 >> 32U;
+        h2 = (uint32_t)d2;
+        d3 += d2 >> 32U;
+        h3 = (uint32_t)d3;
+        h4 += (uint32_t)(d3 >> 32U);
+
+        /* fold the bits above 2^130: c = 5 * (h4 >> 2) */
+        c = (h4 >> 2U) + (h4 & ~(uint32_t)3U);
+        h4 &= 3U;
+        d0 = (uint64_t)h0 + (uint64_t)c;
+        h0 = (uint32_t)d0;
+        d0 = (uint64_t)h1 + (d0 >> 32U);
+        h1 = (uint32_t)d0;
+        d0 = (uint64_t)h2 + (d0 >> 32U);
+        h2 = (uint32_t)d0;
+        d0 = (uint64_t)h3 + (d0 >> 32U);
+        h3 = (uint32_t)d0;
+        h4 += (uint32_t)(d0 >> 32U);
 
         offset += (uint32_t)POLY1305_BLOCK_SIZE;
         remaining -= (uint32_t)POLY1305_BLOCK_SIZE;
@@ -248,6 +545,7 @@ static NOXTLS_POLY1305_NOINLINE void poly1305_blocks_impl(noxtls_poly1305_contex
     ctx->h[2] = h2;
     ctx->h[3] = h3;
     ctx->h[4] = h4;
+#endif
 }
 
 /**
@@ -260,8 +558,8 @@ static NOXTLS_POLY1305_NOINLINE void poly1305_blocks_impl(noxtls_poly1305_contex
  */
 static void poly1305_blocks(noxtls_poly1305_context_t *ctx, const uint8_t *block, uint32_t bytes)
 {
+    /* No stack wipe here: every public entry point wipes once before it returns. */
     poly1305_blocks_impl(ctx, block, bytes);
-    poly1305_stack_burn();
 }
 
 /**
@@ -271,7 +569,7 @@ static void poly1305_blocks(noxtls_poly1305_context_t *ctx, const uint8_t *block
  * @param[in]     data_len Number of bytes at @p data to include in the MAC.
  * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` if @p ctx is NULL or @p data is NULL with non-zero @p data_len.
  */
-noxtls_return_t noxtls_poly1305_update(noxtls_poly1305_context_t *ctx, const uint8_t *data, uint32_t data_len)
+static noxtls_return_t poly1305_update_noburn(noxtls_poly1305_context_t *ctx, const uint8_t *data, uint32_t data_len)
 {
     uint32_t data_off = 0U;
     uint32_t in_left = data_len;
@@ -322,6 +620,77 @@ noxtls_return_t noxtls_poly1305_update(noxtls_poly1305_context_t *ctx, const uin
 }
 
 /**
+ * @brief Absorb data into a Poly1305 computation (public entry: wipes the block frame once).
+ *
+ * @param ctx Poly1305 context
+ * @param data Input bytes (may be NULL when @p data_len is 0)
+ * @param data_len Number of input bytes
+ * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for a NULL argument
+ */
+noxtls_return_t noxtls_poly1305_update(noxtls_poly1305_context_t *ctx, const uint8_t *data, uint32_t data_len)
+{
+    noxtls_return_t rc = poly1305_update_noburn(ctx, data, data_len);
+
+    poly1305_stack_burn();
+    return rc;
+}
+
+/**
+ * @brief Absorb @p len bytes followed by zero bytes up to the next 16-byte boundary
+ *        (the AEAD construction of RFC 8439, section 2.8). No stack wipe.
+ *
+ * Whole blocks are read in place; only the last partial block is copied.
+ *
+ * @param ctx Poly1305 context with no buffered bytes
+ * @param data Input bytes (may be NULL when @p len is 0)
+ * @param len Number of input bytes
+ * @return None.
+ */
+static void poly1305_absorb_padded(noxtls_poly1305_context_t *ctx, const uint8_t *data, uint32_t len)
+{
+    const uint32_t whole = len & ~((uint32_t)POLY1305_BLOCK_SIZE - 1U);
+    const uint32_t tail = len - whole;
+
+    if (whole != 0U) {
+        poly1305_blocks_impl(ctx, data, whole);
+    }
+    if (tail != 0U) {
+        uint32_t i = 0U;
+
+        for (i = 0U; i < (uint32_t)POLY1305_BLOCK_SIZE; i += 1U) {
+            ctx->buffer[i] = (i < tail) ? data[whole + i] : 0U;
+        }
+        poly1305_blocks_impl(ctx, ctx->buffer, (uint32_t)POLY1305_BLOCK_SIZE);
+    }
+}
+
+/**
+ * @brief Absorb the AEAD length block: AAD length and text length as 64-bit little-endian.
+ *
+ * @param ctx Poly1305 context with no buffered bytes
+ * @param aad_len AAD length in bytes
+ * @param text_len Ciphertext length in bytes
+ * @return None.
+ */
+static void poly1305_absorb_lengths(noxtls_poly1305_context_t *ctx, uint32_t aad_len, uint32_t text_len)
+{
+    uint32_t i = 0U;
+
+    for (i = 0U; i < (uint32_t)POLY1305_BLOCK_SIZE; i += 1U) {
+        ctx->buffer[i] = 0U;
+    }
+    ctx->buffer[0] = (uint8_t)aad_len;
+    ctx->buffer[1] = (uint8_t)(aad_len >> 8U);
+    ctx->buffer[2] = (uint8_t)(aad_len >> 16U);
+    ctx->buffer[3] = (uint8_t)(aad_len >> 24U);
+    ctx->buffer[8] = (uint8_t)text_len;
+    ctx->buffer[9] = (uint8_t)(text_len >> 8U);
+    ctx->buffer[10] = (uint8_t)(text_len >> 16U);
+    ctx->buffer[11] = (uint8_t)(text_len >> 24U);
+    poly1305_blocks_impl(ctx, ctx->buffer, (uint32_t)POLY1305_BLOCK_SIZE);
+}
+
+/**
  * @brief Finalize Poly1305 after @ref noxtls_poly1305_update: processes any buffered bytes, reduces mod p, and writes the 128-bit tag.
  * @param[in,out] ctx Initialized and updated context; internal buffer and state are used and modified.
  * @param[out]    tag Output buffer for `POLY1305_TAG_SIZE` MAC bytes; must not be NULL.
@@ -339,7 +708,6 @@ static NOXTLS_POLY1305_NOINLINE noxtls_return_t poly1305_final_impl(noxtls_poly1
     uint32_t g2 = 0U;
     uint32_t g3 = 0U;
     uint32_t g4 = 0U;
-    uint32_t c = 0U;
     
     if ((ctx == NULL) || (tag == NULL)) {
         return NOXTLS_RETURN_NULL;
@@ -353,43 +721,33 @@ static NOXTLS_POLY1305_NOINLINE noxtls_return_t poly1305_final_impl(noxtls_poly1
         poly1305_blocks(ctx, ctx->buffer, (uint32_t)POLY1305_BLOCK_SIZE);
     }
 
-    /* Fully carry-propagate h */
     h0 = ctx->h[0];
     h1 = ctx->h[1];
     h2 = ctx->h[2];
     h3 = ctx->h[3];
     h4 = ctx->h[4];
 
-    c = (uint32_t)h1 >> 26U; h1 &= 0x3ffffffU; h2 += c;
-    c = (uint32_t)h2 >> 26U; h2 &= 0x3ffffffU; h3 += c;
-    c = (uint32_t)h3 >> 26U; h3 &= 0x3ffffffU; h4 += c;
-    c = (uint32_t)h4 >> 26U; h4 &= 0x3ffffffU; h0 += (c * 5U);
-    c = (uint32_t)h0 >> 26U; h0 &= 0x3ffffffU; h1 += c;
-
-    /* Compute h + -p */
-    g0 = h0 + 5U; c = (uint32_t)g0 >> 26U; g0 &= 0x3ffffffU;
-    g1 = h1 + c; c = (uint32_t)g1 >> 26U; g1 &= 0x3ffffffU;
-    g2 = h2 + c; c = (uint32_t)g2 >> 26U; g2 &= 0x3ffffffU;
-    g3 = h3 + c; c = (uint32_t)g3 >> 26U; g3 &= 0x3ffffffU;
-    g4 = (h4 + c) - ((uint32_t)1U << 26U);
-
-    /* Select h if h < p, or h + -p if h >= p */
+    /* h < 2^130 + 2^128 here. g = h + 5 - 2^130 is the reduced value when h >= p;
+     * bit 2 of g4 (the 2^130 bit of h + 5) says which, and a mask selects. */
     {
-        uint32_t mask = (uint32_t)((g4 >> 31U) - 1U);
-        g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
-        mask = ~mask;
-        h0 = (h0 & mask) | g0;
-        h1 = (h1 & mask) | g1;
-        h2 = (h2 & mask) | g2;
-        h3 = (h3 & mask) | g3;
-        h4 = (h4 & mask) | g4;
-    }
+        uint64_t t = (uint64_t)h0 + 5U;
+        uint32_t mask;
 
-    /* h = h % (2^128) */
-    h0 = (h0 | (h1 << 26U)) & 0xFFFFFFFFU;
-    h1 = ((h1 >> 6U) | (h2 << 20U)) & 0xFFFFFFFFU;
-    h2 = ((h2 >> 12U) | (h3 << 14U)) & 0xFFFFFFFFU;
-    h3 = ((h3 >> 18U) | (h4 << 8U)) & 0xFFFFFFFFU;
+        g0 = (uint32_t)t;
+        t = (uint64_t)h1 + (t >> 32U);
+        g1 = (uint32_t)t;
+        t = (uint64_t)h2 + (t >> 32U);
+        g2 = (uint32_t)t;
+        t = (uint64_t)h3 + (t >> 32U);
+        g3 = (uint32_t)t;
+        g4 = h4 + (uint32_t)(t >> 32U);
+        mask = (uint32_t)(0U - (g4 >> 2U));
+        h0 = (h0 & ~mask) | (g0 & mask);
+        h1 = (h1 & ~mask) | (g1 & mask);
+        h2 = (h2 & ~mask) | (g2 & mask);
+        h3 = (h3 & ~mask) | (g3 & mask);
+        /* only the low 128 bits are used from here on */
+    }
 
     /* mac = (h + pad) % (2^128) */
     {
@@ -422,6 +780,10 @@ noxtls_return_t noxtls_poly1305_final(noxtls_poly1305_context_t *ctx, uint8_t *t
 {
     /* The final frame holds h + s (s is half of the one-time key). */
     noxtls_return_t rc = poly1305_final_impl(ctx, tag);
+    /* The context holds r, s and the accumulator: a finished context is never reused. */
+    if(ctx != NULL) {
+        noxtls_secure_zero(ctx, sizeof(*ctx));
+    }
     poly1305_stack_burn();
     return rc;
 }
@@ -443,9 +805,12 @@ noxtls_return_t noxtls_poly1305_mac(const uint8_t *key, const uint8_t *data, uin
         return NOXTLS_RETURN_NULL;
     }
 
-    if ((noxtls_poly1305_init(&ctx, key) == NOXTLS_RETURN_SUCCESS) &&
-        (noxtls_poly1305_update(&ctx, data, data_len) == NOXTLS_RETURN_SUCCESS)) {
-        rc = noxtls_poly1305_final(&ctx, tag);
+    noxtls_return_t step_rc = noxtls_poly1305_init(&ctx, key);
+    if (step_rc == NOXTLS_RETURN_SUCCESS) {
+        step_rc = poly1305_update_noburn(&ctx, data, data_len);
+    }
+    if (step_rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_poly1305_final(&ctx, tag);   /* wipes the block frames */
     }
     /* ctx holds r and s (the one-time key) on every path. */
     noxtls_secure_zero(&ctx, sizeof(ctx));
@@ -453,27 +818,33 @@ noxtls_return_t noxtls_poly1305_mac(const uint8_t *key, const uint8_t *data, uin
 }
 
 /**
- * @brief Derives the 32-byte Poly1305 one-time key from the first ChaCha20 block (RFC 8439, counter 0).
- * @param[in]  key 256-bit ChaCha20 key; must not be NULL.
- * @param[in]  nonce 96-bit (12-byte) nonce as in RFC 8439; must not be NULL.
- * @param[out] poly_key Output buffer for 32 bytes (`r || s` for @ref noxtls_poly1305_init); must not be NULL.
- * @return `NOXTLS_RETURN_SUCCESS` on success; `NOXTLS_RETURN_NULL` if `noxtls_chacha20_init` or `noxtls_chacha20_process` fails.
+ * @brief Start the AEAD keystream: derive the one-time Poly1305 key and leave the
+ *        ChaCha20 context at block counter 1 (RFC 8439, sections 2.6 and 2.8).
+ *
+ * The Poly1305 key is the first 32 bytes of block 0; the rest of that block is
+ * discarded, so the data is encrypted from block 1. One context serves both steps
+ * (the key is loaded once).
+ *
+ * @param chacha ChaCha20 context to initialise.
+ * @param key 32-byte key.
+ * @param nonce 12-byte nonce.
+ * @param poly_key Receives the 32-byte one-time key.
+ * @return NOXTLS_RETURN_SUCCESS, or the ChaCha20 error.
  */
-static noxtls_return_t chacha20_poly1305_generate_key(const uint8_t *key, 
-                                           const uint8_t *nonce, 
-                                           uint8_t *poly_key)
+static noxtls_return_t chacha20_poly1305_begin(noxtls_chacha20_context_t *chacha, const uint8_t *key,
+                                               const uint8_t *nonce, uint8_t *poly_key)
 {
-    noxtls_return_t rc;
+    noxtls_return_t rc = noxtls_chacha20_init(chacha, key, nonce, 0U);
 
-    /* Per RFC 8439 the Poly1305 key is the first 32 bytes of ChaCha20 block 0:
-     * encrypt 32 zero bytes in place (no 64-byte zero/output scratch blocks). */
-    noxtls_secure_zero(poly_key, (size_t)POLY1305_KEY_SIZE);
-    rc = noxtls_chacha20_encrypt(key, nonce, 0U, poly_key, (uint32_t)POLY1305_KEY_SIZE, poly_key);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        /* Generates block 0 -> poly_key[0..31] and advances counter to 1 without burning stack;
+         * caller burns once via noxtls_chacha20_process() or noxtls_chacha20_wipe_stack_internal(). */
+        rc = noxtls_chacha20_poly1305_key_noburn_internal(chacha, poly_key);
+    }
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(poly_key, (size_t)POLY1305_KEY_SIZE);
-        return NOXTLS_RETURN_NULL;
     }
-    return NOXTLS_RETURN_SUCCESS;
+    return rc;
 }
 
 /**
@@ -498,10 +869,10 @@ static noxtls_return_t noxtls_chacha20_poly1305_encrypt_impl(const uint8_t *key,
                                uint8_t *ciphertext,
                                uint8_t *tag,
                                uint8_t poly_key[POLY1305_KEY_SIZE],
-                               noxtls_poly1305_context_t *poly_ctx)
+                               noxtls_poly1305_context_t *poly_ctx,
+                               noxtls_chacha20_context_t *chacha)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t length_block[POLY1305_BLOCK_SIZE];
     
     if ((key == NULL) || (nonce == NULL) || (tag == NULL)) {
         return NOXTLS_RETURN_NULL;
@@ -519,85 +890,32 @@ static noxtls_return_t noxtls_chacha20_poly1305_encrypt_impl(const uint8_t *key,
         return NOXTLS_RETURN_NULL;
     }
     
-    /* Generate Poly1305 key from ChaCha20 */
-    if (chacha20_poly1305_generate_key(key, nonce, poly_key) != NOXTLS_RETURN_SUCCESS) {
+    if (chacha20_poly1305_begin(chacha, key, nonce, poly_key) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Encrypt plaintext using ChaCha20 (counter starts at 1, not 0) */
+
+    /* Encrypt plaintext using ChaCha20 (block counter 1 onwards); burns stack once. */
     if (plaintext_len > 0U) {
-        if (noxtls_chacha20_encrypt(key, nonce, 1, plaintext, plaintext_len, ciphertext) != NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_chacha20_process(chacha, plaintext, ciphertext, plaintext_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_NULL;
         }
+    } else {
+        noxtls_chacha20_wipe_stack_internal();
     }
-    
-    /* Initialize Poly1305 */
+
     if (noxtls_poly1305_init(poly_ctx, poly_key) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Authenticate AAD */
-    if ((aad_len > 0U) && (aad != NULL)) {
-        if (noxtls_poly1305_update(poly_ctx, aad, aad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    /* Pad AAD to 16-byte boundary */
-    if ((aad_len & (POLY1305_BLOCK_SIZE - 1U)) != 0U) {
-        const uint8_t pad[POLY1305_BLOCK_SIZE] = {0};
-        uint32_t pad_len = (uint32_t)(POLY1305_BLOCK_SIZE - (aad_len & (POLY1305_BLOCK_SIZE - 1U)));
-        if (noxtls_poly1305_update(poly_ctx, pad, pad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    
-    /* Authenticate ciphertext */
-    if (plaintext_len > 0U) {
-        if (noxtls_poly1305_update(poly_ctx, ciphertext, plaintext_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    /* Pad ciphertext to 16-byte boundary */
-    if ((plaintext_len & (POLY1305_BLOCK_SIZE - 1U)) != 0U) {
-        const uint8_t pad[POLY1305_BLOCK_SIZE] = {0};
-        uint32_t pad_len = (uint32_t)(POLY1305_BLOCK_SIZE - (plaintext_len & (POLY1305_BLOCK_SIZE - 1U)));
-        if (noxtls_poly1305_update(poly_ctx, pad, pad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    
-    /* Authenticate lengths: AAD length (64 bits) + ciphertext length (64 bits) */
-    noxtls_secure_zero((length_block), (size_t)POLY1305_BLOCK_SIZE);
-    {
-        uint64_t aad_len64 = (uint64_t)aad_len;
-        uint64_t text_len64 = (uint64_t)plaintext_len;
-        length_block[0] = (uint8_t)aad_len64;
-        length_block[1] = (uint8_t)(aad_len64 >> 8U);
-        length_block[2] = (uint8_t)(aad_len64 >> 16U);
-        length_block[3] = (uint8_t)(aad_len64 >> 24U);
-        length_block[4] = (uint8_t)(aad_len64 >> 32U);
-        length_block[5] = (uint8_t)(aad_len64 >> 40U);
-        length_block[6] = (uint8_t)(aad_len64 >> 48U);
-        length_block[7] = (uint8_t)(aad_len64 >> 56U);
-        length_block[8] = (uint8_t)text_len64;
-        length_block[9] = (uint8_t)(text_len64 >> 8U);
-        length_block[10] = (uint8_t)(text_len64 >> 16U);
-        length_block[11] = (uint8_t)(text_len64 >> 24U);
-        length_block[12] = (uint8_t)(text_len64 >> 32U);
-        length_block[13] = (uint8_t)(text_len64 >> 40U);
-        length_block[14] = (uint8_t)(text_len64 >> 48U);
-        length_block[15] = (uint8_t)(text_len64 >> 56U);
-    }
-    
-    if (noxtls_poly1305_update(poly_ctx, length_block, POLY1305_BLOCK_SIZE) != NOXTLS_RETURN_SUCCESS) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    /* Generate tag */
+    /* MAC over AAD || pad16 || ciphertext || pad16 || len(AAD) || len(ciphertext) */
+    poly1305_absorb_padded(poly_ctx, aad, aad_len);
+    poly1305_absorb_padded(poly_ctx, ciphertext, plaintext_len);
+    poly1305_absorb_lengths(poly_ctx, aad_len, plaintext_len);
+
+    /* Generate tag (wipes the Poly1305 block frames once) */
     if (noxtls_poly1305_final(poly_ctx, tag) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_NULL;
     }
-    
+
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -610,13 +928,30 @@ noxtls_return_t noxtls_chacha20_poly1305_encrypt(const uint8_t *key,
                                uint8_t *ciphertext,
                                uint8_t *tag)
 {
+#if NOXTLS_PORT_CHACHA20_POLY1305_ACCEL
+    if ((key == NULL) || (nonce == NULL) || (tag == NULL) ||
+        ((aad == NULL) && (aad_len > 0U)) ||
+        (((plaintext == NULL) || (ciphertext == NULL)) && (plaintext_len > 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    {
+        noxtls_return_t port_rc = noxtls_chacha20_poly1305_encrypt_accel_port(key, nonce, aad, aad_len,
+                                                                               plaintext, plaintext_len,
+                                                                               ciphertext, tag);
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            return port_rc;
+        }
+    }
+#endif
     uint8_t poly_key[POLY1305_KEY_SIZE];
     noxtls_poly1305_context_t poly_ctx;
-    noxtls_return_t rc = noxtls_chacha20_poly1305_encrypt_impl(key, nonce, aad, aad_len, plaintext, plaintext_len, ciphertext, tag, poly_key, &poly_ctx);
+    noxtls_chacha20_context_t chacha;
+    noxtls_return_t rc = noxtls_chacha20_poly1305_encrypt_impl(key, nonce, aad, aad_len, plaintext, plaintext_len, ciphertext, tag, poly_key, &poly_ctx, &chacha);
 
-    /* One-time Poly1305 key and MAC state never outlive the call. */
+    /* One-time Poly1305 key, MAC state and cipher state (key, keystream) never outlive the call. */
     noxtls_secure_zero(poly_key, sizeof(poly_key));
     noxtls_secure_zero(&poly_ctx, sizeof(poly_ctx));
+    noxtls_secure_zero(&chacha, sizeof(chacha));
     return rc;
 }
 
@@ -643,10 +978,10 @@ static noxtls_return_t noxtls_chacha20_poly1305_decrypt_impl(const uint8_t *key,
                                uint8_t *plaintext,
                                uint8_t poly_key[POLY1305_KEY_SIZE],
                                noxtls_poly1305_context_t *poly_ctx,
-                               uint8_t *computed_tag)
+                               uint8_t *computed_tag,
+                               noxtls_chacha20_context_t *chacha)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint8_t length_block[POLY1305_BLOCK_SIZE];
     int tag_match = 0;
     
     if ((key == NULL) || (nonce == NULL) || (tag == NULL)) {
@@ -662,92 +997,42 @@ static noxtls_return_t noxtls_chacha20_poly1305_decrypt_impl(const uint8_t *key,
         return NOXTLS_RETURN_NULL;
     }
     
-    /* Generate Poly1305 key from ChaCha20 */
-    if (chacha20_poly1305_generate_key(key, nonce, poly_key) != NOXTLS_RETURN_SUCCESS) {
+    if (chacha20_poly1305_begin(chacha, key, nonce, poly_key) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Initialize Poly1305 */
+
     if (noxtls_poly1305_init(poly_ctx, poly_key) != NOXTLS_RETURN_SUCCESS) {
+        noxtls_chacha20_wipe_stack_internal();
         return NOXTLS_RETURN_NULL;
     }
-    
-    /* Authenticate AAD */
-    if ((aad_len > 0U) && (aad != NULL)) {
-        if (noxtls_poly1305_update(poly_ctx, aad, aad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    /* Pad AAD to 16-byte boundary */
-    if ((aad_len & (POLY1305_BLOCK_SIZE - 1U)) != 0U) {
-        const uint8_t pad[POLY1305_BLOCK_SIZE] = {0};
-        uint32_t pad_len = (uint32_t)(POLY1305_BLOCK_SIZE - (aad_len & (POLY1305_BLOCK_SIZE - 1U)));
-        if (noxtls_poly1305_update(poly_ctx, pad, pad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    
-    /* Authenticate ciphertext */
-    if ((ciphertext_len > 0U) && (ciphertext != NULL)) {
-        if (noxtls_poly1305_update(poly_ctx, ciphertext, ciphertext_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    /* Pad ciphertext to 16-byte boundary */
-    if ((ciphertext_len & (POLY1305_BLOCK_SIZE - 1U)) != 0U) {
-        const uint8_t pad[POLY1305_BLOCK_SIZE] = {0};
-        uint32_t pad_len = (uint32_t)(POLY1305_BLOCK_SIZE - (ciphertext_len & (POLY1305_BLOCK_SIZE - 1U)));
-        if (noxtls_poly1305_update(poly_ctx, pad, pad_len) != NOXTLS_RETURN_SUCCESS) {
-            return NOXTLS_RETURN_NULL;
-        }
-    }
-    
-    /* Authenticate lengths */
-    noxtls_secure_zero((length_block), (size_t)POLY1305_BLOCK_SIZE);
-    {
-        uint64_t aad_len64 = (uint64_t)aad_len;
-        uint64_t text_len64 = (uint64_t)ciphertext_len;
-        length_block[0] = (uint8_t)aad_len64;
-        length_block[1] = (uint8_t)(aad_len64 >> 8U);
-        length_block[2] = (uint8_t)(aad_len64 >> 16U);
-        length_block[3] = (uint8_t)(aad_len64 >> 24U);
-        length_block[4] = (uint8_t)(aad_len64 >> 32U);
-        length_block[5] = (uint8_t)(aad_len64 >> 40U);
-        length_block[6] = (uint8_t)(aad_len64 >> 48U);
-        length_block[7] = (uint8_t)(aad_len64 >> 56U);
-        length_block[8] = (uint8_t)text_len64;
-        length_block[9] = (uint8_t)(text_len64 >> 8U);
-        length_block[10] = (uint8_t)(text_len64 >> 16U);
-        length_block[11] = (uint8_t)(text_len64 >> 24U);
-        length_block[12] = (uint8_t)(text_len64 >> 32U);
-        length_block[13] = (uint8_t)(text_len64 >> 40U);
-        length_block[14] = (uint8_t)(text_len64 >> 48U);
-        length_block[15] = (uint8_t)(text_len64 >> 56U);
-    }
-    
-    if (noxtls_poly1305_update(poly_ctx, length_block, POLY1305_BLOCK_SIZE) != NOXTLS_RETURN_SUCCESS) {
-        return NOXTLS_RETURN_NULL;
-    }
-    
-    /* Generate tag */
+    /* MAC over AAD || pad16 || ciphertext || pad16 || len(AAD) || len(ciphertext) */
+    poly1305_absorb_padded(poly_ctx, aad, aad_len);
+    poly1305_absorb_padded(poly_ctx, ciphertext, ciphertext_len);
+    poly1305_absorb_lengths(poly_ctx, aad_len, ciphertext_len);
+
+    /* Generate tag (wipes the Poly1305 block frames once) */
     if (noxtls_poly1305_final(poly_ctx, computed_tag) != NOXTLS_RETURN_SUCCESS) {
+        noxtls_chacha20_wipe_stack_internal();
         return NOXTLS_RETURN_NULL;
     }
-    
+
     /* Verify tag (constant-time comparison) */
     tag_match = (noxtls_ct_memcmp(computed_tag, tag, (size_t)POLY1305_TAG_SIZE) == 0) ? 1 : 0;
     noxtls_secure_zero(computed_tag, (size_t)POLY1305_TAG_SIZE);
     
     if (tag_match == 0) {
-        /* Authentication failed - don't decrypt */
+        /* Authentication failed - don't decrypt; still wipe ChaCha20 block 0 frame. */
+        noxtls_chacha20_wipe_stack_internal();
         return NOXTLS_RETURN_BAD_DATA;
     }
     
-    /* Decrypt ciphertext using ChaCha20 (counter starts at 1, not 0) */
+    /* Decrypt ciphertext using ChaCha20 (block counter 1 onwards); burns stack once. */
     if (ciphertext_len > 0U) {
-        if (noxtls_chacha20_decrypt(key, nonce, 1, ciphertext, ciphertext_len, plaintext) != NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_chacha20_process(chacha, ciphertext, plaintext, ciphertext_len) != NOXTLS_RETURN_SUCCESS) {
             return NOXTLS_RETURN_NULL;
         }
+    } else {
+        noxtls_chacha20_wipe_stack_internal();
     }
     
     return NOXTLS_RETURN_SUCCESS;
@@ -762,14 +1047,31 @@ noxtls_return_t noxtls_chacha20_poly1305_decrypt(const uint8_t *key,
                                const uint8_t *tag,
                                uint8_t *plaintext)
 {
+#if NOXTLS_PORT_CHACHA20_POLY1305_ACCEL
+    if ((key == NULL) || (nonce == NULL) || (tag == NULL) ||
+        ((aad == NULL) && (aad_len > 0U)) ||
+        (((ciphertext == NULL) || (plaintext == NULL)) && (ciphertext_len > 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    {
+        noxtls_return_t port_rc = noxtls_chacha20_poly1305_decrypt_accel_port(key, nonce, aad, aad_len,
+                                                                               ciphertext, ciphertext_len,
+                                                                               tag, plaintext);
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            return port_rc;
+        }
+    }
+#endif
     uint8_t poly_key[POLY1305_KEY_SIZE];
     noxtls_poly1305_context_t poly_ctx;
     uint8_t computed_tag[POLY1305_TAG_SIZE];
-    noxtls_return_t rc = noxtls_chacha20_poly1305_decrypt_impl(key, nonce, aad, aad_len, ciphertext, ciphertext_len, tag, plaintext, poly_key, &poly_ctx, computed_tag);
+    noxtls_chacha20_context_t chacha;
+    noxtls_return_t rc = noxtls_chacha20_poly1305_decrypt_impl(key, nonce, aad, aad_len, ciphertext, ciphertext_len, tag, plaintext, poly_key, &poly_ctx, computed_tag, &chacha);
 
-    /* One-time Poly1305 key and MAC state never outlive the call. */
+    /* One-time Poly1305 key, MAC state and cipher state (key, keystream) never outlive the call. */
     noxtls_secure_zero(poly_key, sizeof(poly_key));
     noxtls_secure_zero(&poly_ctx, sizeof(poly_ctx));
+    noxtls_secure_zero(&chacha, sizeof(chacha));
     noxtls_secure_zero(computed_tag, sizeof(computed_tag));
     return rc;
 }

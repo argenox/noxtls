@@ -283,6 +283,13 @@ static void test_aes_context_wipes(void)
           != NOXTLS_RETURN_SUCCESS);
     CHECK(cs_all_zero(&ctx, sizeof(ctx)));
 #if NOXTLS_FEATURE_AES_CBC
+    /* A NULL IV is not an all-zero IV (#176). */
+    (void)memset(&ctx, 0xA5, sizeof(ctx));
+    CHECK_RC(noxtls_aes_init(&ctx, key, NULL, NOXTLS_AES_128_BIT, NOXTLS_AES_CBC, NOXTLS_AES_OP_ENCRYPT),
+             NOXTLS_RETURN_INVALID_PARAM);
+    CHECK(cs_all_zero(&ctx, sizeof(ctx)));
+    CHECK_RC(noxtls_aes_init(&ctx, key, NULL, NOXTLS_AES_128_BIT, NOXTLS_AES_CBC, NOXTLS_AES_OP_DECRYPT),
+             NOXTLS_RETURN_INVALID_PARAM);
     /* Truncated ciphertext: final reports the error and drops the schedule. */
     CHECK_RC(noxtls_aes_init(&ctx, key, iv, NOXTLS_AES_128_BIT, NOXTLS_AES_CBC, NOXTLS_AES_OP_DECRYPT),
              NOXTLS_RETURN_SUCCESS);

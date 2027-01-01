@@ -114,18 +114,70 @@ int main(void)
 noxtls_return_t noxtls_aes_encrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Encrypt with AES-CFB128 (NIST SP 800-38A section 6.3, 128-bit feedback).
-
-Any length is accepted and no padding is used. There is no one-shot CFB decrypt function: decrypt with the streaming API (noxtls_aes_init with NOXTLS_AES_CFB and NOXTLS_AES_OP_DECRYPT). The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
+Encrypt data with AES-CFB.
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Required. Must be unique per message under one key.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size.
+- `data`: Input plaintext buffer.
+- `data_len`: Input length in bytes.
+- `iv`: Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes.
+- `output`: Output ciphertext buffer.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+
+### `noxtls_aes_encrypt_cfb8`
+
+```c
+noxtls_return_t noxtls_aes_encrypt_cfb8(const uint8_t *key, const uint8_t *data, uint32_t data_len, const uint8_t *iv, uint8_t *output, noxtls_aes_type_t type);
+```
+
+AES-CFB8 encryption (SP 800-38A, 8-bit segments).
+
+**Parameters:**
+
+- `key`: AES key bytes.
+- `data`: Plaintext.
+- `data_len`: Length in bytes.
+- `iv`: 16-byte IV (not modified).
+- `output`: Ciphertext; may be exactly `data`.
+- `type`: AES key size selector.
+
+**Returns:** NOXTLS_RETURN_SUCCESS or an error code.
+
+### `noxtls_aes_decrypt_cfb8`
+
+```c
+noxtls_return_t noxtls_aes_decrypt_cfb8(const uint8_t *key, const uint8_t *data, uint32_t data_len, const uint8_t *iv, uint8_t *output, noxtls_aes_type_t type);
+```
+
+AES-CFB8 decryption; parameters as for noxtls_aes_encrypt_cfb8().
+
+### `noxtls_aes_encrypt_cfb1`
+
+```c
+noxtls_return_t noxtls_aes_encrypt_cfb1(const uint8_t *key, const uint8_t *data, uint32_t bit_len, const uint8_t *iv, uint8_t *output, noxtls_aes_type_t type);
+```
+
+AES-CFB1 encryption (SP 800-38A, 1-bit segments). Bits are processed most significant first. Unused low bits of the last output byte are set to zero.
+
+**Parameters:**
+
+- `key`: AES key bytes.
+- `data`: Plaintext, (bit_len + 7) / 8 bytes.
+- `bit_len`: Length in BITS.
+- `iv`: 16-byte IV (not modified).
+- `output`: Ciphertext; may be exactly `data`.
+- `type`: AES key size selector.
+
+**Returns:** NOXTLS_RETURN_SUCCESS or an error code.
+
+### `noxtls_aes_decrypt_cfb1`
+
+```c
+noxtls_return_t noxtls_aes_decrypt_cfb1(const uint8_t *key, const uint8_t *data, uint32_t bit_len, const uint8_t *iv, uint8_t *output, noxtls_aes_type_t type);
+```
+
+AES-CFB1 decryption; parameters as for noxtls_aes_encrypt_cfb1().
 

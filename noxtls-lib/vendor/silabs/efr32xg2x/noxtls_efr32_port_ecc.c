@@ -118,47 +118,86 @@ static uint32_t noxtls_efr32_port_curve_size(const ecc_curve_params_t *curve)
     return size;
 }
 
+/**
+ * @brief Ecc accel is ready.
+ * @return Operation result or status value.
+ */
 int noxtls_ecc_accel_is_ready(void)
 {
     return (s_noxtls_efr32_port_ecc.ready != 0U) ? 1 : 0;
 }
 
+/**
+ * @brief Ecc accel operation count.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_ecc_accel_operation_count(void)
 {
     return s_noxtls_efr32_port_ecc.operations;
 }
 
+/**
+ * @brief Ecc accel fallback count.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_ecc_accel_fallback_count(void)
 {
     return s_noxtls_efr32_port_ecc.fallbacks;
 }
 
+/**
+ * @brief Ecc accel note fallback.
+ */
 void noxtls_ecc_accel_note_fallback(void)
 {
     s_noxtls_efr32_port_ecc.fallbacks++;
 }
 
+/**
+ * @brief Ecc accel last rc.
+ * @return Operation result or status value.
+ */
 int32_t noxtls_ecc_accel_last_rc(void)
 {
     return s_noxtls_efr32_port_ecc.last_rc;
 }
 
+/**
+ * @brief Ecc accel last status.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_ecc_accel_last_status(void)
 {
     return (uint32_t)noxtls_efr32_stats()->se_errors;
 }
 
+/**
+ * @brief Ecc accel last stage.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_ecc_accel_last_stage(void)
 {
     return s_noxtls_efr32_port_ecc.last_stage;
 }
 
+/**
+ * @brief Ecc accel input echo ok.
+ * @return Operation result or status value.
+ */
 int noxtls_ecc_accel_input_echo_ok(void)
 {
     /* Operands are staged in module buffers; no echo check is needed. */
     return 1;
 }
 
+/**
+ * @brief Ecc point multiply accel port.
+ * @param result Parameter result.
+ * @param scalar Parameter scalar.
+ * @param point Parameter point.
+ * @param curve Parameter curve.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
                                                       const uint8_t *scalar,
                                                       const ecc_point_t *point,
@@ -207,6 +246,14 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
     return rc;
 }
 
+/**
+ * @brief Ecdsa sign accel port.
+ * @param key Parameter key.
+ * @param hash Parameter hash.
+ * @param hash_len Parameter hash_len.
+ * @param signature Parameter signature.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_ecdsa_sign_accel_port(const ecc_key_t *key,
                                              const uint8_t *hash,
                                              uint32_t hash_len,
@@ -227,6 +274,14 @@ noxtls_return_t noxtls_ecdsa_sign_accel_port(const ecc_key_t *key,
     return rc;
 }
 
+/**
+ * @brief Ecdsa verify accel port.
+ * @param key Parameter key.
+ * @param hash Parameter hash.
+ * @param hash_len Parameter hash_len.
+ * @param signature Parameter signature.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_ecdsa_verify_accel_port(const ecc_key_t *key,
                                                const uint8_t *hash,
                                                uint32_t hash_len,
@@ -248,6 +303,14 @@ noxtls_return_t noxtls_ecdsa_verify_accel_port(const ecc_key_t *key,
     return rc;
 }
 
+/**
+ * @brief Ecdh compute shared secret accel port.
+ * @param private_key Parameter private_key.
+ * @param peer_public_key Parameter peer_public_key.
+ * @param shared_secret Parameter shared_secret.
+ * @param shared_secret_len Parameter shared_secret_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_ecdh_compute_shared_secret_accel_port(const ecc_key_t *private_key,
                                                              const ecc_point_t *peer_public_key,
                                                              uint8_t *shared_secret,

@@ -14,7 +14,7 @@
 * CONTACT: info@argenox.com
 *
 *
-* File:    asn1.c
+* File:    getopt_win.h
 * Summary: Minimal noxtls_getopt for Windows (MSVC). Provides noxtls_getopt(), optarg, optind.
 * Use this instead of <unistd.h> when building on _WIN32.
 *
@@ -40,18 +40,6 @@ extern int optind;
 extern int opterr;
 extern int optopt;
 
-/**
- * @brief Minimal POSIX-style getopt for Windows builds of the command-line tools.
- *
- * @details Declared only when _WIN32 is defined. On other platforms
- * getopt_compat.h maps noxtls_getopt to the C library getopt. State is kept in the
- * globals optarg, optind, opterr and optopt, so the function is not reentrant.
- * @param[in] argc Argument count as passed to main.
- * @param[in] argv Argument vector as passed to main. Not modified.
- * @param[in] optstring NUL-terminated option letters. A letter followed by a colon takes an argument.
- * @return The next option letter, the character ? for an unknown option or a
- *         missing argument, or -1 when there are no more options.
- */
 int noxtls_getopt(int argc, uint8_t * const argv[], const uint8_t *optstring);
 
 #ifdef __cplusplus
@@ -59,4 +47,6 @@ int noxtls_getopt(int argc, uint8_t * const argv[], const uint8_t *optstring);
 #endif
 
 #endif /* _WIN32 */
+/** @} */
+
 #endif /* NOXTLS_GETOPT_WIN_H */

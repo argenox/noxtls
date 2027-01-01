@@ -35,20 +35,27 @@
  * @return NOXTLS_RETURN_SUCCESS on success.
  */
 #if IS_ENABLED(CONFIG_NOXTLS_USE_ZEPHYR_ENTROPY)
+/**
+ * @brief Zephyr entropy cb.
+ * @internal
+ * @param entropy_buffer Parameter entropy_buffer.
+ * @param entropy_len Parameter entropy_len.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t zephyr_entropy_cb(uint8_t *entropy_buffer, uint32_t entropy_len)
 {
-	int rc;
+    int rc;
 
-	if(entropy_buffer == NULL || entropy_len == 0U) {
-		return NOXTLS_RETURN_NULL;
-	}
+    if(entropy_buffer == NULL || entropy_len == 0U) {
+        return NOXTLS_RETURN_NULL;
+    }
 
-	rc = sys_csrand_get(entropy_buffer, entropy_len);
-	if(rc != 0) {
-		return NOXTLS_RETURN_FAILED;
-	}
+    rc = sys_csrand_get(entropy_buffer, entropy_len);
+    if(rc != 0) {
+        return NOXTLS_RETURN_FAILED;
+    }
 
-	return NOXTLS_RETURN_SUCCESS;
+    return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 
@@ -59,10 +66,10 @@ static noxtls_return_t zephyr_entropy_cb(uint8_t *entropy_buffer, uint32_t entro
 static int noxtls_zephyr_init(void)
 {
 #if IS_ENABLED(CONFIG_NOXTLS_USE_ZEPHYR_ENTROPY)
-	noxtls_drbg_set_entropy_callback(zephyr_entropy_cb);
-	noxtls_drbg_set_entropy_source(NOXTLS_ENTROPY_SOURCE_CUSTOM);
+    noxtls_drbg_set_entropy_callback(zephyr_entropy_cb);
+    noxtls_drbg_set_entropy_source(NOXTLS_ENTROPY_SOURCE_CUSTOM);
 #endif
-	return 0;
+    return 0;
 }
 
 SYS_INIT(noxtls_zephyr_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);

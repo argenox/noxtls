@@ -59,9 +59,9 @@ static noxtls_return_t noxtls_md5_round(noxtls_sha_ctx_t * ctx, const uint8_t * 
  */
 noxtls_return_t noxtls_md5_init(noxtls_sha_ctx_t * ctx)
 {
-	if (ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}
+    if (ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
     
     ctx->algo = NOXTLS_HASH_MD5;
     
@@ -230,18 +230,18 @@ static noxtls_return_t noxtls_md5_round(noxtls_sha_ctx_t * ctx, const uint8_t * 
     };
 
 
-	noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
-	uint32_t t = 0U;
-	uint32_t w[MD5_WORDS_PER_BLOCK] = {0};
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    uint32_t t = 0U;
+    uint32_t w[MD5_WORDS_PER_BLOCK] = {0};
 
     uint32_t A;
     uint32_t B;
     uint32_t C;
     uint32_t D = 0U;
     
-	if (ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}    
+    if (ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }    
     
     /* Copy the noxtls_message to the first 16 words */    
     for (t = 0U; t < MD5_WORDS_PER_BLOCK; t += 1U) {
@@ -259,24 +259,20 @@ static noxtls_return_t noxtls_md5_round(noxtls_sha_ctx_t * ctx, const uint8_t * 
         (void)noxtls_debug_printf((const uint8_t *)"%08x\t%08x\t%08x\t%08x\t\n", A,B,C,D);
     }
     
-    for (t = 0U; t < MD5_ROUND_COUNT; t += 1U)
-    {
+    for (t = 0U; t < MD5_ROUND_COUNT; t += 1U) {
         uint32_t F = 0U;
         uint32_t g = 0U;
 
         if (t < MD5_WORDS_PER_BLOCK) {
             F = MD5_F(B, C, D);
             g = t;
-        }
-        else if (t <= 31U) {
+        } else if (t <= 31U) {
             F = MD5_G(B,C,D);
             g = ((5U * t) + 1U) % MD5_WORDS_PER_BLOCK;
-        }
-        else if (t <= 47U) {
+        } else if (t <= 47U) {
             F = MD5_H(B, C, D);
             g = ((3U * t) + 5U) % MD5_WORDS_PER_BLOCK;
-        }
-        else {
+        } else {
             /* t in [48..63] */
             F = MD5_I(B,C,D);
             g = (t * 7U) % MD5_WORDS_PER_BLOCK;
@@ -332,15 +328,13 @@ noxtls_return_t noxtls_md5_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
         return NOXTLS_RETURN_NULL;
     }
     /* Process any pending data or */
-    if (ctx->u.md32.data_len > 0U)
-    {
+    if (ctx->u.md32.data_len > 0U) {
         len = ctx->u.md32.data_len;
         data = ctx->u.md32.data;
         noxtls_secure_zero((temp), sizeof(temp));
         noxtls_copy_u8(temp, sizeof(temp), ctx->u.md32.data, (size_t)(len));
         total_length = ctx->u.md32.length + (uint64_t)ctx->u.md32.data_len;
-    }
-    else
+    } else
     {
         noxtls_secure_zero((ctx->u.md32.data), (size_t)(MD5_BLOCK_SIZE_BYTES));
         data = ctx->u.md32.data;
@@ -380,8 +374,7 @@ noxtls_return_t noxtls_md5_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
     
     /* A second padding block is only processed when the first compression
      * succeeded, so its status can never mask an earlier failure. */
-    if ((rc == NOXTLS_RETURN_SUCCESS) && (space_left < (uint32_t)(MD5_LENGTH_FIELD_BYTES + 1U)))
-    {
+    if ((rc == NOXTLS_RETURN_SUCCESS) && (space_left < (uint32_t)(MD5_LENGTH_FIELD_BYTES + 1U))) {
         noxtls_secure_zero((temp), (size_t)(block_size));
         if (space_left == 0U) {
             /* not previously set */
@@ -414,8 +407,7 @@ noxtls_return_t noxtls_md5_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
         return rc;
     }
     
-    for (i = 0U; i < (uint32_t)alg_sz; i += 1U)
-    {
+    for (i = 0U; i < (uint32_t)alg_sz; i += 1U) {
         size_t out_off = (size_t)i * 4U;
         hash[out_off + 3U] = (uint8_t)((ctx->u.md32.h[i] & 0xFF000000U) >>24U);
         hash[out_off + 2U] = (uint8_t)((ctx->u.md32.h[i] & 0x00FF0000U) >>16U);
@@ -457,8 +449,10 @@ noxtls_return_t noxtls_md5_verify(const uint8_t * data, uint32_t len, const uint
         (void)noxtls_print_data(expected, 16);
     }
     /* Fail closed: a hashing error is never reported as a match. */
-    if ((hrc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_equal(hash, expected, sizeof(hash)) != 0)) {
-        rc = NOXTLS_RETURN_SUCCESS;
+    if (hrc == NOXTLS_RETURN_SUCCESS) {
+        if (noxtls_ct_equal(hash, expected, sizeof(hash)) != 0) {
+            rc = NOXTLS_RETURN_SUCCESS;
+        }
     }
 
     /* The context and digest describe the (possibly secret) input. */

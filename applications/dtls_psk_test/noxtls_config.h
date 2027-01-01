@@ -1066,6 +1066,134 @@
 #define NOXTLS_FEATURE_PBKDF2 0
 #endif
 
+/* Enables HMAC over SHA3-224/256/384/512 (and HKDF/PBKDF2 over them). Enlarges
+ * noxtls_hmac_context_t by about 270 bytes.
+ * Prereq: NOXTLS_FEATURE_HMAC=1, NOXTLS_FEATURE_SHA3=1.
+ */
+#ifndef NOXTLS_FEATURE_HMAC_SHA3
+#define NOXTLS_FEATURE_HMAC_SHA3 0
+#endif
+
+/* Enables NIST SP 800-108r1 KBKDF, counter and feedback modes (HMAC and, with
+ * NOXTLS_FEATURE_AES_CMAC, AES-CMAC).
+ * Prereq: NOXTLS_FEATURE_HMAC=1.
+ */
+#ifndef NOXTLS_FEATURE_SP800_108
+#define NOXTLS_FEATURE_SP800_108 0
+#endif
+
+/* Enables NIST SP 800-56C Rev. 2 one-step and two-step KDFs.
+ * Prereq: NOXTLS_FEATURE_HMAC=1, NOXTLS_FEATURE_SP800_108=1.
+ */
+#ifndef NOXTLS_FEATURE_SP800_56C
+#define NOXTLS_FEATURE_SP800_56C 0
+#endif
+
+/* Enables ANSI X9.63 KDF.
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_FEATURE_X963KDF
+#define NOXTLS_FEATURE_X963KDF 0
+#endif
+
+/* Enables cSHAKE, KMAC, KMACXOF and TupleHash (NIST SP 800-185).
+ * Prereq: NOXTLS_FEATURE_SHA3=1.
+ */
+#ifndef NOXTLS_FEATURE_SP800_185
+#define NOXTLS_FEATURE_SP800_185 0
+#endif
+
+/* Enables SipHash-2-4.
+ */
+#ifndef NOXTLS_FEATURE_SIPHASH
+#define NOXTLS_FEATURE_SIPHASH 0
+#endif
+
+/* Enables Ascon-AEAD128, Ascon-Hash256, Ascon-XOF128/CXOF128 (NIST SP 800-232).
+ * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
+ */
+#ifndef NOXTLS_FEATURE_ASCON
+#define NOXTLS_FEATURE_ASCON 0
+#endif
+
+/* Enables scrypt (RFC 7914).
+ * Prereq: NOXTLS_FEATURE_PBKDF2=1, NOXTLS_FEATURE_SHA256=1.
+ */
+#ifndef NOXTLS_FEATURE_SCRYPT
+#define NOXTLS_FEATURE_SCRYPT 0
+#endif
+
+/* Enables Argon2id (RFC 9106).
+ * Prereq: NOXTLS_FEATURE_BLAKE2=1.
+ */
+#ifndef NOXTLS_FEATURE_ARGON2
+#define NOXTLS_FEATURE_ARGON2 0
+#endif
+
+/** scrypt and Argon2id: most working memory, in bytes, that noxtls_scrypt() and
+ *  noxtls_argon2id() accept, whether they allocate it or the caller supplies it. The
+ *  size compared is noxtls_scrypt_work_size() or noxtls_argon2id_work_size().
+ *  Default: 33619968 (32 MiB plus 64 KiB, so that a 32 MiB cost setting and its
+ *  scratch blocks fit). The _with_limit functions take the limit as an argument. */
+#ifndef NOXTLS_KDF_MAX_MEMORY_BYTES
+#define NOXTLS_KDF_MAX_MEMORY_BYTES 33619968U
+#endif
+
+/** scrypt and Argon2id: most work noxtls_scrypt() and noxtls_argon2id() accept, in
+ *  1 KiB block operations, including the hashing that the input and output
+ *  lengths cost. Argon2id counts passes * memory blocks, plus output length / 256
+ *  (rounded up) for outputs over 64 bytes, plus the whole KiB of password, salt,
+ *  secret and associated data. scrypt counts 128 * r * N * p bytes of mixing
+ *  (rounded up to KiB), plus the PBKDF2 hashing (rounded up to KiB): 4 * r * p
+ *  times (password length + salt length + 128) bytes, and 128 * r * p + 128 bytes
+ *  for every 32 output bytes. Default: 262144 (256 MiB). The _with_limit
+ *  functions take the limit as an argument. */
+#ifndef NOXTLS_KDF_MAX_WORK_BLOCKS
+#define NOXTLS_KDF_MAX_WORK_BLOCKS 262144U
+#endif
+
+/* Enables HPKE (RFC 9180) base, PSK, Auth and AuthPSK modes.
+ * Prereq: NOXTLS_FEATURE_HKDF=1, NOXTLS_FEATURE_PKC=1, NOXTLS_FEATURE_DRBG=1, NOXTLS_FEATURE_SHA256=1, NOXTLS_FEATURE_ENCRYPTION=1.
+ */
+#ifndef NOXTLS_FEATURE_HPKE
+#define NOXTLS_FEATURE_HPKE 0
+#endif
+
+/* Enables ECIES public-key encryption for X25519 and P-256 (ECIES-KEM with HKDF-SHA256 and AES-GCM).
+ * Prereq: NOXTLS_FEATURE_HKDF=1, NOXTLS_FEATURE_PKC=1, NOXTLS_FEATURE_DRBG=1, NOXTLS_FEATURE_SHA256=1, NOXTLS_FEATURE_ENCRYPTION=1, NOXTLS_FEATURE_AES=1, NOXTLS_FEATURE_AES_GCM=1.
+ */
+#ifndef NOXTLS_FEATURE_ECIES
+#define NOXTLS_FEATURE_ECIES 0
+#endif
+
+/* Enables process-wide runtime hooks for AES, AES-GCM, SHA-2 and random numbers (noxtls_crypto_set_hooks()), for a secure element or HSM.
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_FEATURE_CRYPTO_HOOKS
+#define NOXTLS_FEATURE_CRYPTO_HOOKS 0
+#endif
+
+/* Enables asynchronous private-key operations: a crypto provider sign or decrypt callback may return
+ * NOXTLS_RETURN_WANT_ASYNC, and the TLS 1.2 / TLS 1.3 handshake returns it until a later call completes.
+ */
+#ifndef NOXTLS_FEATURE_ASYNC_PRIVATE_KEY
+#define NOXTLS_FEATURE_ASYNC_PRIVATE_KEY 0
+#endif
+
+/* Enables SM3 hash (GB/T 32905).
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_FEATURE_SM3
+#define NOXTLS_FEATURE_SM3 0
+#endif
+
+/* Enables BLAKE3 hash, keyed hash and key derivation.
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_FEATURE_BLAKE3
+#define NOXTLS_FEATURE_BLAKE3 0
+#endif
+
 /* Enables symmetric encryption module family (AES/ARIA/Camellia/ChaCha/DES).
  * Prereq: none.
  * Required by: DRBG and TLS record protection.
@@ -1074,11 +1202,58 @@
 #define NOXTLS_FEATURE_ENCRYPTION 1
 #endif
 
-/* Enables deterministic random bit generator (CTR-DRBG implementation).
- * Prereq: NOXTLS_FEATURE_ENCRYPTION=1 and NOXTLS_FEATURE_AES=1.
+/* Enables the deterministic random bit generator.
+ * Prereq: NOXTLS_FEATURE_ENCRYPTION=1 and at least one DRBG mechanism below.
  */
 #ifndef NOXTLS_FEATURE_DRBG
 #define NOXTLS_FEATURE_DRBG 1
+#endif
+
+/* DRBG mechanisms (NIST SP 800-90A Rev.1), values of NOXTLS_DRBG_DEFAULT_MECHANISM. */
+#define NOXTLS_DRBG_MECHANISM_CTR  0U
+#define NOXTLS_DRBG_MECHANISM_HMAC 1U
+#define NOXTLS_DRBG_MECHANISM_HASH 2U
+
+/* AES CTR_DRBG. 0 builds the DRBG without AES: drbg_*() is then served by
+ * NOXTLS_DRBG_DEFAULT_MECHANISM.
+ * Prereq: NOXTLS_FEATURE_AES=1. Default: NOXTLS_FEATURE_AES.
+ */
+#ifndef NOXTLS_FEATURE_CTR_DRBG
+#define NOXTLS_FEATURE_CTR_DRBG NOXTLS_FEATURE_AES
+#endif
+
+/* HMAC_DRBG with SHA-256/384/512; also the generator of deterministic and hedged
+ * ECDSA nonces (RFC 6979).
+ * Prereq: NOXTLS_FEATURE_DRBG=1 and NOXTLS_FEATURE_HMAC=1. Default: NOXTLS_FEATURE_HMAC.
+ */
+#ifndef NOXTLS_FEATURE_HMAC_DRBG
+#define NOXTLS_FEATURE_HMAC_DRBG NOXTLS_FEATURE_HMAC
+#endif
+
+/* Hash_DRBG with SHA-256/384/512.
+ * Prereq: NOXTLS_FEATURE_DRBG=1. Default: 0.
+ */
+#ifndef NOXTLS_FEATURE_HASH_DRBG
+#define NOXTLS_FEATURE_HASH_DRBG 0
+#endif
+
+/* Mechanism of the library's shared public-key DRBG (SHA-256 for HMAC / Hash),
+ * and of drbg_*() when CTR_DRBG is compiled out: NOXTLS_DRBG_MECHANISM_CTR,
+ * _HMAC or _HASH. The selected mechanism must be enabled.
+ * Default: CTR, else HMAC, else Hash.
+ */
+#ifndef NOXTLS_DRBG_DEFAULT_MECHANISM
+#define NOXTLS_DRBG_DEFAULT_MECHANISM (NOXTLS_FEATURE_CTR_DRBG ? NOXTLS_DRBG_MECHANISM_CTR : \
+    (NOXTLS_FEATURE_HMAC_DRBG ? NOXTLS_DRBG_MECHANISM_HMAC : NOXTLS_DRBG_MECHANISM_HASH))
+#endif
+
+/* Entropy framework (noxtls_entropy.h): several sources, SHA-256 conditioning,
+ * SP 800-90B health tests, latched failure state and an optional NV seed behind
+ * noxtls_drbg_get_entropy().
+ * Prereq: NOXTLS_FEATURE_DRBG=1 and NOXTLS_FEATURE_SHA256=1. Default: 0.
+ */
+#ifndef NOXTLS_FEATURE_ENTROPY_FRAMEWORK
+#define NOXTLS_FEATURE_ENTROPY_FRAMEWORK 0
 #endif
 
 /* Enables public-key cryptography module family (RSA/ECC/curve algorithms).
@@ -1178,6 +1353,18 @@
 #define NOXTLS_SHA256_UNROLL_8 1
 #endif
 
+/* Enables the Thumb-2 assembly SHA-256 block compressor on little-endian Armv7-M /
+ * Armv8-M Mainline targets built with GCC or Clang (keeps all 8 working variables in
+ * registers for all 64 rounds). Other targets, and 0, use the C compressor.
+ * Alignment note: the Thumb-2 compressor performs unaligned 32-bit word loads on
+ * unaligned input blocks; on cores configured with CCR.UNALIGN_TRP=1 (unaligned access
+ * trapping), set NOXTLS_SHA256_ASM=0 or ensure 4-byte-aligned input buffers.
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_SHA256_ASM
+#define NOXTLS_SHA256_ASM 1
+#endif
+
 /* Enables SHA-384 hashing algorithm (same implementation as SHA-512).
  * Prereq: NOXTLS_FEATURE_HASH=1.
  * Build: sha512.c is compiled when NOXTLS_FEATURE_SHA384 or NOXTLS_FEATURE_SHA512 is 1.
@@ -1194,11 +1381,29 @@
 #define NOXTLS_FEATURE_SHA512 1
 #endif
 
+/* Enables the Thumb-2 assembly SHA-512 block compressor on little-endian Armv7-M /
+ * Armv8-M Mainline targets built with GCC or Clang (712-byte stack frame). Other
+ * targets, and 0, use the C compressor.
+ * Prereq: NOXTLS_FEATURE_HASH=1.
+ */
+#ifndef NOXTLS_SHA512_ASM
+#define NOXTLS_SHA512_ASM 1
+#endif
+
 /* Enables SHA-3 hashing algorithms.
  * Prereq: NOXTLS_FEATURE_HASH=1.
  */
 #ifndef NOXTLS_FEATURE_SHA3
 #define NOXTLS_FEATURE_SHA3 1
+#endif
+
+/* Enables the hand-scheduled Thumb-2 assembly Keccak-f[1600] permutation on
+ * little-endian Armv7-M / Armv8-M Mainline targets built with GCC or Clang. Other
+ * targets, and 0, use the C permutation.
+ * Prereq: NOXTLS_FEATURE_SHA3=1.
+ */
+#ifndef NOXTLS_SHA3_KECCAK_ASM
+#define NOXTLS_SHA3_KECCAK_ASM 1
 #endif
 
 /* Enables RIPEMD-160 hashing algorithm.
@@ -1298,20 +1503,26 @@
 #endif
 
 /* Software GHASH multiplier for AES-GCM.
- * 4: Shoup 4-bit table (default with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE), 256 B built on the stack per GCM call and
- *              wiped on return (no static cache; reentrant). The table is
- *              indexed with secret-dependent nibbles of the GHASH accumulator.
+ * 4 (default, every side-channel profile): Shoup 4-bit table, 256 B built on the
+ *              stack per GCM call and wiped on return (no static cache; reentrant).
+ *              The table is indexed with secret-dependent nibbles of the GHASH
+ *              accumulator.
  * 0: constant-time bit-serial multiply, no table (16 B key, ~8x slower GHASH);
- *    for the smallest stacks or when table-lookup timing is a concern.
- *    Default with every other profile; required with NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT.
+ *    for the smallest stacks or when table-lookup timing is a concern (CPUs with
+ *    a data cache shared with an attacker). Explicit opt-in.
  * Prereq: NOXTLS_FEATURE_AES_GCM=1.
  */
 #ifndef NOXTLS_GCM_TABLE_BITS
-#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
 #define NOXTLS_GCM_TABLE_BITS 4
-#else
-#define NOXTLS_GCM_TABLE_BITS 0
 #endif
+
+/* With NOXTLS_GCM_TABLE_BITS=4: 1 (default) keeps a second 16-entry GHASH table
+ * (table[i] * x^4, +256 B, 512 B total) so each state byte uses one 8-bit shift and
+ * two table reads (~2x faster GHASH). 0 keeps a single 256 B table.
+ * Prereq: NOXTLS_FEATURE_AES_GCM=1.
+ */
+#ifndef NOXTLS_GCM_TABLE_BYTE_STEP
+#define NOXTLS_GCM_TABLE_BYTE_STEP 1
 #endif
 
 /* Enables AES-CCM AEAD mode.
@@ -1328,26 +1539,111 @@
 #define NOXTLS_FEATURE_AES_CMAC 1
 #endif
 
+/* Incremental AEAD (AES-GCM, AES-CCM, ChaCha20-Poly1305), GCM with any IV and tag length, GMAC and CCM*. Each part is built when its base algorithm is enabled.
+ * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
+ */
+#ifndef NOXTLS_FEATURE_AEAD_STREAMING
+#define NOXTLS_FEATURE_AEAD_STREAMING 1
+#endif
+
+/* AES Key Wrap with Padding (RFC 5649). Built with NOXTLS_FEATURE_AES_ECB.
+ * Prereq: NOXTLS_FEATURE_AES=1 and NOXTLS_FEATURE_AES_ECB=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_KWP
+#define NOXTLS_FEATURE_AES_KWP 1
+#endif
+
+/* AES-CBC with PKCS#7 padding. Built with NOXTLS_FEATURE_AES_CBC. Opt-in (default 0):
+ * CBC with PKCS#7 padding is prone to padding-oracle attacks, so pair it with
+ * encrypt-then-MAC (verify the MAC before decrypting).
+ * Prereq: NOXTLS_FEATURE_AES=1 and NOXTLS_FEATURE_AES_CBC=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_CBC_PKCS7
+#define NOXTLS_FEATURE_AES_CBC_PKCS7 0
+#endif
+
+/* AES-CFB8 and AES-CFB1. Built with NOXTLS_FEATURE_AES_CFB. Opt-in (default 0):
+ * legacy modes, for interoperability with existing protocols only.
+ * Prereq: NOXTLS_FEATURE_AES=1 and NOXTLS_FEATURE_AES_CFB=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_CFB_SEGMENT
+#define NOXTLS_FEATURE_AES_CFB_SEGMENT 0
+#endif
+
+/* XChaCha20-Poly1305 and HChaCha20 (draft-irtf-cfrg-xchacha).
+ * Prereq: NOXTLS_FEATURE_CHACHA20_POLY1305=1.
+ */
+#ifndef NOXTLS_FEATURE_XCHACHA20_POLY1305
+#define NOXTLS_FEATURE_XCHACHA20_POLY1305 0
+#endif
+
+/* SM4 block cipher (GB/T 32907) with ECB, CBC, CTR, GCM and CCM.
+ * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
+ */
+#ifndef NOXTLS_FEATURE_SM4
+#define NOXTLS_FEATURE_SM4 0
+#endif
+
+/* GCM and CCM over ARIA and Camellia (for the enabled cipher families).
+ * Prereq: NOXTLS_FEATURE_ENCRYPTION=1.
+ */
+#ifndef NOXTLS_FEATURE_ARIA_CAMELLIA_AEAD
+#define NOXTLS_FEATURE_ARIA_CAMELLIA_AEAD 0
+#endif
+
+/* AES-SIV (RFC 5297).
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_SIV
+#define NOXTLS_FEATURE_AES_SIV 0
+#endif
+
+/* AES-EAX.
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_EAX
+#define NOXTLS_FEATURE_AES_EAX 0
+#endif
+
+/* AES-GCM-SIV (RFC 8452).
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_GCM_SIV
+#define NOXTLS_FEATURE_AES_GCM_SIV 0
+#endif
+
+/* AES-OCB3 (RFC 7253).
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ */
+#ifndef NOXTLS_FEATURE_AES_OCB
+#define NOXTLS_FEATURE_AES_OCB 0
+#endif
+
+/* Algorithm-independent AEAD interface (noxtls_aead.h). Requires NOXTLS_FEATURE_AEAD_STREAMING=1.
+ * Prereq: NOXTLS_FEATURE_AEAD_STREAMING=1.
+ */
+#ifndef NOXTLS_FEATURE_AEAD_API
+#define NOXTLS_FEATURE_AEAD_API 0
+#endif
+
 /* Software AES core.
- * 1: table-free constant-time core. SubBytes is a bitsliced Boyar-Peralta
- *    circuit and MixColumns uses masked packed arithmetic, so no memory index
- *    or branch depends on the key or the data; key expansion is constant-time
- *    in both settings. Slower than the T-tables (see docs, Side-channel
- *    profiles) and needs no tables (about 5 KB less flash).
- * 0: T-table core (Te0..Te3 and S-box lookups indexed by state bytes; leaks
- *    through data-cache timing on cached CPUs). NOXTLS_AES_ROM_TABLES and
- *    NOXTLS_AES_COMPACT_TABLES apply only here.
- * Default: 0 with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE, 1 otherwise;
- * NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT requires 1. Hardware block
- * backends (ports, AES-NI, ARMv8) are used first when they are compiled in.
+ * 0 (default, every side-channel profile and every target): T-table core.
+ *    Encryption with Te0..Te3 (or Te0 alone, NOXTLS_AES_COMPACT_TABLES),
+ *    decryption with Td0 (equivalent inverse cipher), key schedule with the
+ *    S-box table. Table indices are state and key bytes: on a CPU with a data
+ *    cache that an attacker can observe this leaks through cache timing.
+ *    NOXTLS_AES_ROM_TABLES and NOXTLS_AES_COMPACT_TABLES apply only here.
+ * 1: table-free constant-time core, explicit opt-in. SubBytes is a bitsliced
+ *    Boyar-Peralta circuit and MixColumns uses masked packed arithmetic, so no
+ *    memory index or branch depends on the key or the data, including in the
+ *    key expansion. Several times slower than the T-tables (see docs,
+ *    Side-channel profiles) and needs no tables (about 5 KB less flash).
+ * Hardware block backends (ports, AES-NI, ARMv8) are used first when they are
+ * compiled in.
  * Prereq: NOXTLS_FEATURE_AES=1.
  */
 #ifndef NOXTLS_AES_CONSTANT_TIME
-#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
 #define NOXTLS_AES_CONSTANT_TIME 0
-#else
-#define NOXTLS_AES_CONSTANT_TIME 1
-#endif
 #endif
 
 /* Constant-time table access for the legacy table ciphers ARIA, Camellia and
@@ -1355,7 +1651,7 @@
  * keeps the wanted entry with a mask, so no address depends on the key or the
  * data. Roughly 100x slower for these ciphers. DES/3DES are always table-scan
  * and branch-free and are not affected by this setting.
- * Default: 0 with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE, 1 with every other profile.
+ * Default: 0 with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE, 1 otherwise.
  */
 #ifndef NOXTLS_LEGACY_CIPHER_CONSTANT_TIME
 #if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
@@ -1365,15 +1661,31 @@
 #endif
 #endif
 
-/* Placement of the software AES encryption T-tables (Te0..Te3).
- * 1 (default): const tables in flash/ROM (+4 KB .rodata, 0 B RAM, no runtime init).
- * 0: tables built in RAM on first use (4 KB .bss + 1 B flag, ~4 KB less flash).
- * Use 0 only on parts where flash is scarcer than RAM or flash wait states make
- * table lookups slow. See also NOXTLS_AES_COMPACT_TABLES.
+/* Enables the Thumb-2 assembly AES encryption core for the table AES path on
+ * little-endian Armv7-M / Armv8-M Mainline targets built with GCC or Clang (reads Te0
+ * only and keeps AES state in registers). Other targets, decryption, constant-time AES,
+ * and 0 use the C core.
+ * Prereq: NOXTLS_FEATURE_AES=1.
+ */
+#ifndef NOXTLS_AES_ASM
+#define NOXTLS_AES_ASM 1
+#endif
+
+/* Placement of the software AES T-tables (Te0..Te3 and Td0).
+ * 1: const tables in flash/ROM (+5 KB .rodata, 0 B RAM, no runtime init).
+ * 0: tables built in RAM on first use (5 KB .bss + 1 B flag, ~5 KB less flash; 2 KB with
+ *    the Thumb-2 core or NOXTLS_AES_COMPACT_TABLES, which read Te0 and Td0 only).
+ * Default: 0 on Arm Thumb-2 targets (Cortex-M: data reads from flash are slower than from
+ * RAM; nRF5340 at 128 MHz: AES-CTR 59.6 cycles/byte with flash tables, 49.6 with RAM tables),
+ * 1 elsewhere. Set 1 on parts where RAM is scarcer than speed matters.
  * Prereq: NOXTLS_FEATURE_AES=1 (software AES path).
  */
 #ifndef NOXTLS_AES_ROM_TABLES
+#if defined(__arm__) && defined(__thumb2__)
+#define NOXTLS_AES_ROM_TABLES 0
+#else
 #define NOXTLS_AES_ROM_TABLES 1
+#endif
 #endif
 
 /* Keep a copy of the raw AES key in noxtls_aes_context_t (32 B per context).
@@ -1574,6 +1886,31 @@
 #define NOXTLS_FEATURE_RSA 1
 #endif
 
+/* RSA and key encoding extensions. All default OFF.
+ * Build knobs: NOXTLS_CFG_FEATURE_<name> with the same suffix.
+ */
+/* RSAES-OAEP encrypt/decrypt (noxtls_rsa_oaep_*). Prereq: NOXTLS_FEATURE_RSA=1. */
+#ifndef NOXTLS_FEATURE_RSA_OAEP
+#define NOXTLS_FEATURE_RSA_OAEP 0
+#endif
+/* Verify RSASSA-PSS signed certificates, CRLs, CSRs and OCSP responses, and sign certificates,
+ * CSRs and CRLs with RSASSA-PSS. Prereq: NOXTLS_FEATURE_RSA=1. */
+#ifndef NOXTLS_FEATURE_X509_RSASSA_PSS
+#define NOXTLS_FEATURE_X509_RSASSA_PSS 0
+#endif
+/* Key writers (PKCS#1, SEC1, PKCS#8, SPKI, PEM). Encrypted PKCS#8 also needs
+ * NOXTLS_FEATURE_PBKDF2=1 and NOXTLS_FEATURE_AES_CBC=1.
+ */
+#ifndef NOXTLS_FEATURE_KEY_WRITE
+#define NOXTLS_FEATURE_KEY_WRITE 0
+#endif
+/* Decrypt legacy OpenSSL "Proc-Type/DEK-Info" PEM keys (AES-CBC, MD5 key derivation; weak,
+ * for migration only). Prereq: NOXTLS_FEATURE_MD5=1 and NOXTLS_FEATURE_AES_CBC=1.
+ */
+#ifndef NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION
+#define NOXTLS_FEATURE_PEM_LEGACY_ENCRYPTION 0
+#endif
+
 /* Enables ECC core (short Weierstrass curve arithmetic).
  * Prereq: NOXTLS_FEATURE_PKC=1.
  * Required by: ECDSA and ECDH.
@@ -1648,6 +1985,17 @@
 /* Enables ML-DSA (FIPS 204) signature APIs and TLS PQ signature support. */
 #ifndef NOXTLS_FEATURE_ML_DSA
 #define NOXTLS_FEATURE_ML_DSA 0
+#endif
+
+/* ML-DSA signing workspace cache level when signing allocates its own workspace
+ * (ws == NULL; falls back to lower levels on allocation failure):
+ * 0 (default): minimum memory (7,168 / 9,216 / 11,264 B for ML-DSA-44 / -65 / -87).
+ * 1: cache expanded public matrix A (27,648 / 45,056 / 75,776 B).
+ * 2: also cache NTT(s1), NTT(s2), NTT(t0) (39,936 / 62,464 / 99,328 B).
+ * Prereq: NOXTLS_FEATURE_ML_DSA=1.
+ */
+#ifndef NOXTLS_MLDSA_SIGN_CACHE
+#define NOXTLS_MLDSA_SIGN_CACHE 0
 #endif
 /* Enables SLH-DSA (FIPS 205) signature APIs and TLS/X.509 PQ signature support. */
 #ifndef NOXTLS_FEATURE_SLH_DSA
@@ -1749,6 +2097,114 @@
  */
 #ifndef NOXTLS_FEATURE_DTLS_ECJPAKE
 #define NOXTLS_FEATURE_DTLS_ECJPAKE 0
+#endif
+
+/* Enables application callbacks for TLS 1.2 / 1.3 and DTLS (noxtls_tls_app_hooks_t): certificate
+ * verify callback, on-demand CA lookup, SPKI pin policy, server certificate selection (SNI) and
+ * server ALPN selection. Client ALPN and the TLS 1.2 client verify policy do not need it.
+ * Prereq: NOXTLS_FEATURE_TLS=1 and NOXTLS_FEATURE_CERT=1.
+ * Security note: a verify callback can accept certificates the library rejects. Default OFF.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_APP_CALLBACKS.
+ */
+#ifndef NOXTLS_FEATURE_TLS_APP_CALLBACKS
+#define NOXTLS_FEATURE_TLS_APP_CALLBACKS 0
+#endif
+
+/* TLS server: stateless session tickets (RFC 5077 section 4 format) for TLS 1.2 and TLS 1.3,
+ * sealed with AES-256-GCM (ChaCha20-Poly1305 without AES-GCM) under a rotating ticket key
+ * (noxtls_tls_ticket.h). A TLS 1.3 server that accepts 0-RTT keeps issuing stored tickets.
+ * Prereq: NOXTLS_FEATURE_TLS_SERVER=1 and AES-GCM or ChaCha20-Poly1305.
+ * Security note: whoever holds a ticket key can read the sessions of its tickets; rotate keys.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_STATELESS_TICKETS. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_STATELESS_TICKETS
+#define NOXTLS_FEATURE_TLS_STATELESS_TICKETS 0
+#endif
+
+/* Limits of a stateless ticket key (noxtls_tls_ticket_set_key_limits() changes the first two
+ * at run time).
+ * NOXTLS_TLS_TICKET_KEY_MAX_TICKETS: tickets one process seals with one key, 1 to 2^30.
+ * NOXTLS_TLS_TICKET_KEY_MAX_AGE_S: seconds during which a key protects new tickets.
+ * NOXTLS_TLS_TICKET_PREVIOUS_KEY_GRACE_S: seconds the previous key still opens tickets; set it
+ * to the ticket lifetime (86400 for the tickets of this library).
+ */
+#ifndef NOXTLS_TLS_TICKET_KEY_MAX_TICKETS
+#define NOXTLS_TLS_TICKET_KEY_MAX_TICKETS 16777216U
+#endif
+#ifndef NOXTLS_TLS_TICKET_KEY_MAX_AGE_S
+#define NOXTLS_TLS_TICKET_KEY_MAX_AGE_S 86400U
+#endif
+#ifndef NOXTLS_TLS_TICKET_PREVIOUS_KEY_GRACE_S
+#define NOXTLS_TLS_TICKET_PREVIOUS_KEY_GRACE_S 86400U
+#endif
+
+/* TLS server: application get/put/remove callbacks that replace the built-in session ID,
+ * TLS 1.2 ticket and TLS 1.3 PSK tables (noxtls_tls_set_session_cache()).
+ * Prereq: NOXTLS_FEATURE_TLS_SERVER=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_SESSION_CACHE_CALLBACKS. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_SESSION_CACHE_CALLBACKS
+#define NOXTLS_FEATURE_TLS_SESSION_CACHE_CALLBACKS 0
+#endif
+
+/* Save an established TLS 1.2 / DTLS 1.2 AEAD connection to an encrypted blob and load it
+ * into another context (noxtls_tls12_context_save() / _load()).
+ * Prereq: NOXTLS_FEATURE_TLS12=1 and AES-GCM or ChaCha20-Poly1305.
+ * Security note: loading one blob twice repeats AEAD nonces. Load each blob at most once.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_CONTEXT_SERIALIZATION. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_CONTEXT_SERIALIZATION
+#define NOXTLS_FEATURE_TLS_CONTEXT_SERIALIZATION 0
+#endif
+
+/* DTLS 1.2 Connection ID (RFC 9146), AEAD cipher suites (noxtls_dtls12_set_connection_id()).
+ * Prereq: NOXTLS_FEATURE_DTLS=1 and NOXTLS_FEATURE_TLS12=1.
+ * Build knob: NOXTLS_CFG_FEATURE_DTLS12_CID. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_DTLS12_CID
+#define NOXTLS_FEATURE_DTLS12_CID 0
+#endif
+
+/* Longest DTLS 1.2 Connection ID this build uses or accepts from a peer. 1..255. Default: 32. */
+#ifndef NOXTLS_DTLS12_CID_MAX_LEN
+#define NOXTLS_DTLS12_CID_MAX_LEN 32U
+#endif
+
+/* Enables the unified known-answer self-test API (noxtls-lib/selftest, noxtls_selftest_run()).
+ * Build knob: NOXTLS_CFG_FEATURE_SELFTEST. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_SELFTEST
+#define NOXTLS_FEATURE_SELFTEST 0
+#endif
+
+/* Runs the power-on self-test from psa_crypto_init() before the PSA API accepts requests.
+ * Prereq: NOXTLS_FEATURE_SELFTEST=1 and NOXTLS_FEATURE_PSA_CRYPTO=1.
+ * Build knob: NOXTLS_CFG_SELFTEST_POWER_ON. Default OFF.
+ */
+#ifndef NOXTLS_SELFTEST_POWER_ON
+#define NOXTLS_SELFTEST_POWER_ON 0
+#endif
+
+/* Runs a pairwise consistency test after RSA, EC, Ed25519, Ed448, ML-KEM and ML-DSA key
+ * generation; a failure fails the call and enters the sticky module error state.
+ * Prereq: NOXTLS_FEATURE_PKC=1. Build knob: NOXTLS_CFG_FEATURE_KEYGEN_PCT. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_KEYGEN_PCT
+#define NOXTLS_FEATURE_KEYGEN_PCT 0
+#endif
+
+/* Enables the PSA Certified Crypto API 1.2 frontend (noxtls-lib/psa, <psa/crypto.h>).
+ * Prereq: NOXTLS_FEATURE_HASH=1 and NOXTLS_FEATURE_DRBG=1 and NOXTLS_FEATURE_HMAC=1 and
+ * NOXTLS_FEATURE_AES=1.
+ * Build knob: NOXTLS_CFG_FEATURE_PSA_CRYPTO. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_PSA_CRYPTO
+#define NOXTLS_FEATURE_PSA_CRYPTO 0
+#endif
+
+/* Number of key slots (volatile and cached persistent keys) of the PSA key store. */
+#ifndef NOXTLS_PSA_KEY_SLOT_COUNT
+#define NOXTLS_PSA_KEY_SLOT_COUNT 16
 #endif
 
 /* TLS/cert granularity */
@@ -1862,6 +2318,178 @@
 #define NOXTLS_TLS12_ENABLE_SHA1_SIGNATURES 0
 #endif
 
+/* Enables pre-shared key cipher suites for TLS 1.2 / DTLS 1.2: PSK, DHE_PSK and ECDHE_PSK
+ * (RFC 4279, 5487, 5489, 6655, 7905, 8442). CBC PSK suites also need
+ * NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES.
+ * Prereq: NOXTLS_FEATURE_TLS12=1.
+ * Security note: PSK (without (EC)DHE) has no forward secrecy; use random keys of at
+ * least 128 bits, never passwords.
+ */
+#ifndef NOXTLS_FEATURE_TLS12_PSK
+#define NOXTLS_FEATURE_TLS12_PSK 0
+#endif
+
+/* Enables the RSA_PSK key exchange (RFC 4279 section 4) for TLS 1.2 / DTLS 1.2.
+ * Prereq: NOXTLS_FEATURE_TLS12_PSK=1 and NOXTLS_FEATURE_RSA=1.
+ * Security note: RSA key transport has no forward secrecy; keep disabled unless a peer
+ * requires it.
+ */
+#ifndef NOXTLS_FEATURE_TLS12_RSA_PSK
+#define NOXTLS_FEATURE_TLS12_RSA_PSK 0
+#endif
+
+/* Enables noxtls_tls13_set_psk_server_callback(): a TLS 1.3 / DTLS 1.3 server looks up
+ * external PSKs by identity and can serve many clients from one configuration.
+ * Prereq: NOXTLS_FEATURE_TLS13=1.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_PSK_CALLBACK
+#define NOXTLS_FEATURE_TLS13_PSK_CALLBACK 0
+#endif
+
+/* Largest finite-field Diffie-Hellman group, in bits, that a TLS 1.2 / DTLS 1.2 client accepts
+ * in ServerKeyExchange (DHE_RSA and DHE_PSK): 2048, 3072, 4096, 6144 or 8192. Larger groups
+ * cost the client much more CPU time. Change per connection with
+ * noxtls_tls12_set_client_max_dhe_bits().
+ */
+#ifndef NOXTLS_TLS12_CLIENT_MAX_DHE_BITS
+#define NOXTLS_TLS12_CLIENT_MAX_DHE_BITS 3072U
+#endif
+
+/* Longest TLS 1.2 PSK identity and identity hint in bytes (RFC 4279 section 5.3: at least 128). */
+#ifndef NOXTLS_TLS_PSK_MAX_IDENTITY_LEN
+#define NOXTLS_TLS_PSK_MAX_IDENTITY_LEN 128U
+#endif
+
+/* Longest TLS 1.2 pre-shared key in bytes (RFC 4279 section 5.3: at least 64). */
+#ifndef NOXTLS_TLS_PSK_MAX_KEY_LEN
+#define NOXTLS_TLS_PSK_MAX_KEY_LEN 64U
+#endif
+
+/* Enables the hybrid key exchange groups SecP256r1MLKEM768 (0x11EB) and
+ * SecP384r1MLKEM1024 (0x11ED) of draft-ietf-tls-ecdhe-mlkem for TLS 1.3 / DTLS 1.3.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_ML_KEM=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_ECDHE_MLKEM. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_ECDHE_MLKEM
+#define NOXTLS_FEATURE_TLS13_ECDHE_MLKEM 0
+#endif
+
+/* Enables the read-side pending and peek APIs for TLS 1.2, TLS 1.3, DTLS and the unified
+ * connection.
+ * Prereq: NOXTLS_FEATURE_TLS=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_PEEK. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_PEEK
+#define NOXTLS_FEATURE_TLS_PEEK 0
+#endif
+
+/* Enables OCSP stapling (status_request) in TLS 1.3 and DTLS 1.3, client and server.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_OCSP_STAPLING. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_OCSP_STAPLING
+#define NOXTLS_FEATURE_TLS13_OCSP_STAPLING 0
+#endif
+
+/* Enables the max_fragment_length extension (RFC 6066) in TLS 1.3 and DTLS 1.3.
+ * Prereq: NOXTLS_FEATURE_TLS13=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_MAX_FRAGMENT_LENGTH. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH
+#define NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH 0
+#endif
+
+/* Enables the record_size_limit extension (RFC 8449) in TLS 1.2 and DTLS 1.2.
+ * Prereq: NOXTLS_FEATURE_TLS12=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS12_RECORD_SIZE_LIMIT. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT
+#define NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT 0
+#endif
+
+/* Enables noxtls_tls12_connect_poll() and noxtls_tls12_accept_poll() on DTLS 1.2
+ * contexts of every cipher suite (certificate and PSK); without it DTLS 1.2 polling is
+ * limited to EC-JPAKE contexts.
+ * Prereq: NOXTLS_FEATURE_DTLS=1, NOXTLS_FEATURE_TLS12=1.
+ * Build knob: NOXTLS_CFG_FEATURE_DTLS12_NONBLOCKING. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_DTLS12_NONBLOCKING
+#define NOXTLS_FEATURE_DTLS12_NONBLOCKING 0
+#endif
+
+/* Enables DTLS 1.2 and DTLS 1.3 connections in the unified connection API
+ * (noxtls_dtls_connection_init()).
+ * Prereq: NOXTLS_FEATURE_DTLS=1, NOXTLS_FEATURE_TLS13=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_UNIFIED_DTLS. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_UNIFIED_DTLS
+#define NOXTLS_FEATURE_TLS_UNIFIED_DTLS 0
+#endif
+
+/* Enables a second, RSA server identity in TLS 1.3 and DTLS 1.3 next to the ECDSA (or
+ * EdDSA / ML-DSA) one, selected by the client's signature_algorithms.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_RSA=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_DUAL_IDENTITY. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_DUAL_IDENTITY
+#define NOXTLS_FEATURE_TLS13_DUAL_IDENTITY 0
+#endif
+
+/* Enables RFC 7250 raw public keys in TLS 1.3 and DTLS 1.3, accepted only against an
+ * application-pinned SubjectPublicKeyInfo.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_RAW_PUBLIC_KEY. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY
+#define NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY 0
+#endif
+
+/* Enables the compress_certificate extension (RFC 8879) in TLS 1.3 with application-
+ * supplied compression and decompression callbacks; the library contains no codec.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_CERT_COMPRESSION. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_CERT_COMPRESSION
+#define NOXTLS_FEATURE_TLS13_CERT_COMPRESSION 0
+#endif
+
+/* Enables Brainpool (EC)DHE named groups: brainpoolP256r1tls13, P384r1tls13 and P512r1tls13 in
+ * TLS 1.3 and DTLS 1.3 (RFC 8734), brainpoolP256r1, P384r1 and P512r1 in TLS 1.2 and DTLS 1.2
+ * (RFC 7027). Each group also needs its NOXTLS_ECC_ENABLE_BPxxxR1 curve.
+ * Prereq: NOXTLS_FEATURE_ECC=1, NOXTLS_FEATURE_ECDH=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_ECDHE_BRAINPOOL. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_ECDHE_BRAINPOOL
+#define NOXTLS_FEATURE_TLS_ECDHE_BRAINPOOL 0
+#endif
+
+/* Enables CA name lists for certificate selection: certificate_authorities and oid_filters in
+ * TLS 1.3 and DTLS 1.3 (RFC 8446 4.2.4, 4.2.5) and the certificate_authorities of the TLS 1.2
+ * CertificateRequest.
+ * Prereq: NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS_CERTIFICATE_AUTHORITIES. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES
+#define NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES 0
+#endif
+
+/* Enables post-handshake client authentication (RFC 8446 4.6.2) in TLS 1.3 and DTLS 1.3.
+ * Prereq: NOXTLS_FEATURE_TLS13=1, NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_TLS13_POST_HANDSHAKE_AUTH. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH
+#define NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH 0
+#endif
+
+/* Enables DTLS-SRTP (RFC 5764) for DTLS 1.2 and DTLS 1.3: use_srtp negotiation and SRTP
+ * keying material export.
+ * Prereq: NOXTLS_FEATURE_DTLS=1.
+ * Build knob: NOXTLS_CFG_FEATURE_DTLS_SRTP. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_DTLS_SRTP
+#define NOXTLS_FEATURE_DTLS_SRTP 0
+#endif
+
 /* Enables the NSS key log (SSLKEYLOGFILE format) writer for TLS 1.3 traffic secrets
  * (noxtls_tls13_set_keylog_file() / SSLKEYLOGFILE environment variable).
  * Prereq: NOXTLS_HAVE_FILE_IO=1.
@@ -1883,16 +2511,69 @@
 #define NOXTLS_HAVE_CERT_WRITE 1
 #endif
 
+/* Enables the public OCSP client APIs: noxtls_ocsp_build_request(), response nonce checking
+ * and the noxtls_x509_certificate_get_aia_uri() accessor. Response verification itself
+ * (noxtls_ocsp_verify_response(), used by TLS 1.2 stapling) is always part of the X.509 module.
+ * Prereq: NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_OCSP. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_OCSP
+#define NOXTLS_FEATURE_OCSP 0
+#endif
+
+/* Enables the certificate authority APIs (noxtls_x509_ca.h): PKCS#10 request parsing and
+ * verification, certificate issuance from a request, and CRL generation.
+ * Prereq: NOXTLS_HAVE_CERT_WRITE=1.
+ * Build knob: NOXTLS_CFG_FEATURE_X509_CA. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_X509_CA
+#define NOXTLS_FEATURE_X509_CA 0
+#endif
+
+/* Enables CMS (RFC 5652) SignedData signing and verification (noxtls_cms.h), for example for
+ * firmware images.
+ * Prereq: NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_CMS. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_CMS
+#define NOXTLS_FEATURE_CMS 0
+#endif
+
+/* Enables COSE_Sign1 (RFC 9052) signing and verification with a minimal CBOR codec
+ * (noxtls_cose.h), for example for SUIT manifests.
+ * Prereq: NOXTLS_FEATURE_CERT=1.
+ * Build knob: NOXTLS_CFG_FEATURE_COSE. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_COSE
+#define NOXTLS_FEATURE_COSE 0
+#endif
+
+/* Enables PKCS#12 (RFC 7292) import and export (noxtls_pkcs12.h). Import also reads the legacy
+ * SHA-1 / 3DES protection when NOXTLS_FEATURE_DES=1 and NOXTLS_FEATURE_SHA1=1.
+ * Prereq: NOXTLS_FEATURE_CERT=1, NOXTLS_FEATURE_PBKDF2=1, NOXTLS_FEATURE_AES_CBC=1.
+ * Build knob: NOXTLS_CFG_FEATURE_PKCS12. Default OFF.
+ */
+#ifndef NOXTLS_FEATURE_PKCS12
+#define NOXTLS_FEATURE_PKCS12 0
+#endif
+
 /* NOXTLS_HAVE_TIME
  * 
  * Define this to 1 if the system has time support (time.h, time(), etc.)
  * Define this to 0 if the system does not have time support (e.g. embedded
  * systems without an RTC or time source).
  * 
- * When disabled:
- * - Certificate validity (notBefore/notAfter) checking is skipped in
- *   noxtls_x509_certificate_check_validity() and in chain verification.
- * - Other functions that require time will return appropriate error codes.
+ * When disabled, the library has no clock of its own:
+ * - Checks against the current clock (certificate validity, CRL and OCSP
+ *   freshness) use the function installed with noxtls_platform_set_time().
+ *   With none installed they are skipped and reported
+ *   (NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED,
+ *   noxtls_time_source_configured()).
+ * - Checks at a time the caller supplies are made as usual:
+ *   noxtls_x509_certificate_check_validity_at(), the explicit and deferred
+ *   verification policy modes and OCSP use_verify_time.
+ * - Session and ticket lifetimes need the installed clock too; without one
+ *   TLS 1.2 sessions are not resumed.
  * 
  * For embedded builds without time, add -DNOXTLS_HAVE_TIME=0 (or #define
  * before including noxtls headers).
@@ -2118,6 +2799,18 @@
 #define NOXTLS_DTLS_REASSEMBLY_MAX_BYTES (2U * NOXTLS_TLS_MAX_HANDSHAKE_SIZE)
 #endif
 
+/** DTLS: largest handshake message reassembled from fragments while the peer is not yet
+ *  authenticated (ClientHello, ServerHello, HelloVerifyRequest, and everything a server
+ *  receives before the cookie exchange). A larger claimed length is dropped before any
+ *  memory is reserved. Default: 8192, or 20480 with NOXTLS_FEATURE_HQC (HQC key shares). */
+#ifndef NOXTLS_DTLS_HELLO_REASSEMBLY_MAX_BYTES
+#if NOXTLS_FEATURE_HQC
+#define NOXTLS_DTLS_HELLO_REASSEMBLY_MAX_BYTES 20480U
+#else
+#define NOXTLS_DTLS_HELLO_REASSEMBLY_MAX_BYTES 8192U
+#endif
+#endif
+
 /** TLS 1.3 server: most 0-RTT (early data) plaintext bytes buffered for the application
  *  before the handshake completes; more is rejected with unexpected_message
  *  (RFC 8446 4.2.10). Default: 16384. */
@@ -2143,6 +2836,15 @@
  *  are ignored, the next connection does a full handshake). Default: 256. */
 #ifndef NOXTLS_TLS12_TICKET_MAX_LEN
 #define NOXTLS_TLS12_TICKET_MAX_LEN 256U
+#endif
+
+/** TLS 1.3 / DTLS 1.3 client: largest NewSessionTicket ticket stored for resumption, and the
+ *  size of noxtls_tls13_session_t::ticket_identity. A context holds only the bytes of the
+ *  ticket it received. OpenSSL tickets are about 200 to 250 bytes without client
+ *  authentication and grow with the client certificate. Larger tickets are ignored (the next
+ *  connection does a full handshake). 32..16384. Default: 1024. */
+#ifndef NOXTLS_TLS13_TICKET_MAX_LEN
+#define NOXTLS_TLS13_TICKET_MAX_LEN 1024U
 #endif
 
 /** TLS 1.3 server: entries of the process-global resumption ticket store (about 120 B
@@ -2350,6 +3052,45 @@
  * ============================================================================
  */
 
+/* NOXTLS_FEATURE_THREADING
+ *
+ * Library-wide locking of process-global state (session and ticket caches, trust
+ * store, ECC caches, opaque keys, shared DRBG, static allocators) through the
+ * operations installed with noxtls_threading_set_ops(); see
+ * noxtls-lib/common/noxtls_threading.h.
+ *
+ * NOXTLS_THREADING_PTHREAD / NOXTLS_THREADING_WIN32 build the POSIX threads or
+ * Win32 adapter. NOXTLS_THREADING_TRUST_STORE_SLOTS is the number of global
+ * trust store verifications that may run in parallel.
+ *
+ * Default: 0 (no locks, no code added)
+ */
+#ifndef NOXTLS_FEATURE_THREADING
+#define NOXTLS_FEATURE_THREADING 0
+#endif
+#ifndef NOXTLS_THREADING_PTHREAD
+#define NOXTLS_THREADING_PTHREAD 0
+#endif
+#ifndef NOXTLS_THREADING_WIN32
+#define NOXTLS_THREADING_WIN32 0
+#endif
+#ifndef NOXTLS_THREADING_TRUST_STORE_SLOTS
+#define NOXTLS_THREADING_TRUST_STORE_SLOTS 4U
+#endif
+
+/* NOXTLS_TIME_NO_LIBC
+ *
+ * When 1, the library never calls time() or clock(); wall-clock time comes only
+ * from the function installed with noxtls_platform_set_time() and is unavailable
+ * (certificate validity checks fail) until one is installed. Use with
+ * NOXTLS_HAVE_TIME=1 on targets that have a clock but no usable libc time().
+ *
+ * Default: 0 (libc time() when NOXTLS_HAVE_TIME is 1)
+ */
+#ifndef NOXTLS_TIME_NO_LIBC
+#define NOXTLS_TIME_NO_LIBC 0
+#endif
+
 /* NOXTLS_ECC_POINT_MUL_WINDOW_SIZE
  *
  * Log2 of the precomputation table size for windowed scalar multiplication.
@@ -2382,8 +3123,9 @@
  *
  * Tradeoffs:
  * - Retains allocator-backed tables (1-4 KB per curve) after first use.
- * - Shared mutable cache state is not internally locked; multi-threaded users
- *   must serialize ECC use externally.
+ * - Shared mutable cache state is locked only with NOXTLS_FEATURE_THREADING
+ *   (ECC operations that use the cache then run one at a time); otherwise
+ *   multi-threaded users must serialize ECC use externally.
  *
  * Default: 0 (no retained tables; P-256 uses NOXTLS_ECC_P256_FLASH_PRECOMPUTE)
  */
@@ -2417,6 +3159,99 @@
  */
 #ifndef NOXTLS_ECC_P256_LOW_RAM_VERIFY
 #define NOXTLS_ECC_P256_LOW_RAM_VERIFY NOXTLS_ECC_P256_FLASH_PRECOMPUTE
+#endif
+
+/* NOXTLS_ECC_P256_FAST
+ *
+ * When 1, secp256r1 scalar multiplication (key generation, ECDH, ECDSA) runs
+ * on dedicated 32-bit limb arithmetic, like NOXTLS_ECC_P384_FAST: constant-time
+ * signed 5-bit windows for secret scalars, a fixed-base comb over a read-only
+ * generator table (NOXTLS_ECC_P256_FLASH_PRECOMPUTE, NOXTLS_ECC_P256_COMB_WIDTH)
+ * and an interleaved wNAF double multiplication for signature verification
+ * (public inputs). Uses about 3 KiB of stack per operation and no heap. 0 keeps
+ * the previous byte-oriented code.
+ *
+ * Default: 1
+ */
+#ifndef NOXTLS_ECC_P256_FAST
+#define NOXTLS_ECC_P256_FAST 1
+#endif
+
+/* NOXTLS_ECC_P256_COMB_WIDTH
+ *
+ * Width of the secp256r1 generator comb table of NOXTLS_ECC_P256_FAST: 6
+ * (63 points, 4032 bytes, 43 columns), 5 (31 points, 1984 bytes, 52 columns)
+ * or 4 (15 points, 960 bytes, 64 columns). One doubling and one addition per
+ * column in a fixed-base multiplication. Key generation on a Cortex-M33 is
+ * 6 % faster with 6 and 12 % slower with 4 than with 5.
+ *
+ * Default: 5
+ */
+#ifndef NOXTLS_ECC_P256_COMB_WIDTH
+#define NOXTLS_ECC_P256_COMB_WIDTH 5
+#endif
+
+/* NOXTLS_ECC_P256_ASM
+ *
+ * As NOXTLS_ECC_P384_ASM, for the secp256r1 limb arithmetic.
+ *
+ * Default: 1
+ */
+#ifndef NOXTLS_ECC_P256_ASM
+#define NOXTLS_ECC_P256_ASM 1
+#endif
+
+/* NOXTLS_ECC_P384_FAST
+ *
+ * When 1, secp384r1 scalar multiplication (key generation, ECDH, ECDSA) runs
+ * on dedicated 32-bit limb arithmetic: constant-time signed 5-bit windows for
+ * secret scalars and an interleaved wNAF double multiplication for signature
+ * verification (public inputs). Uses about 4 KiB of stack per operation and
+ * no heap. 0 keeps the generic windowed code (several times slower).
+ *
+ * Default: 1
+ */
+#ifndef NOXTLS_ECC_P384_FAST
+#define NOXTLS_ECC_P384_FAST 1
+#endif
+
+/* NOXTLS_ECC_P384_FLASH_PRECOMPUTE
+ *
+ * When 1 (with NOXTLS_ECC_P384_FAST), multiples of the secp384r1 generator
+ * come from a compile-time comb table in read-only storage (flash/ROM on
+ * embedded targets): key generation and ECDSA signing take about a third of
+ * a variable-base multiplication, and verification needs no table for G.
+ * Size: see NOXTLS_ECC_P384_COMB_WIDTH. 0 saves the table.
+ *
+ * Default: 1 (read-only generator table)
+ */
+#ifndef NOXTLS_ECC_P384_FLASH_PRECOMPUTE
+#define NOXTLS_ECC_P384_FLASH_PRECOMPUTE 1
+#endif
+
+/* NOXTLS_ECC_P384_COMB_WIDTH
+ *
+ * Width of the secp384r1 generator comb table: 6 (63 points, 6048 bytes,
+ * 64 doublings and additions per fixed-base multiplication) or 4 (15 points,
+ * 1440 bytes, 96 doublings and additions).
+ *
+ * Default: 6
+ */
+#ifndef NOXTLS_ECC_P384_COMB_WIDTH
+#define NOXTLS_ECC_P384_COMB_WIDTH 6
+#endif
+
+/* NOXTLS_ECC_P384_ASM
+ *
+ * When 1, the secp384r1 limb multiplication uses the UMAAL instruction where
+ * the compiler targets a core that has it (GCC/Clang, 32-bit Arm with the DSP
+ * extension: Cortex-M4/M7/M33/M55 and the A/R profiles). Other targets always
+ * use the portable C code. 0 forces the portable code.
+ *
+ * Default: 1
+ */
+#ifndef NOXTLS_ECC_P384_ASM
+#define NOXTLS_ECC_P384_ASM 1
 #endif
 
 /* NOXTLS_ECC_ENABLE_<curve>
@@ -2479,6 +3314,69 @@
  */
 #ifndef NOXTLS_ECC_STATUS_WORDS
 #define NOXTLS_ECC_STATUS_WORDS 1
+#endif
+
+/* NOXTLS_ECDSA_NONCE_MODE
+ *
+ * Nonce used by noxtls_ecdsa_sign() / noxtls_ecdsa_sign_digest() in software:
+ * NOXTLS_ECDSA_NONCE_RANDOM (DRBG output only), NOXTLS_ECDSA_NONCE_DETERMINISTIC
+ * (RFC 6979) or NOXTLS_ECDSA_NONCE_HEDGED (RFC 6979 with fresh random bytes mixed
+ * in, draft-irtf-cfrg-det-sigs-with-noise). Hedged is the recommended setting: a
+ * weak or repeating RNG cannot repeat a nonce across messages, and the added
+ * randomness keeps the fault and side-channel resistance that a purely
+ * deterministic nonce gives up. Hardware signers keep their own nonce source.
+ * DETERMINISTIC and HEDGED require NOXTLS_FEATURE_HMAC_DRBG=1.
+ * Default: HEDGED when NOXTLS_FEATURE_HMAC_DRBG=1, else RANDOM.
+ */
+#define NOXTLS_ECDSA_NONCE_RANDOM        0U
+#define NOXTLS_ECDSA_NONCE_DETERMINISTIC 1U
+#define NOXTLS_ECDSA_NONCE_HEDGED        2U
+#ifndef NOXTLS_ECDSA_NONCE_MODE
+#if NOXTLS_FEATURE_HMAC_DRBG
+#define NOXTLS_ECDSA_NONCE_MODE NOXTLS_ECDSA_NONCE_HEDGED
+#else
+#define NOXTLS_ECDSA_NONCE_MODE NOXTLS_ECDSA_NONCE_RANDOM
+#endif
+#endif
+
+/* NOXTLS_ECC_RANDOMIZE_COORDINATES
+ *
+ * When 1, software scalar multiplication with a secret scalar starts from a
+ * randomized Jacobian representation (Coron's third countermeasure), so the
+ * intermediate field values differ between executions with the same scalar and
+ * point. Each such multiplication draws one field element from the PKC DRBG and
+ * fails when the DRBG fails. Multiplications in signature verification are not
+ * affected.
+ * Default: 0 with NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE, 1 otherwise;
+ * NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT requires 1.
+ */
+#ifndef NOXTLS_ECC_RANDOMIZE_COORDINATES
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_PERFORMANCE)
+#define NOXTLS_ECC_RANDOMIZE_COORDINATES 0
+#else
+#define NOXTLS_ECC_RANDOMIZE_COORDINATES 1
+#endif
+#endif
+
+/* NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+ *
+ * When 1, noxtls_ecc_point_decode() / noxtls_ecc_key_import_public() accept SEC1
+ * compressed points (0x02 / 0x03) and noxtls_ecc_point_encode() can produce them.
+ * Prereq: NOXTLS_FEATURE_ECC=1. Default: 0.
+ */
+#ifndef NOXTLS_FEATURE_ECC_POINT_COMPRESSION
+#define NOXTLS_FEATURE_ECC_POINT_COMPRESSION 0
+#endif
+
+/* NOXTLS_FEATURE_ECC_RESTARTABLE
+ *
+ * When 1, adds noxtls_ecdsa_sign_restartable(), noxtls_ecdsa_verify_restartable()
+ * and noxtls_ecdh_compute_shared_secret_restartable(), which return
+ * NOXTLS_RETURN_IN_PROGRESS after a caller-chosen number of ladder steps.
+ * Prereq: NOXTLS_FEATURE_ECC=1. Default: 0.
+ */
+#ifndef NOXTLS_FEATURE_ECC_RESTARTABLE
+#define NOXTLS_FEATURE_ECC_RESTARTABLE 0
 #endif
 
 /* NOXTLS_ECDSA_SIGN_SELF_VERIFY

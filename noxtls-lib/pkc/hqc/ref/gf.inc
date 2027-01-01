@@ -25,7 +25,7 @@ static void gf_carryless_mul(uint8_t *c, uint8_t a, uint8_t b);
  * high bits (mod) must be XORed back into the result. These represent the
  * feedback positions used during reduction.
  */
-static const uint8_t gf_reduction_taps[] = {4, 3, 1};
+static const uint8_t gf_reduction_tap_deltas[] = {1, 2, 1};
 
 /**
  * @brief Reduce a polynomial modulo @c PARAM_GF_POLY in GF(2^8).
@@ -51,13 +51,9 @@ static uint16_t gf_reduce(uint16_t x) {
         x &= (1 << PARAM_M) - 1;  // Keep lower bits
         x ^= mod;                 // Pre-XOR with no shift
 
-        uint16_t z1 = 0;
-        for (size_t j = gf_reduction_tap_count; j; --j) {
-            uint16_t z2 = gf_reduction_taps[j - 1];
-            uint16_t dist = z2 - z1;
-            mod <<= dist;
+        for (size_t j = 0; j < gf_reduction_tap_count; ++j) {
+            mod <<= gf_reduction_tap_deltas[j];
             x ^= mod;
-            z1 = z2;
         }
     }
 
@@ -148,10 +144,8 @@ static uint16_t gf_square(uint16_t a) {
  * @param[in] a Element of GF(2^GF_M)
  */
 static uint16_t gf_inverse(uint16_t a) {
-    uint16_t inv = a;
+    uint16_t inv = gf_square(a);       /* a^2 */
     uint16_t tmp1, tmp2;
-
-    inv = gf_square(a);       /* a^2 */
     tmp1 = gf_mul(inv, a);    /* a^3 */
     inv = gf_square(inv);     /* a^4 */
     tmp2 = gf_mul(inv, tmp1); /* a^7 */

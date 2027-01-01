@@ -19,6 +19,11 @@
  */
 #include "lb_fixture.h"
 
+#include "encryption/aes/noxtls_aes_gcm.h"
+#include "mdigest/noxtls_sha.h"
+#include "noxtls_tls_kdf.h"
+#include "noxtls_tls_key_exchange.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -488,7 +493,452 @@ static int t_r2_unified_policy_and_version_floor(void)
     return lb_expect_no_leak(base, "r2 unified policy & version floor");
 }
 
+/* ---- #324: a TLS 1.2 ServerHello without an extensions block ---------------- */
+
+/*
+ * A minimal TLS 1.2 server (ECDHE_RSA_WITH_AES_128_GCM_SHA256) built on the primitives: the
+ * library's own server always writes an extensions block, which RFC 5246 7.4.1.3 does not
+ * require.
+ */
+typedef struct
+{
+    lb_port_t *port;
+    noxtls_sha_ctx_t transcript;
+    uint8_t client_random[32];
+    uint8_t server_random[32];
+    uint8_t master[48];
+    uint8_t keys[40];       /* client key, server key, client IV, server IV */
+    tls_ecdhe_context_t ecdhe;
+    uint32_t pack;          /* 0: a record per message; else the flight in records of this size */
+    uint8_t flight[4096];
+    uint32_t flight_len;
+    uint32_t junk;          /* bytes of junk behind the ServerHello in its record */
+} bare_server_t;
+
+/* Read exactly one record; returns its payload length, or -1. */
+static int32_t bare_read(bare_server_t *s, uint8_t *type, uint8_t *body, uint32_t cap)
+{
+    uint8_t header[5];
+    uint32_t len;
+
+    if(lb_io_recv(s->port, header, 5U) != 5) {
+        return -1;
+    }
+    len = ((uint32_t)header[3] << 8U) | (uint32_t)header[4];
+    if((len > cap) || (lb_io_recv(s->port, body, len) != (int32_t)len)) {
+        return -1;
+    }
+    *type = header[0];
+    return (int32_t)len;
+}
+
+static int bare_write(bare_server_t *s, uint8_t type, const uint8_t *body, uint32_t len)
+{
+    static uint8_t rec[4096];
+
+    LB_CHECK((len + 5U) <= sizeof(rec));
+    rec[0] = type;
+    rec[1] = 3U;
+    rec[2] = 3U;
+    rec[3] = (uint8_t)(len >> 8U);
+    rec[4] = (uint8_t)len;
+    memcpy(&rec[5], body, len);
+    LB_CHECK_EQ(lb_io_send(s->port, rec, len + 5U), (long)(len + 5U));
+    return 0;
+}
+
+/* Send the handshake message @p msg (its 4-byte header is filled in) and hash it. */
+static int bare_handshake(bare_server_t *s, uint8_t type, uint8_t *msg, uint32_t body_len)
+{
+    msg[0] = type;
+    msg[1] = 0U;
+    msg[2] = (uint8_t)(body_len >> 8U);
+    msg[3] = (uint8_t)body_len;
+    LB_CHECK_OK(noxtls_sha_update(&s->transcript, msg, 4U + body_len));
+    LB_CHECK((s->flight_len + 4U + body_len + s->junk) <= sizeof(s->flight));
+    memcpy(&s->flight[s->flight_len], msg, 4U + body_len);
+    s->flight_len += 4U + body_len;
+    if(type == TLS_HANDSHAKE_SERVER_HELLO) {
+        memset(&s->flight[s->flight_len], 0xEE, s->junk);
+        s->flight_len += s->junk;
+    }
+    if(s->pack != 0U) {
+        return 0;
+    }
+    s->flight_len = 0U;
+    return bare_write(s, TLS_RECORD_HANDSHAKE, s->flight, 4U + body_len + ((type == TLS_HANDSHAKE_SERVER_HELLO) ? s->junk : 0U));
+}
+
+/* ServerHello without extensions, Certificate, ServerKeyExchange, ServerHelloDone. */
+static int bare_first_flight(bare_server_t *s, const char *sentinel)
+{
+    static uint8_t in[4096];
+    static uint8_t msg[2048];
+    static uint8_t signed_data[64U + 69U];
+    uint32_t point_len = 100U;
+    uint32_t sig_len = 512U;
+    uint8_t type = 0U;
+    int32_t got = bare_read(s, &type, in, (uint32_t)sizeof(in));
+
+    LB_CHECK(got > 38);
+    LB_CHECK_EQ(type, TLS_RECORD_HANDSHAKE);
+    LB_CHECK_OK(noxtls_sha_init(&s->transcript, NOXTLS_HASH_SHA_256));
+    LB_CHECK_OK(noxtls_sha_update(&s->transcript, in, (uint32_t)got));
+    memcpy(s->client_random, &in[6], 32U);
+
+    lb_fill_pattern(s->server_random, 32U, 0x324U);
+    if(sentinel != NULL) {
+        memcpy(&s->server_random[24], sentinel, 8U);
+    }
+    msg[4] = 3U;
+    msg[5] = 3U;
+    memcpy(&msg[6], s->server_random, 32U);
+    msg[38] = 0U;           /* no session id */
+    msg[39] = 0xC0U;
+    msg[40] = 0x2FU;
+    msg[41] = 0U;           /* null compression; the message ends here */
+    LB_RUN(bare_handshake(s, TLS_HANDSHAKE_SERVER_HELLO, msg, 38U));
+
+    msg[4] = 0U;
+    msg[5] = (uint8_t)((lb_rsa_server_cert_len + 3U) >> 8U);
+    msg[6] = (uint8_t)(lb_rsa_server_cert_len + 3U);
+    msg[7] = 0U;
+    msg[8] = (uint8_t)(lb_rsa_server_cert_len >> 8U);
+    msg[9] = (uint8_t)lb_rsa_server_cert_len;
+    memcpy(&msg[10], lb_rsa_server_cert, lb_rsa_server_cert_len);
+    LB_RUN(bare_handshake(s, TLS_HANDSHAKE_CERTIFICATE, msg, lb_rsa_server_cert_len + 6U));
+
+    LB_CHECK_OK(noxtls_tls_ecdhe_context_init(&s->ecdhe, TLS_NAMED_GROUP_SECP256R1));
+    LB_CHECK_OK(noxtls_tls_ecdhe_generate_ephemeral_key(&s->ecdhe));
+    LB_CHECK_OK(noxtls_tls_ecdhe_get_public_key_encoded(&s->ecdhe, &msg[8], &point_len));
+    LB_CHECK_EQ(point_len, 65U);
+    msg[4] = 3U;            /* named_curve */
+    msg[5] = 0U;
+    msg[6] = 0x17U;
+    msg[7] = (uint8_t)point_len;
+    memcpy(signed_data, s->client_random, 32U);
+    memcpy(&signed_data[32], s->server_random, 32U);
+    memcpy(&signed_data[64], &msg[4], 4U + point_len);
+    msg[8U + point_len] = 0x04U;    /* rsa_pkcs1_sha256 */
+    msg[9U + point_len] = 0x01U;
+    LB_CHECK_OK(noxtls_rsa_sign(&g_lb_keys.rsa_server, signed_data, 68U + point_len, &msg[12U + point_len],
+                                &sig_len, NOXTLS_HASH_SHA_256));
+    msg[10U + point_len] = (uint8_t)(sig_len >> 8U);
+    msg[11U + point_len] = (uint8_t)sig_len;
+    LB_RUN(bare_handshake(s, TLS_HANDSHAKE_SERVER_KEY_EXCHANGE, msg, 8U + point_len + sig_len));
+    LB_RUN(bare_handshake(s, TLS_HANDSHAKE_SERVER_HELLO_DONE, msg, 0U));
+    for(got = 0; got < (int32_t)s->flight_len; got += (int32_t)s->pack) {
+        uint32_t left = s->flight_len - (uint32_t)got;
+        LB_RUN(bare_write(s, TLS_RECORD_HANDSHAKE, &s->flight[got], (left < s->pack) ? left : s->pack));
+    }
+    s->flight_len = 0U;
+    return 0;
+}
+
+static void bare_nonce(uint8_t nonce[12], const uint8_t *iv, const uint8_t *explicit_part)
+{
+    memcpy(nonce, iv, 4U);
+    memcpy(&nonce[4], explicit_part, 8U);
+}
+
+/* ClientKeyExchange, ChangeCipherSpec, Finished; answer with our own. */
+static int bare_second_flight(bare_server_t *s)
+{
+    static uint8_t in[512];
+    uint8_t seed[64];
+    uint8_t hash[32];
+    uint8_t verify[12];
+    uint8_t plain[16];
+    uint8_t record[40];
+    uint8_t aad[13] = { 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, TLS_RECORD_HANDSHAKE, 3U, 3U, 0U, 16U };
+    uint8_t nonce[12];
+    ecc_point_t peer;
+    noxtls_sha_ctx_t copy;
+    uint8_t type = 0U;
+    int32_t got = bare_read(s, &type, in, (uint32_t)sizeof(in));
+    static const uint8_t ccs[1] = { 1U };
+
+    LB_CHECK_EQ(got, 70);
+    LB_CHECK_EQ(in[0], TLS_HANDSHAKE_CLIENT_KEY_EXCHANGE);
+    LB_CHECK_OK(noxtls_sha_update(&s->transcript, in, 70U));
+    LB_CHECK_OK(noxtls_tls_decode_ecc_point_uncompressed(&in[5], 65U, &peer, s->ecdhe.curve_type));
+    LB_CHECK_OK(noxtls_tls_ecdhe_compute_shared_secret(&s->ecdhe, &peer));
+    memcpy(seed, s->client_random, 32U);
+    memcpy(&seed[32], s->server_random, 32U);
+    LB_CHECK_OK(noxtls_tls12_prf(NOXTLS_HASH_SHA_256, s->ecdhe.shared_secret, 32U,
+                                 (const uint8_t *)"master secret", 13U, seed, 64U, s->master, 48U));
+    memcpy(seed, s->server_random, 32U);
+    memcpy(&seed[32], s->client_random, 32U);
+    LB_CHECK_OK(noxtls_tls12_prf(NOXTLS_HASH_SHA_256, s->master, 48U, (const uint8_t *)"key expansion", 13U,
+                                 seed, 64U, s->keys, 40U));
+
+    LB_CHECK_EQ(bare_read(s, &type, in, (uint32_t)sizeof(in)), 1);
+    LB_CHECK_EQ(type, TLS_RECORD_CHANGE_CIPHER_SPEC);
+    LB_CHECK_EQ(bare_read(s, &type, in, (uint32_t)sizeof(in)), 40);
+    LB_CHECK_EQ(type, TLS_RECORD_HANDSHAKE);
+    bare_nonce(nonce, &s->keys[32], in);
+    LB_CHECK_OK(noxtls_aes_gcm_decrypt(&s->keys[0], NOXTLS_AES_128_BIT, nonce, aad, 13U, &in[8], 16U, &in[24],
+                                       plain));
+    LB_CHECK_EQ(noxtls_sha_clone(&copy, &s->transcript), NOXTLS_RETURN_SUCCESS);
+    LB_CHECK_OK(noxtls_sha_finish(&copy, hash));
+    LB_CHECK_OK(noxtls_tls12_prf(NOXTLS_HASH_SHA_256, s->master, 48U, (const uint8_t *)"client finished", 15U,
+                                 hash, 32U, verify, 12U));
+    LB_CHECK(memcmp(&plain[4], verify, 12U) == 0);
+    LB_CHECK_OK(noxtls_sha_update(&s->transcript, plain, 16U));
+
+    LB_CHECK_OK(noxtls_sha_finish(&s->transcript, hash));
+    LB_CHECK_OK(noxtls_tls12_prf(NOXTLS_HASH_SHA_256, s->master, 48U, (const uint8_t *)"server finished", 15U,
+                                 hash, 32U, verify, 12U));
+    plain[0] = TLS_HANDSHAKE_FINISHED;
+    plain[1] = 0U;
+    plain[2] = 0U;
+    plain[3] = 12U;
+    memcpy(&plain[4], verify, 12U);
+    memset(record, 0, 8U);
+    bare_nonce(nonce, &s->keys[36], record);
+    LB_CHECK_OK(noxtls_aes_gcm_encrypt(&s->keys[16], NOXTLS_AES_128_BIT, nonce, aad, 13U, plain, 16U,
+                                       &record[8], &record[24]));
+    LB_RUN(bare_write(s, TLS_RECORD_CHANGE_CIPHER_SPEC, ccs, 1U));
+    return bare_write(s, TLS_RECORD_HANDSHAKE, record, 40U);
+}
+
+/*
+ * A client offering TLS 1.3 and 1.2 reaches the TLS 1.2 handshake through an extensionless
+ * ServerHello. With the RFC 8446 4.1.3 downgrade sentinel in it, it refuses instead.
+ */
+static int run_bare(lb_proto_t client, const char *sentinel, uint32_t pack)
+{
+    static bare_server_t server;
+    noxtls_tls_alert_info_t sent = { 0U, 0U, 0U };
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+
+    cfg_unified(&cfg, 0U, TLS_VERSION_1_2);
+    cfg.proto = client;
+    LB_RUN(lb_trust_all_roots());
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    memset(&server, 0, sizeof(server));
+    server.port = &pair.link->server_port;
+    server.pack = pack;
+    rc = lb_end_step(&pair.client);
+    LB_CHECK_EQ(rc, NOXTLS_RETURN_WANT_READ);
+    LB_RUN(bare_first_flight(&server, sentinel));
+    rc = lb_end_step(&pair.client);
+    if(sentinel != NULL) {
+        LB_CHECK(rc != NOXTLS_RETURN_SUCCESS);
+        LB_CHECK(rc != NOXTLS_RETURN_WANT_READ);
+        if(client == LB_PROTO_UNIFIED) {
+            (void)noxtls_tls_get_last_alert_sent(&pair.client.uni->base, &sent);
+            if(sent.valid == 0U) {
+                (void)noxtls_tls_get_last_alert_sent(&pair.client.uni->ver.tls12.base.base, &sent);
+            }
+        } else {
+            (void)noxtls_tls_get_last_alert_sent(lb_end_base(&pair.client), &sent);
+        }
+        LB_CHECK_EQ(sent.description, TLS_ALERT_ILLEGAL_PARAMETER);
+    } else {
+        LB_CHECK_EQ(rc, NOXTLS_RETURN_WANT_READ);
+        LB_RUN(bare_second_flight(&server));
+        LB_CHECK_OK(lb_end_step(&pair.client));
+        LB_CHECK_EQ(lb_end_version(&pair.client), TLS_VERSION_1_2);
+        LB_CHECK_EQ(lb_end_cipher_suite(&pair.client), TLS_CIPHER_SUITE_ECDHE_RSA_WITH_AES_128_GCM_SHA256);
+    }
+    (void)noxtls_tls_ecdhe_context_free(&server.ecdhe);
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return 0;
+}
+
+static int t_extensionless_server_hello(void)
+{
+    LB_RUN(run_bare(LB_PROTO_UNIFIED, NULL, 0U));
+    LB_RUN(run_bare(LB_PROTO_UNIFIED, "DOWNGRD\x01", 0U));
+    LB_RUN(run_bare(LB_PROTO_UNIFIED, "DOWNGRD\x00", 0U));
+    return 0;
+}
+
+/*
+ * #327: the whole flight in one record, and cut into records of 100 and 7 bytes, so messages
+ * share records and are split over them. OpenSSL sends a record per message.
+ */
+static int run_coalesced(lb_proto_t client)
+{
+    int failed = 0;
+
+    failed += run_bare(client, NULL, sizeof(((bare_server_t *)0)->flight));
+    failed += run_bare(client, NULL, 100U);
+    failed += run_bare(client, NULL, 7U);
+    failed += run_bare(client, "DOWNGRD\x01", sizeof(((bare_server_t *)0)->flight));
+    LB_CHECK_EQ(failed, 0);
+    return 0;
+}
+
+/* The native TLS 1.2 client does not look for the sentinel: it offers no TLS 1.3. */
+static int t_coalesced_tls12_client(void)
+{
+    int failed = 0;
+
+    failed += run_bare(LB_PROTO_TLS12, NULL, 0U);
+    failed += run_bare(LB_PROTO_TLS12, NULL, sizeof(((bare_server_t *)0)->flight));
+    failed += run_bare(LB_PROTO_TLS12, NULL, 100U);
+    failed += run_bare(LB_PROTO_TLS12, NULL, 7U);
+    LB_CHECK_EQ(failed, 0);
+    return 0;
+}
+
+static int t_coalesced_downgrade(void) { return run_coalesced(LB_PROTO_UNIFIED); }
+
+/* The client's last alert, on whichever context raised it. */
+static uint8_t bare_client_alert(lb_pair_t *pair, lb_proto_t client)
+{
+    noxtls_tls_alert_info_t sent = { 0U, 0U, 0U };
+
+    if(client == LB_PROTO_UNIFIED) {
+        (void)noxtls_tls_get_last_alert_sent(&pair->client.uni->base, &sent);
+        if(sent.valid == 0U) {
+            (void)noxtls_tls_get_last_alert_sent(&pair->client.uni->ver.tls12.base.base, &sent);
+        }
+    } else {
+        (void)noxtls_tls_get_last_alert_sent(lb_end_base(&pair->client), &sent);
+    }
+    return (sent.valid != 0U) ? sent.description : 0U;
+}
+
+/*
+ * A flight that cannot be cut into messages: bytes behind the ServerHello that start none
+ * (@p junk), or another record type, or the peer's alert, inside a split message.
+ */
+static int run_broken_flight(lb_proto_t client, uint32_t junk, uint8_t interrupt, uint8_t expect)
+{
+    static bare_server_t server;
+    static const uint8_t alert[2] = { TLS_ALERT_LEVEL_FATAL, TLS_ALERT_HANDSHAKE_FAILURE };
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+    uint32_t cut;
+
+    cfg_unified(&cfg, 0U, TLS_VERSION_1_2);
+    cfg.proto = client;
+    LB_RUN(lb_trust_all_roots());
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    memset(&server, 0, sizeof(server));
+    server.port = &pair.link->server_port;
+    server.junk = junk;
+    LB_CHECK_EQ(lb_end_step(&pair.client), NOXTLS_RETURN_WANT_READ);
+    if(interrupt == 0U) {
+        LB_RUN(bare_first_flight(&server, NULL));
+    } else {
+        /* Keep the flight back and send only its start: ServerHello and part of Certificate. */
+        server.pack = (uint32_t)sizeof(server.flight);
+        LB_RUN(bare_first_flight(&server, NULL));
+        cut = lb_link_pending(pair.link, 1);
+        LB_CHECK(cut > 200U);
+        pair.link->to_client.wr = pair.link->to_client.rd;
+        {
+            static uint8_t start[105];
+            memcpy(start, &pair.link->to_client.data[pair.link->to_client.rd], sizeof(start));
+            start[3] = 0U;
+            start[4] = 100U;
+            LB_CHECK_EQ(lb_io_send(server.port, start, (uint32_t)sizeof(start)), (long)sizeof(start));
+        }
+        LB_RUN(bare_write(&server, interrupt, alert, 2U));
+    }
+    rc = lb_end_step(&pair.client);
+    LB_CHECK(rc != NOXTLS_RETURN_SUCCESS);
+    LB_CHECK(rc != NOXTLS_RETURN_WANT_READ);
+    LB_CHECK_EQ(bare_client_alert(&pair, client), expect);
+    (void)noxtls_tls_ecdhe_context_free(&server.ecdhe);
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return 0;
+}
+
+/* A TLS 1.3 ServerHello must still fill its record: keys change after it. */
+static int run_tls13_exact_fill(void)
+{
+    static uint8_t rec[2048];
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+    uint32_t len;
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_trust_ec_root());
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_EQ(noxtls_tls13_connect(pair.client.t13), NOXTLS_RETURN_WANT_READ);
+    LB_CHECK_EQ(noxtls_tls13_accept(pair.server.t13), NOXTLS_RETURN_WANT_READ);
+    len = ((uint32_t)pair.link->to_client.data[pair.link->to_client.rd + 3U] << 8U) |
+          (uint32_t)pair.link->to_client.data[pair.link->to_client.rd + 4U];
+    LB_CHECK((len + 9U) <= sizeof(rec));
+    memcpy(rec, &pair.link->to_client.data[pair.link->to_client.rd], 5U + len);
+    memset(&rec[5U + len], 0, 4U);
+    rec[5U + len] = TLS_HANDSHAKE_ENCRYPTED_EXTENSIONS;
+    rec[3] = (uint8_t)((len + 4U) >> 8U);
+    rec[4] = (uint8_t)(len + 4U);
+    pair.link->to_client.wr = pair.link->to_client.rd;
+    LB_CHECK_EQ(lb_io_send(&pair.link->server_port, rec, len + 9U), (long)(len + 9U));
+    rc = noxtls_tls13_connect(pair.client.t13);
+    LB_CHECK(rc != NOXTLS_RETURN_SUCCESS);
+    LB_CHECK(rc != NOXTLS_RETURN_WANT_READ);
+    LB_CHECK_EQ(bare_client_alert(&pair, LB_PROTO_TLS13), TLS_ALERT_DECODE_ERROR);
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return 0;
+}
+
+/* #328: the public ECDHE reader takes its message from the same stream as the steps. */
+static int t_public_skx_reader(void)
+{
+    static bare_server_t server;
+    static tls_ecdhe_context_t ecdhe;
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+
+    cfg_unified(&cfg, 0U, TLS_VERSION_1_2);
+    cfg.proto = LB_PROTO_TLS12;
+    LB_RUN(lb_trust_all_roots());
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    memset(&server, 0, sizeof(server));
+    server.port = &pair.link->server_port;
+    server.pack = (uint32_t)sizeof(server.flight);
+    LB_CHECK_OK(noxtls_tls12_send_client_hello(pair.client.t12));
+    LB_RUN(bare_first_flight(&server, NULL));
+    LB_CHECK_OK(noxtls_tls12_recv_server_hello(pair.client.t12));
+    LB_CHECK_OK(noxtls_tls12_recv_certificate(pair.client.t12));
+    LB_CHECK_OK(noxtls_tls_ecdhe_context_init(&ecdhe, TLS_NAMED_GROUP_SECP256R1));
+    LB_CHECK_OK(noxtls_tls_ecdhe_generate_ephemeral_key(&ecdhe));
+    LB_CHECK_OK(noxtls_tls12_ecdhe_recv_server_key_exchange(pair.client.t12, &ecdhe));
+    LB_CHECK_OK(noxtls_tls12_recv_server_hello_done(pair.client.t12));
+    (void)noxtls_tls_ecdhe_context_free(&ecdhe);
+    (void)noxtls_tls_ecdhe_context_free(&server.ecdhe);
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return 0;
+}
+
+static int t_broken_flights(void)
+{
+    int failed = 0;
+    uint32_t i;
+    static const lb_proto_t k_clients[] = { LB_PROTO_TLS12, LB_PROTO_UNIFIED };
+
+    for(i = 0U; i < 2U; i++) {
+        failed += run_broken_flight(k_clients[i], 7U, 0U, TLS_ALERT_DECODE_ERROR);
+        failed += run_broken_flight(k_clients[i], 0U, TLS_RECORD_CHANGE_CIPHER_SPEC, TLS_ALERT_UNEXPECTED_MESSAGE);
+        failed += run_broken_flight(k_clients[i], 0U, TLS_RECORD_ALERT, 0U);
+    }
+    failed += run_tls13_exact_fill();
+    LB_CHECK_EQ(failed, 0);
+    return 0;
+}
+
 static const lb_test_case_t k_cases[] = {
+    { "unified_downgrade_extensionless_server_hello", t_extensionless_server_hello },
+    { "unified_downgrade_coalesced_server_hello", t_coalesced_downgrade },
+    { "tls12_client_coalesced_server_hello", t_coalesced_tls12_client },
+    { "tls12_client_broken_server_flight", t_broken_flights },
+    { "tls12_public_skx_reader_coalesced", t_public_skx_reader },
     { "unified_tls13_negotiation", t_tls13_negotiation },
     { "unified_downgrade_to_tls12_server", t_downgrade_to_tls12_server },
     { "unified_tls12_client_auto_server", t_tls12_client_auto_server },

@@ -1,0 +1,40 @@
+# CodeNox (Argenox MISRA C:2025 analyzer) configuration for NoxTLS.
+# Currently executed in advisory/report-only mode by .github/workflows/codenox-misra.yml
+# (set repository/org Actions variable CODENOX_ENFORCE=true when ready to enforce).
+
+schema_version: 1
+standard: misra-c-2025
+project_root: .
+jobs: 4
+
+targets:
+  cortex_m4:
+    compilation_database: build/codenox/compile_commands.json
+    compiler_adapter: arm-gnu-14.2
+    toolchain_profile: build/codenox/profile.json
+
+source:
+  project_roots:
+    - .
+  vendor_roots:
+    - vendor
+  generated_roots:
+    - build
+
+analysis:
+  timeout_seconds: 120
+  memory_limit_mib: 2048
+  aggregate_memory_limit_mib: 8192
+  cache_directory: build/codenox/cache
+
+# CodeNox schema requires fail_mandatory and fail_incomplete to remain true;
+# advisory vs enforcing CI gate behavior is controlled via CODENOX_ENFORCE in CI.
+policy:
+  fail_mandatory: true
+  fail_required: true
+  fail_advisory: false
+  fail_inconclusive: false
+  fail_incomplete: true
+
+output:
+  format: json

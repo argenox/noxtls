@@ -1,4 +1,23 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial */
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_tls13_hqc.c
+* Summary: TLS 1.3 HQC and hybrid HQC key shares
+*
+*****************************************************************************/
 #include "noxtls_tls13_hqc.h"
 
 #if NOXTLS_FEATURE_HQC && NOXTLS_FEATURE_TLS13
@@ -29,6 +48,12 @@ static const tls13_hqc_group_t hqc_groups[] = {
 #endif
 };
 
+/**
+ * @brief Handle TLS 1.3 HQC group.
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 const tls13_hqc_group_t *tls13_hqc_group(uint16_t group)
 {
     for(size_t i = 0U; i < sizeof(hqc_groups) / sizeof(hqc_groups[0]); ++i) {
@@ -39,6 +64,13 @@ const tls13_hqc_group_t *tls13_hqc_group(uint16_t group)
     return NULL;
 }
 
+/**
+ * @brief Handle HQC ML-KEM pk length.
+ * @internal
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t hqc_mlkem_pk_len(const tls13_hqc_group_t *group)
 {
 #if NOXTLS_FEATURE_ML_KEM
@@ -49,6 +81,13 @@ static uint32_t hqc_mlkem_pk_len(const tls13_hqc_group_t *group)
 #endif
 }
 
+/**
+ * @brief Handle HQC ML-KEM ct length.
+ * @internal
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t hqc_mlkem_ct_len(const tls13_hqc_group_t *group)
 {
 #if NOXTLS_FEATURE_ML_KEM
@@ -59,22 +98,50 @@ static uint32_t hqc_mlkem_ct_len(const tls13_hqc_group_t *group)
 #endif
 }
 
+/**
+ * @brief Handle TLS 1.3 HQC client share length.
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t tls13_hqc_client_share_len(const tls13_hqc_group_t *group)
 {
     return noxtls_hqc_public_key_len(group->hqc) + hqc_mlkem_pk_len(group) + group->ecdh_len;
 }
 
+/**
+ * @brief Handle TLS 1.3 HQC server share length.
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t tls13_hqc_server_share_len(const tls13_hqc_group_t *group)
 {
     return noxtls_hqc_ciphertext_len(group->hqc) + hqc_mlkem_ct_len(group) + group->ecdh_len;
 }
 
+/**
+ * @brief Handle HQC kem secret bytes.
+ * @internal
+ *
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t hqc_kem_secret_bytes(const tls13_hqc_group_t *group)
 {
     return NOXTLS_HQC_SHARED_SECRET_LEN +
            ((group->mlkem != NOXTLS_MLKEM_NONE) ? NOXTLS_MLKEM_SHARED_SECRET_LEN : 0U);
 }
 
+/**
+ * @brief Handle HQC generate ecdh.
+ * @internal
+ *
+ * @param[in] len Length of the input data in bytes.
+ * @param[in,out] private_key Private key.
+ * @param[out] public_key Public key.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_generate_ecdh(uint32_t len, uint8_t *private_key, uint8_t *public_key)
 {
     (void)private_key;
@@ -92,6 +159,16 @@ static noxtls_return_t hqc_generate_ecdh(uint32_t len, uint8_t *private_key, uin
     return (len == 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief Handle HQC ecdh secret.
+ * @internal
+ *
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] private_key Private key.
+ * @param[in] public_key Public key.
+ * @param[in,out] secret Secret.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_ecdh_secret(uint32_t len, const uint8_t *private_key,
                                         const uint8_t *public_key, uint8_t *secret)
 {
@@ -118,6 +195,12 @@ static noxtls_return_t hqc_ecdh_secret(uint32_t len, const uint8_t *private_key,
     return rc;
 }
 
+/**
+ * @brief Construct TLS 1.3 HQC client share.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls13_hqc_make_client_share(tls13_context_t *ctx)
 {
     const tls13_hqc_group_t *group = NULL;
@@ -184,6 +267,14 @@ noxtls_return_t tls13_hqc_make_client_share(tls13_context_t *ctx)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Handle TLS 1.3 HQC server Encapsulate.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] peer Peer.
+ * @param[out] output Output buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls13_hqc_server_encaps(tls13_context_t *ctx, const tls13_key_share_entry_t *peer,
                                          uint8_t *output)
 {
@@ -233,6 +324,13 @@ noxtls_return_t tls13_hqc_server_encaps(tls13_context_t *ctx, const tls13_key_sh
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Handle TLS 1.3 HQC client Decapsulate.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] peer Peer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t tls13_hqc_client_decaps(tls13_context_t *ctx, const tls13_key_share_entry_t *peer)
 {
     const tls13_hqc_group_t *group = NULL;

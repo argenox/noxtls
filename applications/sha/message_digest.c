@@ -23,6 +23,9 @@ extern "C"
 {
 #endif
 
+/* MUST be the FIRST #include: app-local noxtls_config.h (project policy) */
+#include "noxtls_config.h"
+
 /* Standard Includes */
 #include <stdint.h>
 #include <stdio.h>
@@ -86,16 +89,14 @@ message_digest_handlers_t md_handlers[] = {
 
 /**
  * @brief Print the digest usage
- * 
- * @return void
+ *
  */
 void print_digest_usage()
 {    
     printf("\nSupported Digests\n\n");
 
     int i = 0;
-    for(i = 0; i < sizeof(md_handlers) / sizeof(md_handlers[0]); i++)
-    {
+    for(i = 0; i < sizeof(md_handlers) / sizeof(md_handlers[0]); i++) {
         printf("%s  \t\t\t\n", md_handlers[i].algo);
     }
 
@@ -124,10 +125,8 @@ int message_digest(int argc, uint8_t ** argv)
     int (* function_handler)(const uint8_t * data, uint32_t len) = NULL;
 
     int i = 0;
-    for(i = 0; i < sizeof(md_handlers) / sizeof(md_handlers[0]); i++)
-    {
-        if(strncasecmp(argv[0], md_handlers[i].algo, noxtls_u8_strlen(md_handlers[i].algo)) == 0)
-        {
+    for(i = 0; i < sizeof(md_handlers) / sizeof(md_handlers[0]); i++) {
+        if(strncasecmp(argv[0], md_handlers[i].algo, noxtls_u8_strlen(md_handlers[i].algo)) == 0) {
             function_handler = md_handlers[i].handler;
             break;
         }
@@ -148,28 +147,24 @@ int message_digest(int argc, uint8_t ** argv)
             debug_lvl = 1;
             printf("Debug LVL = %d\n", debug_lvl);
             arg_idx++;
-        }
-        else if(noxtls_u8_strcmp(argv[arg_idx], "-h") == 0) {
+        } else if(noxtls_u8_strcmp(argv[arg_idx], "-h") == 0) {
             type = INPUT_DATA_TYPE_HEX;
             arg_idx++;
-        }
-        else if(noxtls_u8_strcmp(argv[arg_idx], "-f") == 0) {
+        } else if(noxtls_u8_strcmp(argv[arg_idx], "-f") == 0) {
             if(arg_idx + 1 >= argc) {
                 printf("Error: -f option requires an input file path\n");
                 return -1;
             }
             input_file_path = argv[arg_idx + 1];
             arg_idx += 2;
-        }
-        else if(noxtls_u8_strcmp(argv[arg_idx], "-o") == 0) {
+        } else if(noxtls_u8_strcmp(argv[arg_idx], "-o") == 0) {
             if(arg_idx + 1 >= argc) {
                 printf("Error: -o option requires an output file path\n");
                 return -1;
             }
             output_file_path = argv[arg_idx + 1];
             arg_idx += 2;
-        }
-        else if(noxtls_u8_strcmp(argv[arg_idx], "-s") == 0) {
+        } else if(noxtls_u8_strcmp(argv[arg_idx], "-s") == 0) {
             if(arg_idx + 1 >= argc) {
                 printf("Error: -s option requires an offset value\n");
                 return -1;
@@ -179,8 +174,7 @@ int message_digest(int argc, uint8_t ** argv)
                 return -1;
             }
             arg_idx += 2;
-        }
-        else {
+        } else {
             printf("Error: unknown option '%s'\n", argv[arg_idx]);
             return -1;
         }
@@ -250,8 +244,7 @@ int message_digest(int argc, uint8_t ** argv)
         return -1;
     }
 
-    if(type == INPUT_DATA_TYPE_STRING)
-    {
+    if(type == INPUT_DATA_TYPE_STRING) {
         int j = 0;
         size_t total_str_len = 0;
 
@@ -262,8 +255,7 @@ int message_digest(int argc, uint8_t ** argv)
         }
         memset(data_buffer, 0, 4096 * sizeof(uint8_t));
 
-        for(j = data_start_idx; j <= (argc - 1); j++)
-        {
+        for(j = data_start_idx; j <= (argc - 1); j++) {
             size_t str_len = noxtls_u8_strlen(argv[j]); /* Space */
 
             memcpy(&data_buffer[total_str_len], argv[j], str_len);
@@ -281,8 +273,7 @@ int message_digest(int argc, uint8_t ** argv)
             return -1;
         }
         data_length = (uint32_t)total_str_len;
-    }
-    else
+    } else
     {
         size_t hex_len = noxtls_u8_strlen(argv[data_start_idx]);
         int parsed_len;
@@ -314,8 +305,9 @@ int message_digest(int argc, uint8_t ** argv)
 }
 
 /**
+ * @internal
  * @brief Parse the offset value
- * 
+ *
  * @param[in] value The value to parse the offset value from
  * @param[out] offset The offset to parse the offset value into
  * @return The return value
@@ -340,8 +332,9 @@ static int parse_offset_value(const uint8_t * value, size_t * offset)
 }
 
 /**
+ * @internal
  * @brief Read the binary file
- * 
+ *
  * @param[in] path The path to read the binary file from
  * @param[out] buffer The buffer to read the binary file into
  * @param[out] length The length of the buffer to read the binary file into
@@ -400,8 +393,9 @@ static int read_binary_file(const uint8_t * path, uint8_t ** buffer, size_t * le
 }
 
 /**
+ * @internal
  * @brief Write the text file
- * 
+ *
  * @param[in] path The path to write the text file to
  * @param[in] text The text to write to the text file
  * @return The return value
@@ -429,8 +423,9 @@ static int write_text_file(const uint8_t * path, const uint8_t * text)
 }
 
 /**
+ * @internal
  * @brief Convert bytes to hex
- * 
+ *
  * @param[in] bytes The bytes to convert to hex
  * @param[in] bytes_len The length of the bytes to convert to hex
  * @param[out] hex_out The hex output
@@ -462,8 +457,9 @@ static int bytes_to_hex(const uint8_t * bytes, uint32_t bytes_len, uint8_t ** he
 }
 
 /**
+ * @internal
  * @brief Compute the digest for the algorithm
- * 
+ *
  * @param[in] algorithm The algorithm to compute the digest for
  * @param[in] data The data to compute the digest for
  * @param[in] len The length of the data to compute the digest for
@@ -488,11 +484,17 @@ static int compute_digest_for_algorithm(
         noxtls_sha_ctx_t ctx;
         noxtls_md5_set_debug(debug_lvl);
         rc = noxtls_md5_init(&ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_md5_update(&ctx, data, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_md5_finish(&ctx, digest);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         *digest_len = HASH_MD5_OUT_LEN;
         return 0;
     }
@@ -501,11 +503,17 @@ static int compute_digest_for_algorithm(
         noxtls_sha_ctx_t ctx;
         noxtls_sha1_set_debug(debug_lvl);
         rc = noxtls_sha1_init(&ctx, NOXTLS_HASH_SHA1);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha1_update(&ctx, data, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha1_finish(&ctx, digest);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         *digest_len = HASH_SHA1_OUT_LEN;
         return 0;
     }
@@ -514,11 +522,17 @@ static int compute_digest_for_algorithm(
         noxtls_sha_ctx_t ctx;
         noxtls_sha256_set_debug(debug_lvl);
         rc = noxtls_sha256_init(&ctx, NOXTLS_HASH_SHA_256);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha256_update(&ctx, data, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha256_finish(&ctx, digest);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         *digest_len = HASH_SHA256_OUT_LEN;
         return 0;
     }
@@ -527,11 +541,17 @@ static int compute_digest_for_algorithm(
         noxtls_sha512_ctx_t ctx;
         noxtls_sha512_set_debug(debug_lvl);
         rc = noxtls_sha512_init(&ctx, NOXTLS_HASH_SHA_512);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha512_update(&ctx, data, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         rc = noxtls_sha512_finish(&ctx, digest);
-        if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return -1;
+        }
         *digest_len = HASH_SHA512_OUT_LEN;
         return 0;
     }

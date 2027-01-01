@@ -23,6 +23,10 @@
 #ifndef NOXTLS_FFDHE_PARAMS_GENERATED_H
 #define NOXTLS_FFDHE_PARAMS_GENERATED_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Data definitions included once from noxtls_ffdhe_params.c (not a public API header). */
 
 /* ffdhe6144 p: 768 bytes, RFC 7919 Appendix A.4 */
@@ -340,5 +344,9 @@ const uint8_t noxtls_ffdhe_g_8192[1024] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x02,
 };
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_FFDHE_PARAMS_GENERATED_H */

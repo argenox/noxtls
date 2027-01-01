@@ -25,6 +25,10 @@
 #ifndef AES_DEBUG_H_
 #define AES_DEBUG_H_
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Standard Includes */
 #include <stdint.h>
 
@@ -36,4 +40,11 @@
  * @return None.
  */
 void noxtls_print_state(uint32_t cur_round, const uint8_t state[4][4], const uint8_t * prefix);
+/** @} */
+
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* AES_DEBUG_H_ */

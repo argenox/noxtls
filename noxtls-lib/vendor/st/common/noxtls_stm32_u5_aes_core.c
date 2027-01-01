@@ -25,6 +25,14 @@
 
 #if !defined(NOXTLS_STM32_U5_HAS_AES)
 
+/**
+ * @brief Stm32 u5 aes encrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_aes_encrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -37,6 +45,14 @@ noxtls_return_t noxtls_stm32_u5_aes_encrypt_block(const uint8_t *key,
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief Stm32 u5 aes decrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_aes_decrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -49,6 +65,19 @@ noxtls_return_t noxtls_stm32_u5_aes_decrypt_block(const uint8_t *key,
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief Stm32 u5 gcm encrypt.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param plaintext Parameter plaintext.
+ * @param plaintext_len Parameter plaintext_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param tag Parameter tag.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_gcm_encrypt(const uint8_t *key,
                                              noxtls_aes_type_t type,
                                              const uint8_t nonce[12],
@@ -71,6 +100,19 @@ noxtls_return_t noxtls_stm32_u5_gcm_encrypt(const uint8_t *key,
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief Stm32 u5 gcm decrypt.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param ciphertext_len Parameter ciphertext_len.
+ * @param tag Parameter tag.
+ * @param plaintext Parameter plaintext.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_gcm_decrypt(const uint8_t *key,
                                              noxtls_aes_type_t type,
                                              const uint8_t nonce[12],
@@ -158,6 +200,11 @@ static volatile uint32_t s_u5_aes_busy;
 #define NOXTLS_U5_ALLOW_SECURE_ALIAS 0
 #endif
 
+/**
+ * @brief U5 aes try lock.
+ * @internal
+ * @return Operation result or status value.
+ */
 static int noxtls_u5_aes_try_lock(void)
 {
 #if defined(__GNUC__) || defined(__clang__)
@@ -171,6 +218,10 @@ static int noxtls_u5_aes_try_lock(void)
 #endif
 }
 
+/**
+ * @brief U5 aes unlock.
+ * @internal
+ */
 static void noxtls_u5_aes_unlock(void)
 {
 #if defined(__GNUC__) || defined(__clang__)
@@ -180,6 +231,12 @@ static void noxtls_u5_aes_unlock(void)
 #endif
 }
 
+/**
+ * @brief U5 load be32.
+ * @internal
+ * @param src Parameter src.
+ * @return Operation result or status value.
+ */
 static uint32_t noxtls_u5_load_be32(const uint8_t *src)
 {
     return ((uint32_t)src[0] << 24) |
@@ -188,6 +245,12 @@ static uint32_t noxtls_u5_load_be32(const uint8_t *src)
            ((uint32_t)src[3]);
 }
 
+/**
+ * @brief U5 load le32.
+ * @internal
+ * @param src Parameter src.
+ * @return Operation result or status value.
+ */
 static uint32_t noxtls_u5_load_le32(const uint8_t *src)
 {
     return ((uint32_t)src[0]) |
@@ -196,6 +259,12 @@ static uint32_t noxtls_u5_load_le32(const uint8_t *src)
            ((uint32_t)src[3] << 24);
 }
 
+/**
+ * @brief U5 store le32.
+ * @internal
+ * @param dst Parameter dst.
+ * @param val Parameter val.
+ */
 static void noxtls_u5_store_le32(uint8_t *dst, uint32_t val)
 {
     dst[0] = (uint8_t)val;
@@ -205,6 +274,11 @@ static void noxtls_u5_store_le32(uint8_t *dst, uint32_t val)
 }
 
 #if NOXTLS_U5_ALLOW_SECURE_ALIAS
+/**
+ * @brief U5 tzen enabled.
+ * @internal
+ * @return Operation result or status value.
+ */
 static int noxtls_u5_tzen_enabled(void)
 {
     uint32_t optr = NOXTLS_U5_REG32(NOXTLS_U5_FLASH_OPTR_NS);
@@ -216,6 +290,11 @@ static int noxtls_u5_tzen_enabled(void)
 }
 #endif
 
+/**
+ * @brief U5 rcc enable aes.
+ * @internal
+ * @param rcc_base Parameter rcc_base.
+ */
 static void noxtls_u5_rcc_enable_aes(uintptr_t rcc_base)
 {
     volatile uint32_t readback;
@@ -231,6 +310,12 @@ static void noxtls_u5_rcc_enable_aes(uintptr_t rcc_base)
     (void)readback;
 }
 
+/**
+ * @brief U5 aes probe base.
+ * @internal
+ * @param aes_base Parameter aes_base.
+ * @return Operation result or status value.
+ */
 static int noxtls_u5_aes_probe_base(uintptr_t aes_base)
 {
     uint32_t cr;
@@ -245,6 +330,10 @@ static int noxtls_u5_aes_probe_base(uintptr_t aes_base)
     return ((cr & NOXTLS_U5_AES_CR_KEYSIZE_256) != 0u) ? 1 : 0;
 }
 
+/**
+ * @brief U5 aes enable clock.
+ * @internal
+ */
 static void noxtls_u5_aes_enable_clock(void)
 {
     if(g_aes_ready != 0u) {
@@ -286,6 +375,11 @@ static void noxtls_u5_aes_enable_clock(void)
     g_aes_ready = 1u;
 }
 
+/**
+ * @brief U5 wait ccf.
+ * @internal
+ * @return Operation result or status value.
+ */
 static int noxtls_u5_wait_ccf(void)
 {
     uint32_t i;
@@ -298,6 +392,11 @@ static int noxtls_u5_wait_ccf(void)
     return 0;
 }
 
+/**
+ * @brief U5 wait keyvalid.
+ * @internal
+ * @return Operation result or status value.
+ */
 static int noxtls_u5_wait_keyvalid(void)
 {
     uint32_t i;
@@ -310,11 +409,20 @@ static int noxtls_u5_wait_keyvalid(void)
     return 0;
 }
 
+/**
+ * @brief U5 clear ccf.
+ * @internal
+ */
 static void noxtls_u5_clear_ccf(void)
 {
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_ICR_OFF) = NOXTLS_U5_AES_ICR_CCF;
 }
 
+/**
+ * @brief U5 set gcmpH.
+ * @internal
+ * @param phase Parameter phase.
+ */
 static void noxtls_u5_set_gcmpH(uint32_t phase)
 {
     uint32_t cr = NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF);
@@ -344,6 +452,13 @@ static void noxtls_u5_clear_key_regs(void)
     NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF) = 0u;
 }
 
+/**
+ * @brief U5 load key.
+ * @internal
+ * @param key Parameter key.
+ * @param key_bytes Parameter key_bytes.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_u5_load_key(const uint8_t *key, uint32_t key_bytes)
 {
     uint32_t cr = NOXTLS_U5_REG32(g_aes_base + NOXTLS_U5_AES_CR_OFF);
@@ -376,6 +491,11 @@ static noxtls_return_t noxtls_u5_load_key(const uint8_t *key, uint32_t key_bytes
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief U5 write block le.
+ * @internal
+ * @param block Parameter block.
+ */
 static void noxtls_u5_write_block_le(const uint8_t *block)
 {
     uint32_t i;
@@ -385,6 +505,12 @@ static void noxtls_u5_write_block_le(const uint8_t *block)
     }
 }
 
+/**
+ * @brief U5 read block le.
+ * @internal
+ * @param block Parameter block.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_u5_read_block_le(uint8_t *block)
 {
     uint32_t i;
@@ -401,6 +527,16 @@ static noxtls_return_t noxtls_u5_read_block_le(uint8_t *block)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief U5 aes process block.
+ * @internal
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @param decrypt Parameter decrypt.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_u5_aes_process_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -594,6 +730,14 @@ fail_hw:
     return rc;
 }
 
+/**
+ * @brief Stm32 u5 aes encrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_aes_encrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -602,6 +746,14 @@ noxtls_return_t noxtls_stm32_u5_aes_encrypt_block(const uint8_t *key,
     return noxtls_u5_aes_process_block(key, data, output, type, 0);
 }
 
+/**
+ * @brief Stm32 u5 aes decrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_aes_decrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -610,6 +762,19 @@ noxtls_return_t noxtls_stm32_u5_aes_decrypt_block(const uint8_t *key,
     return noxtls_u5_aes_process_block(key, data, output, type, 1);
 }
 
+/**
+ * @brief Stm32 u5 gcm encrypt.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param plaintext Parameter plaintext.
+ * @param plaintext_len Parameter plaintext_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param tag Parameter tag.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_gcm_encrypt(const uint8_t *key,
                                              noxtls_aes_type_t type,
                                              const uint8_t nonce[12],
@@ -624,6 +789,19 @@ noxtls_return_t noxtls_stm32_u5_gcm_encrypt(const uint8_t *key,
                                  plaintext_len, ciphertext, tag, 0);
 }
 
+/**
+ * @brief Stm32 u5 gcm decrypt.
+ * @param key Parameter key.
+ * @param type Parameter type.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param ciphertext Parameter ciphertext.
+ * @param ciphertext_len Parameter ciphertext_len.
+ * @param tag Parameter tag.
+ * @param plaintext Parameter plaintext.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32_u5_gcm_decrypt(const uint8_t *key,
                                              noxtls_aes_type_t type,
                                              const uint8_t nonce[12],

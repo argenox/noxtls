@@ -46,6 +46,12 @@ static struct {
     uint8_t data[NOXTLS_EFR32_TRNG_CHUNK];      /**< Random bytes. */
 } s_noxtls_efr32_trng;
 
+/**
+ * @brief Efr32 se trng fill.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_trng_fill(uint8_t *buf, uint32_t len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;

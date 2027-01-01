@@ -329,6 +329,10 @@ static int t_mtls_untrusted_client(void)
  * DTLS 1.3 PSK servers that issue none) the server sends no NewSessionTicket. */
 #define LB_SERVER_TICKETS (NOXTLS_TLS13_PSK_TICKET_STORE_MAX > 0U)
 
+/** 0-RTT opt-in of the server that issues the next first_connection() ticket (0 = none). A
+ *  0-RTT capable ticket must come from a server that accepts early data. */
+static uint32_t s_issuer_early_data = 0U;
+
 /** Full handshake that leaves a resumption ticket in *session. */
 static int first_connection(noxtls_tls13_session_t *session, const uint16_t *suite)
 {
@@ -341,6 +345,9 @@ static int first_connection(noxtls_tls13_session_t *session, const uint16_t *sui
         cfg_suite(&cfg, suite);
     }
     LB_RUN(lb_pair_init(&pair, &cfg));
+    if(s_issuer_early_data != 0U) {
+        LB_CHECK_OK(noxtls_tls13_set_max_early_data_size(pair.server.t13, s_issuer_early_data));
+    }
     LB_RUN(lb_pair_handshake(&pair));
     LB_CHECK_EQ(lb_field_tls13_psk_in_use(pair.client.t13), 0);
     /* The client processes NewSessionTicket while reading application data. */
@@ -414,6 +421,45 @@ static int t_resumption_wrong_session(void)
     return lb_expect_no_leak(base, "wrong session");
 }
 
+/* Issue #118: tickets longer than 32 bytes are stored, exported and offered. */
+static int t_resumption_long_ticket(void)
+{
+    static noxtls_tls13_session_t session;
+    static noxtls_tls13_session_t copy;
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    size_t base = lb_alloc_live_bytes();
+
+#if !LB_SERVER_TICKETS
+    return LB_SKIP;
+#endif
+
+    LB_RUN(lb_trust_ec_root());
+    LB_RUN(first_connection(&session, NULL));
+    /* A ticket of the largest size: this server cannot open it, the ClientHello must still
+     * carry it and the handshake must fall back to a full one. */
+    lb_fill_pattern(session.ticket_identity, (uint32_t)sizeof(session.ticket_identity), 118U);
+    session.ticket_identity_len = (uint16_t)sizeof(session.ticket_identity);
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    cfg.tls13_session = &session;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(noxtls_tls13_session_export(pair.client.t13, &copy));
+    LB_CHECK_EQ(copy.ticket_identity_len, session.ticket_identity_len);
+    LB_CHECK(memcmp(copy.ticket_identity, session.ticket_identity, sizeof(copy.ticket_identity)) == 0);
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_CHECK_EQ(lb_field_tls13_psk_in_use(pair.server.t13), 0);
+    LB_RUN(small_exchange(&pair));
+    lb_pair_free(&pair);
+
+    session.ticket_identity_len = (uint16_t)(sizeof(session.ticket_identity) + 1U);
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_EQ(noxtls_tls13_session_import(pair.client.t13, &session), NOXTLS_RETURN_INVALID_PARAM);
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return lb_expect_no_leak(base, "long ticket");
+}
+
 static int t_early_data(void)
 {
     noxtls_tls13_session_t session;
@@ -430,6 +476,7 @@ static int t_early_data(void)
 #endif
 
     LB_RUN(lb_trust_ec_root());
+    s_issuer_early_data = 16384U;
     LB_RUN(first_connection(&session, NULL));
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
@@ -483,6 +530,7 @@ static int t_early_data_multi_record(void)
 
     lb_fill_pattern(early, (uint32_t)sizeof(early), 77U);
     LB_RUN(lb_trust_ec_root());
+    s_issuer_early_data = 16384U;
     LB_RUN(first_connection(&session, NULL));
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
@@ -838,6 +886,7 @@ static const lb_test_case_t k_cases[] = {
     { "tls13_mtls_untrusted_client", t_mtls_untrusted_client },
     { "tls13_resumption_ticket", t_resumption_ticket },
     { "tls13_resumption_bad_ticket", t_resumption_wrong_session },
+    { "tls13_resumption_long_ticket", t_resumption_long_ticket },
     { "tls13_early_data", t_early_data },
     { "tls13_early_data_multi_record", t_early_data_multi_record },
     { "tls13_key_update", t_key_update },

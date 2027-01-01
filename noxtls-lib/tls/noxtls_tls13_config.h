@@ -20,6 +20,10 @@
 #ifndef NOXTLS_TLS13_CONFIG_H_
 #define NOXTLS_TLS13_CONFIG_H_
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Accept certificate-based peer authentication in TLS 1.3 and DTLS 1.3.
  *
@@ -63,6 +67,25 @@
  */
 #ifndef NOXTLS_DTLS13_INTEGRITY_LIMIT_CCM_8
 #define NOXTLS_DTLS13_INTEGRITY_LIMIT_CCM_8 ((uint64_t)1U << 7U)
+#endif
+
+/**
+ * @brief Lower cap on the TLS 1.3 / DTLS 1.3 AEAD records per key.
+ *
+ * 0 (default) uses the limits of RFC 8446 Section 5.5 / RFC 9147 Section 4.5.3. A non-zero
+ * value can only lower them. A KeyUpdate is sent automatically one sixteenth of the limit
+ * (at most 65536 records) before it, so a small value exercises that path in tests. The cap
+ * applies to records received as well as sent. Do not set it below 8.
+ */
+#ifndef NOXTLS_TLS13_AEAD_RECORD_LIMIT
+#define NOXTLS_TLS13_AEAD_RECORD_LIMIT 0U
+#endif
+
+/** Largest number of records before the AEAD limit at which the automatic KeyUpdate is sent. */
+#define NOXTLS_TLS13_KEY_UPDATE_MARGIN_MAX 65536U
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* NOXTLS_TLS13_CONFIG_H_ */

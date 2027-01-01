@@ -163,7 +163,9 @@ void sc25519_muladd(uint8_t *out_le,
     }
     for(i = 0U; i < NOXTLS_ED25519_FE25519_BYTES; i++) {
         for(j = 0U; j < NOXTLS_ED25519_FE25519_BYTES; j++) {
-            x[i + j] += (int64_t)((uint32_t)a_le[i] * (uint32_t)b_le[j]);
+            uint32_t product = (uint32_t)a_le[i] * (uint32_t)b_le[j];
+
+            x[i + j] += (int64_t)product;
         }
     }
     sc25519_mod_l(out_le, x);

@@ -87,23 +87,20 @@ int noxtls_hex_string_to_bytes(const uint8_t * string, uint8_t * out_buf, size_t
     }
 
     /* Require buffer large enough for(string length / 2) bytes */
-    if(out_length < (str_len >> 1U))
-    {
+    if(out_length < (str_len >> 1U)) {
         return -2;
     }
 
     /* Reject any non-hex character before writing output, so a malformed key
      * or IV can never decode to (partly) zero bytes. */
-    for(i = 0U; i < str_len; i += 1U)
-    {
+    for(i = 0U; i < str_len; i += 1U) {
         if(noxtls_hex_nibble(string[i]) > 0x0FU) {
             return -5;
         }
     }
 
     /* Parse two hex chars at a time into one byte */
-    for(i = 0U; i < str_len; i += (size_t)HEX_STRING_STRIDE)
-    {
+    for(i = 0U; i < str_len; i += (size_t)HEX_STRING_STRIDE) {
         uint8_t hi = noxtls_hex_nibble(string[i]);
         uint8_t lo = noxtls_hex_nibble(string[i + 1U]);
         out_buf[j] = (uint8_t)((hi << 4) | lo);
@@ -153,8 +150,7 @@ void noxtls_print_data(const uint8_t * data, size_t len)
         return;
     }
 
-    for(i = 0U; i < len; i += 1U)
-    {
+    for(i = 0U; i < len; i += 1U) {
         (void)noxtls_debug_printf((const uint8_t *)"%X", data[i]);
     }
     (void)noxtls_debug_printf((const uint8_t *)"\n");

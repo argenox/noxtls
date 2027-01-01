@@ -68,7 +68,7 @@ int32_t noxtls_bn_cmp(const uint8_t *a, const uint8_t *b, uint32_t len)
 /* Check if big integer is zero */
 /**
  * @brief Check if big integer is zero
- * 
+ *
  * @param a Big integer
  * @param len Length of the big integer
  * @return int 1 if the big integer is zero, 0 otherwise
@@ -76,16 +76,15 @@ int32_t noxtls_bn_cmp(const uint8_t *a, const uint8_t *b, uint32_t len)
 int32_t noxtls_bn_is_zero(const uint8_t *a, uint32_t len)
 {
     uint32_t i = 0U;
+    uint32_t acc = 0U;
 
     if((a == NULL) || (len == 0U)) {
         return 0; /* not zero on invalid params */
     }
     for(i = 0U; i < len; i += 1U) {
-        if(a[i] != 0U) {
-            return 0;
-        }
+        acc |= (uint32_t)a[i];
     }
-    return 1;
+    return (int32_t)((((acc | (0U - acc)) >> 31U) ^ 1U) & 1U);
 }
 
 /* Check if big integer is one */
@@ -99,19 +98,16 @@ int32_t noxtls_bn_is_zero(const uint8_t *a, uint32_t len)
 int32_t noxtls_bn_is_one(const uint8_t *a, uint32_t len)
 {
     uint32_t i = 0U;
+    uint32_t diff = 0U;
 
     if((a == NULL) || (len == 0U)) {
         return 0;
     }
-    if(a[len - 1U] != 1U) {
-        return 0;
-    }
+    diff = (uint32_t)a[len - 1U] ^ 1U;
     for(i = 0U; i < (len - 1U); i += 1U) {
-        if(a[i] != 0U) {
-            return 0;
-        }
+        diff |= (uint32_t)a[i];
     }
-    return 1;
+    return (int32_t)((((diff | (0U - diff)) >> 31U) ^ 1U) & 1U);
 }
 
 /* Set big integer to zero */
@@ -120,6 +116,7 @@ int32_t noxtls_bn_is_one(const uint8_t *a, uint32_t len)
  * @internal
  * @param a Big integer
  * @param len Length of the big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_zero(uint8_t *a, uint32_t len)
 {
@@ -139,6 +136,7 @@ noxtls_return_t noxtls_bn_zero(uint8_t *a, uint32_t len)
  * @internal
  * @param a Big integer
  * @param len Length of the big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_one(uint8_t *a, uint32_t len)
 {
@@ -160,6 +158,7 @@ noxtls_return_t noxtls_bn_one(uint8_t *a, uint32_t len)
  * @param dst Destination big integer
  * @param src Source big integer
  * @param len Length of the big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
@@ -184,6 +183,7 @@ noxtls_return_t noxtls_bn_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
  * @param a First big integer
  * @param b Second big integer
  * @param len Length of the big integers
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_add(uint8_t *result, const uint8_t *a, const uint8_t *b, uint32_t len)
 {
@@ -216,6 +216,7 @@ noxtls_return_t noxtls_bn_add(uint8_t *result, const uint8_t *a, const uint8_t *
  * @param a First big integer
  * @param b Second big integer
  * @param len Length of the big integers
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_sub(uint8_t *result, const uint8_t *a, const uint8_t *b, uint32_t len)
 {
@@ -241,23 +242,50 @@ noxtls_return_t noxtls_bn_sub(uint8_t *result, const uint8_t *a, const uint8_t *
     return NOXTLS_RETURN_SUCCESS;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BN_NOINLINE __attribute__((noinline))
+#else
+#define BN_NOINLINE
+#endif
+
+#if (!defined(NOXTLS_BN_MONT_LIMB64) || (NOXTLS_BN_MONT_LIMB64 == 0)) && \
+    (!defined(NOXTLS_BN_UMAAL) || (NOXTLS_BN_UMAAL != 0)) && \
+    (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__arm__) && defined(__thumb2__) && defined(__ARM_FEATURE_DSP)
+static BN_NOINLINE void bn_umaal_mul4_arm(uint32_t *t, const uint32_t *a,
+                                          const uint32_t *b, uint32_t n);
+static BN_NOINLINE void bn_umaal_addmul4_arm(uint32_t *t, const uint32_t *a,
+                                             const uint32_t *b, uint32_t n);
+#define BN_MUL_HAS_ARM_UMAAL 1
+#else
+#define BN_MUL_HAS_ARM_UMAAL 0
+#endif
+
 /**
  * @brief Multiply-add with carry: r[0..n-1] += s[0..n-1] * d + carry_in.
  * @internal
  *
- * Output carry is stored in @p c. Uses 64-bit intermediates.
+ * Output carry is stored in @p c. Uses UMAAL on Arm DSP cores and 64-bit intermediates elsewhere.
  *
  * @param[in] s Source limb array
  * @param[in] n Number of limbs
  * @param[in] d Multiplier limb
  * @param[in,out] r Destination limb array
  * @param[in,out] c Carry in/out
- * @return void
  */
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): legacy limb helper signature mirrors mbedTLS-style call sites. */
 static void bn_muladd_hlp(const uint32_t *s, uint32_t n, uint32_t d, uint32_t *r, uint32_t *c)
 {
     uint32_t i = 0U;
+#if BN_MUL_HAS_ARM_UMAAL
+    uint32_t carry = *c;
+    for(i = 0U; i < n; i += 1U) {
+        uint32_t w = r[i];
+        __asm__("umaal %0, %1, %2, %3" : "+r"(w), "+r"(carry) : "r"(s[i]), "r"(d));
+        r[i] = w;
+    }
+    *c = carry;
+#else
     uint64_t carry = (uint64_t)*c;
     for(i = 0U; i < n; i += 1U) {
         uint64_t t = ((uint64_t)s[i] * (uint64_t)d) + (uint64_t)r[i] + carry;
@@ -265,18 +293,13 @@ static void bn_muladd_hlp(const uint32_t *s, uint32_t n, uint32_t d, uint32_t *r
         carry = (uint32_t)(t >> 32U);
     }
     *c = (uint32_t)carry;
+#endif
 }
 
 /* Forward declarations for limb/byte conversion (defined in "32-bit limb helpers" below). */
 static void bn_bytes_to_limbs_le(uint32_t *limbs, uint32_t limb_len, const uint8_t *bytes, uint32_t byte_len);
 static void bn_limbs_to_bytes_be(uint8_t *out, uint32_t out_len, const uint32_t *limbs, uint32_t limb_len);
 static noxtls_return_t bn_sub_inplace(uint8_t *a, const uint8_t *b, uint32_t len);
-
-#if defined(__GNUC__) || defined(__clang__)
-#define BN_NOINLINE __attribute__((noinline))
-#else
-#define BN_NOINLINE
-#endif
 
 /* Largest operand (in 32-bit limbs) multiplied without heap scratch: 17 limbs = 68 bytes. */
 #define BN_MUL_STACK_LIMBS 17U
@@ -293,6 +316,7 @@ static noxtls_return_t bn_sub_inplace(uint8_t *a, const uint8_t *b, uint32_t len
  * @param a_len Length of the first big integer
  * @param b Second big integer (big-endian)
  * @param b_len Length of the second big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_mul(uint8_t *result, const uint8_t *a, uint32_t a_len, const uint8_t *b, uint32_t b_len)
 {
@@ -365,9 +389,15 @@ noxtls_return_t noxtls_bn_mul(uint8_t *result, const uint8_t *a, uint32_t a_len,
     r_limbs = (uint32_t*)NOXTLS_CALLOC(n_limbs_r, sizeof(uint32_t));
     if((a_limbs == NULL) || (b_limbs == NULL) || (r_limbs == NULL)) {
         (void)noxtls_debug_printf((const uint8_t *)"ERROR: noxtls_bn_mul: Memory allocation failed!\n");
-        if(a_limbs != NULL) { (void)noxtls_free(a_limbs); }
-        if(b_limbs != NULL) { (void)noxtls_free(b_limbs); }
-        if(r_limbs != NULL) { (void)noxtls_free(r_limbs); }
+        if(a_limbs != NULL) {
+            (void)noxtls_free(a_limbs);
+        }
+        if(b_limbs != NULL) {
+            (void)noxtls_free(b_limbs);
+        }
+        if(r_limbs != NULL) {
+            (void)noxtls_free(r_limbs);
+        }
         noxtls_secure_zero((result), (size_t)(result_len));
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
     }
@@ -376,11 +406,32 @@ noxtls_return_t noxtls_bn_mul(uint8_t *result, const uint8_t *a, uint32_t a_len,
     bn_bytes_to_limbs_le(b_limbs, n_limbs_b, b, b_len);
 
     /* For each limb of b: r[i..] += a[0..] * b[i]. */
+#if BN_MUL_HAS_ARM_UMAAL
+    if(n_limbs_b >= 4U) {
+        bn_umaal_mul4_arm(r_limbs, a_limbs, b_limbs, n_limbs_a);
+        for(i = 4U; (i + 3U) < n_limbs_b; i += 4U) {
+            bn_umaal_addmul4_arm(&r_limbs[i], a_limbs, &b_limbs[i], n_limbs_a);
+        }
+        while(i < n_limbs_b) {
+            carry = 0U;
+            bn_muladd_hlp(a_limbs, n_limbs_a, b_limbs[i], &r_limbs[i], &carry);
+            r_limbs[i + n_limbs_a] = carry;
+            i += 1U;
+        }
+    } else {
+        for(i = 0U; i < n_limbs_b; i += 1U) {
+            carry = 0U;
+            bn_muladd_hlp(a_limbs, n_limbs_a, b_limbs[i], &r_limbs[i], &carry);
+            r_limbs[i + n_limbs_a] = carry;
+        }
+    }
+#else
     for(i = 0U; i < n_limbs_b; i += 1U) {
         carry = 0U;
         bn_muladd_hlp(a_limbs, n_limbs_a, b_limbs[i], &r_limbs[i], &carry);
         r_limbs[i + n_limbs_a] = carry;
     }
+#endif
 
     bn_limbs_to_bytes_be(result, result_len, r_limbs, n_limbs_r);
 
@@ -393,9 +444,10 @@ noxtls_return_t noxtls_bn_mul(uint8_t *result, const uint8_t *a, uint32_t a_len,
 
 /**
  * @brief Right shift big integer by one bit (divide by 2)
- * 
+ *
  * @param a Big integer
  * @param len Length of the big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_rshift1(uint8_t *a, uint32_t len)
 {
@@ -420,8 +472,9 @@ noxtls_return_t noxtls_bn_rshift1(uint8_t *a, uint32_t len)
 
 /* ---- Modular reduction helpers (big-endian) ---- */
 /**
+ * @internal
  * @brief Strip leading zeros from a big integer
- * 
+ *
  * @param a Big integer
  * @param len Length of the big integer
  * @return const uint8_t* Pointer to the big integer
@@ -440,8 +493,9 @@ static const uint8_t *bn_strip_leading_zeros(const uint8_t *a, uint32_t *len)
 }
 
 /**
+ * @internal
  * @brief Copy a big integer
- * 
+ *
  * @param dst Destination big integer
  * @param dst_len Length of the destination big integer
  * @param src Source big integer
@@ -480,7 +534,6 @@ static noxtls_return_t bn_copy_aligned(uint8_t *dst, uint32_t dst_len, const uin
  * @param[in] limb_len Capacity of @p limbs in 32-bit words
  * @param[in] bytes Input byte array (big-endian)
  * @param[in] byte_len Input length in bytes
- * @return void
  */
 static void bn_bytes_to_limbs_le(uint32_t *limbs, uint32_t limb_len, const uint8_t *bytes, uint32_t byte_len)
 {
@@ -515,7 +568,6 @@ static void bn_bytes_to_limbs_le(uint32_t *limbs, uint32_t limb_len, const uint8
  * @param[in] out_len Output buffer length in bytes
  * @param[in] limbs Input limb array (little-endian)
  * @param[in] limb_len Number of input limbs
- * @return void
  */
 static void bn_limbs_to_bytes_be(uint8_t *out, uint32_t out_len, const uint32_t *limbs, uint32_t limb_len)
 {
@@ -573,7 +625,6 @@ static int bn_ge_limbs(const uint32_t *a, const uint32_t *b, uint32_t limb_len)
  * @param[in,out] a Minuend limb array (updated in place)
  * @param[in] b Subtrahend limb array
  * @param[in] limb_len Number of limbs
- * @return void
  */
 static void bn_sub_limbs(uint32_t *a, const uint32_t *b, uint32_t limb_len)
 {
@@ -631,7 +682,6 @@ static int bn_sub_limbs_borrow(uint32_t *a, const uint32_t *b, uint32_t n)
  *
  * @param[in,out] a Limb array
  * @param[in] limb_len Number of limbs
- * @return void
  */
 static void bn_lshift1_limbs(uint32_t *a, uint32_t limb_len)
 {
@@ -658,8 +708,13 @@ static uint32_t bn_clz(uint32_t x)
 {
     uint32_t v = x;
     uint32_t c = 0U;
-    if(v == 0U) { return 32U; }
-    while((v & 0x80000000U) == 0U) { c += 1U; v <<= 1U; }
+    if(v == 0U) {
+        return 32U;
+    }
+    while((v & 0x80000000U) == 0U) {
+        c += 1U;
+        v <<= 1U;
+    }
     return c;
 }
 
@@ -670,13 +725,16 @@ static uint32_t bn_clz(uint32_t x)
  * @param[in,out] a Limb array
  * @param[in] len Number of limbs
  * @param[in] k Shift count in bits
- * @return void
  */
 static void bn_limbs_shl(uint32_t *a, uint32_t len, uint32_t k)
 {
     uint32_t step = 0U;
-    if((a == NULL) || (len == 0U) || (k == 0U)) { return; }
-    if(k > 31U) { return; }
+    if((a == NULL) || (len == 0U) || (k == 0U)) {
+        return;
+    }
+    if(k > 31U) {
+        return;
+    }
     /* Repeat 1-bit shifts: avoids variable shift counts (12.2) and large switches (16.3). */
     for(step = 0U; step < k; step += 1U) {
         uint32_t i = 0U;
@@ -696,13 +754,16 @@ static void bn_limbs_shl(uint32_t *a, uint32_t len, uint32_t k)
  * @param[in,out] a Limb array
  * @param[in] len Number of limbs
  * @param[in] k Shift count in bits
- * @return void
  */
 static void bn_limbs_shr(uint32_t *a, uint32_t len, uint32_t k)
 {
     uint32_t step = 0U;
-    if((a == NULL) || (len == 0U) || (k == 0U)) { return; }
-    if(k > 31U) { return; }
+    if((a == NULL) || (len == 0U) || (k == 0U)) {
+        return;
+    }
+    if(k > 31U) {
+        return;
+    }
     for(step = 0U; step < k; step += 1U) {
         int32_t i = 0;
         uint32_t carry = 0U;
@@ -853,8 +914,7 @@ static noxtls_return_t bn_mod_2n_by_n_limb(uint8_t *rem_out, uint32_t mod_len,
             if(noxtls_bn_cmp(a_sig, mod, mod_len) < 0) {
                 a_lt_mod = 1;
             }
-        }
-         else {
+        } else {
              /* MISRA 15.7: no remaining alternative */
          }
         if(a_lt_mod != 0) {
@@ -884,8 +944,12 @@ static noxtls_return_t bn_mod_2n_by_n_limb(uint8_t *rem_out, uint32_t mod_len,
         v = (uint32_t*)NOXTLS_CALLOC(n, sizeof(uint32_t));
         u = (uint32_t*)NOXTLS_CALLOC(m + 1U, sizeof(uint32_t));
         if((v == NULL) || (u == NULL)) {
-            if(v != NULL) { (void)noxtls_free(v); }
-            if(u != NULL) { (void)noxtls_free(u); }
+            if(v != NULL) {
+                (void)noxtls_free(v);
+            }
+            if(u != NULL) {
+                (void)noxtls_free(u);
+            }
             noxtls_secure_zero((rem_out), (size_t)(mod_len));
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
@@ -975,8 +1039,7 @@ static noxtls_return_t bn_mod_2n_by_n_limb(uint8_t *rem_out, uint32_t mod_len,
         if(bn_sub_limbs_borrow(u, v, n) != 0) {
             if(u[n] != 0U) {
                 u[n]--;
-            }
-            else {
+            } else {
                 /* MISRA 15.7: final else path */
                 break;
             }
@@ -1009,12 +1072,8 @@ static noxtls_return_t bn_mod_2n_by_n_limb(uint8_t *rem_out, uint32_t mod_len,
  *
  * Computes rem = a mod b without byte-digit quotient estimation loops.
  *
- * @param[out] rem_out Remainder buffer (@p mod_len bytes, big-endian)
- * @param[in] mod_len Output modulus length in bytes
- * @param[in] a Dividend (big-endian)
- * @param[in] a_len Dividend length in bytes
- * @param[in] b Divisor/modulus (big-endian)
- * @param[in] b_len Divisor length in bytes
+ * @param byte Byte parameter.
+ * @param bit_index Bit index.
  * @return NOXTLS_RETURN_SUCCESS on success, error code otherwise
  */
 static uint32_t bn_u8_bit(uint8_t byte, uint32_t bit_index)
@@ -1027,6 +1086,17 @@ static uint32_t bn_u8_bit(uint8_t byte, uint32_t bit_index)
 
 /* Kept out of line: its stack scratch must not be merged into noxtls_bn_mod(), whose frame
  * sits on the deep ECC reduction chains (noxtls_bn_mod -> bn_mod_2n_by_n_limb). */
+/**
+ * @internal
+ * @brief Bignum div remainder limb.
+ * @param rem_out Rem out output buffer.
+ * @param mod_len Mod len in bytes.
+ * @param a A input.
+ * @param a_len A len in bytes.
+ * @param b B input.
+ * @param b_len B len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 BN_NOINLINE static noxtls_return_t bn_div_remainder_limb(uint8_t *rem_out, uint32_t mod_len,
                                              const uint8_t *a, uint32_t a_len,
                                              const uint8_t *b, uint32_t b_len)
@@ -1066,8 +1136,7 @@ BN_NOINLINE static noxtls_return_t bn_div_remainder_limb(uint8_t *rem_out, uint3
             if(noxtls_bn_cmp(a_sig, b_sig, b_sig_len) < 0) {
                 a_lt_b = 1;
             }
-        }
-         else {
+        } else {
              /* MISRA 15.7: no remaining alternative */
          }
         if(a_lt_b != 0) {
@@ -1087,8 +1156,12 @@ BN_NOINLINE static noxtls_return_t bn_div_remainder_limb(uint8_t *rem_out, uint3
         mod_limbs = (uint32_t*)NOXTLS_CALLOC(limb_len, sizeof(uint32_t));
         rem_limbs = (uint32_t*)NOXTLS_CALLOC(limb_len + 1U, sizeof(uint32_t));
         if((mod_limbs == NULL) || (rem_limbs == NULL)) {
-            if(mod_limbs != NULL) { (void)noxtls_free(mod_limbs); }
-            if(rem_limbs != NULL) { (void)noxtls_free(rem_limbs); }
+            if(mod_limbs != NULL) {
+                (void)noxtls_free(mod_limbs);
+            }
+            if(rem_limbs != NULL) {
+                (void)noxtls_free(rem_limbs);
+            }
             noxtls_secure_zero((rem_out), (size_t)(mod_len));
             return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         }
@@ -1133,7 +1206,6 @@ BN_NOINLINE static noxtls_return_t bn_div_remainder_limb(uint8_t *rem_out, uint3
  * @param[in,out] buf Big-endian integer buffer
  * @param[in] len Buffer length in bytes
  * @param[in] bit New least significant bit (0 or 1)
- * @return void
  */
 NOXTLS_UNUSED_ATTR
 /* NOLINTNEXTLINE(bugprone-easily-swappable-parameters): bit-shift helper uses canonical (buf,len,bit) ordering. */
@@ -1156,8 +1228,9 @@ static void bn_shift_l_one(uint8_t *buf, uint32_t len, uint8_t bit)
 
 /* Unsigned compare: 1 if a >= b, 0 else. */
 /**
+ * @internal
  * @brief Unsigned compare: 1 if a >= b, 0 else.
- * 
+ *
  * @param a First big integer
  * @param b Second big integer
  * @param len Length of the big integers
@@ -1180,8 +1253,9 @@ static int bn_ge(const uint8_t *a, const uint8_t *b, uint32_t len)
 
 /* In-place a -= b (a,b same length). Borrow LSB to MSB. */
 /**
+ * @internal
  * @brief In-place a -= b (a,b same length). Borrow LSB to MSB.
- * 
+ *
  * @param a First big integer
  * @param b Second big integer
  * @param len Length of the big integers
@@ -1216,15 +1290,10 @@ static noxtls_return_t bn_sub_inplace(uint8_t *a, const uint8_t *b, uint32_t len
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/* Strip leading zero bytes in place; update *len. */
-/**
- * @brief Strip leading zero bytes in place; update *len.
- * 
- * @param buf Big integer
- * @param len Length of the big integer
- */
+/* Overlap-safe byte move (memmove semantics) without <string.h>. */
 
 /**
+ * @internal
  * @brief Overlap-safe byte move (memmove semantics) without <string.h>.
  * @param[out] dst Destination buffer.
  * @param[in] src Source buffer.
@@ -1252,7 +1321,13 @@ static void bn_u8_move(uint8_t *dst, const uint8_t *src, uint32_t n)
 
 
 /**
+ * @internal
  * @brief Left-shift one byte by a fixed 1..7 bit count (MISRA 12.2-safe).
+ * @param byte Byte parameter.
+ * @param shift Shift parameter.
+ * @param carry_out Carry out output buffer.
+ * @param carry_in Carry in parameter.
+ * @return Computed result or status value.
  */
 static uint8_t bn_shl_byte(uint8_t byte, uint32_t shift, uint8_t *carry_out, uint8_t carry_in)
 {
@@ -1273,7 +1348,13 @@ static uint8_t bn_shl_byte(uint8_t byte, uint32_t shift, uint8_t *carry_out, uin
 }
 
 /**
+ * @internal
  * @brief Right-shift one byte by a fixed 1..7 bit count (MISRA 12.2-safe).
+ * @param byte Byte parameter.
+ * @param shift Shift parameter.
+ * @param carry_out Carry out output buffer.
+ * @param carry_in Carry in parameter.
+ * @return Computed result or status value.
  */
 static uint8_t bn_shr_byte(uint8_t byte, uint32_t shift, uint8_t *carry_out, uint8_t carry_in)
 {
@@ -1294,6 +1375,12 @@ static uint8_t bn_shr_byte(uint8_t byte, uint32_t shift, uint8_t *carry_out, uin
 }
 
 
+/**
+ * @internal
+ * @brief Bignum strip leading zeros inplace.
+ * @param buf Buf parameter.
+ * @param len Length in bytes or elements.
+ */
 static void bn_strip_leading_zeros_inplace(uint8_t *buf, uint32_t *len)
 {
     uint32_t start = 0U;
@@ -1316,8 +1403,9 @@ static void bn_strip_leading_zeros_inplace(uint8_t *buf, uint32_t *len)
 
 /* Return number of bits (position of top 1, 1..len*8; 0 if buf is zero). Big-endian. */
 /**
+ * @internal
  * @brief Return number of bits (position of top 1, 1..len*8; 0 if buf is zero). Big-endian.
- * 
+ *
  * @param buf Big integer
  * @param len Length of the big integer
  * @return uint32_t Number of bits
@@ -1331,7 +1419,9 @@ static uint32_t bn_bitlen(const uint8_t *buf, uint32_t len)
     if((buf == NULL) || (len == 0U)) {
         return 0U;
     }
-    while((i < len) && (buf[i] == 0U)) { i += 1U; }
+    while((i < len) && (buf[i] == 0U)) {
+        i += 1U;
+    }
     if(i >= len) {
         return 0U;
     }
@@ -1346,8 +1436,9 @@ static uint32_t bn_bitlen(const uint8_t *buf, uint32_t len)
 
 /* Shift buf (big-endian, length *len) left by k bits (0 <= k <= 8). May grow *len by 1. */
 /**
+ * @internal
  * @brief Shift buf (big-endian, length *len) left by k bits (0 <= k <= 8). May grow *len by 1.
- * 
+ *
  * @param buf Big integer
  * @param len Length of the big integer
  * @param k Number of bits to shift
@@ -1417,8 +1508,9 @@ static void bn_shift_l_bits(uint8_t *buf, uint32_t *len, uint32_t k)
 
 /* Shift buf (big-endian, length len) right by k bits (0 <= k <= 8). */
 /**
+ * @internal
  * @brief Shift buf (big-endian, length len) right by k bits (0 <= k <= 8).
- * 
+ *
  * @param buf Big integer
  * @param len Length of the big integer
  * @param k Number of bits to shift
@@ -1482,7 +1574,6 @@ static void bn_shift_r_bits(uint8_t *buf, uint32_t len, uint32_t k)
  * @param[in,out] buf Big-endian buffer
  * @param[in] len Buffer length in bytes
  * @param[in] k Right shift count in bits
- * @return void
  */
 void noxtls_bn_test_shift_r_bits(uint8_t *buf, uint32_t len, uint32_t k)
 {
@@ -1499,7 +1590,6 @@ void noxtls_bn_test_shift_r_bits(uint8_t *buf, uint32_t len, uint32_t k)
  * @param[in,out] buf Big-endian buffer
  * @param[in,out] len Buffer length in bytes (may grow)
  * @param[in] k Left shift count in bits
- * @return void
  */
 void noxtls_bn_test_shift_l_bits(uint8_t *buf, uint32_t *len, uint32_t k)
 {
@@ -1517,7 +1607,6 @@ void noxtls_bn_test_shift_l_bits(uint8_t *buf, uint32_t *len, uint32_t k)
  * @param[in] limb_len Limb array capacity
  * @param[in] bytes Input bytes (big-endian)
  * @param[in] byte_len Input length in bytes
- * @return void
  */
 void noxtls_bn_test_bytes_to_limbs_le(uint32_t *limbs, uint32_t limb_len, const uint8_t *bytes, uint32_t byte_len)
 {
@@ -1532,7 +1621,6 @@ void noxtls_bn_test_bytes_to_limbs_le(uint32_t *limbs, uint32_t limb_len, const 
  * @param[in] out_len Output length in bytes
  * @param[in] limbs Input limbs (little-endian)
  * @param[in] limb_len Number of input limbs
- * @return void
  */
 void noxtls_bn_test_limbs_to_bytes_be(uint8_t *out, uint32_t out_len, const uint32_t *limbs, uint32_t limb_len)
 {
@@ -1560,7 +1648,6 @@ int noxtls_bn_test_ge_limbs(const uint32_t *a, const uint32_t *b, uint32_t limb_
  * @param[in,out] a Minuend limbs
  * @param[in] b Subtrahend limbs
  * @param[in] limb_len Number of limbs
- * @return void
  */
 void noxtls_bn_test_sub_limbs(uint32_t *a, const uint32_t *b, uint32_t limb_len)
 {
@@ -1631,7 +1718,6 @@ uint32_t noxtls_bn_test_clz(uint32_t x)
  * @param[in,out] a Limb array
  * @param[in] len Number of limbs
  * @param[in] k Left shift in bits
- * @return void
  */
 void noxtls_bn_test_limbs_shl(uint32_t *a, uint32_t len, uint32_t k)
 {
@@ -1645,7 +1731,6 @@ void noxtls_bn_test_limbs_shl(uint32_t *a, uint32_t len, uint32_t k)
  * @param[in,out] a Limb array
  * @param[in] len Number of limbs
  * @param[in] k Right shift in bits
- * @return void
  */
 void noxtls_bn_test_limbs_shr(uint32_t *a, uint32_t len, uint32_t k)
 {
@@ -1660,7 +1745,6 @@ void noxtls_bn_test_limbs_shr(uint32_t *a, uint32_t len, uint32_t k)
  * @param[in] mod_limbs Divisor/modulus limbs
  * @param[in] n Modulus limb count
  * @param[in] rem_limb_count Dividend limb count (0 = use 2*n)
- * @return void
  */
 void noxtls_bn_test_division_loop_only(uint32_t *rem_limbs, const uint32_t *mod_limbs, uint32_t n, uint32_t rem_limb_count)
 {
@@ -1757,7 +1841,6 @@ void noxtls_bn_test_division_loop_only(uint32_t *rem_limbs, const uint32_t *mod_
  * @param[in] mod_limbs Modulus limbs
  * @param[in] n Modulus limb count
  * @param[in] rem_limb_count Total remainder limb count (0 = use 2*n)
- * @return void
  */
 void noxtls_bn_test_normalize_only(uint32_t *rem_limbs, const uint32_t *mod_limbs, uint32_t n, uint32_t rem_limb_count)
 {
@@ -1771,7 +1854,10 @@ void noxtls_bn_test_normalize_only(uint32_t *rem_limbs, const uint32_t *mod_limb
     for(k = 0U; k < max_norm; k += 1U) {
         int high_nonzero = 0;
         for(i = n; i < rem_high_end; i += 1U) {
-            if(rem_limbs[i] != 0U) { high_nonzero = 1; break; }
+            if(rem_limbs[i] != 0U) {
+                high_nonzero = 1;
+                break;
+            }
         }
         if((high_nonzero == 0) && (bn_ge_limbs(rem_limbs, mod_limbs, n) == 0)) {
             break;
@@ -1833,8 +1919,9 @@ noxtls_return_t noxtls_bn_test_div_remainder_limb(uint8_t *rem_out, uint32_t mod
 
 
 /**
+ * @internal
  * @brief In-place a -= b where b is placed with its LSB at a[n-1-lsb_offset]. Returns 1 if borrow out.
- * 
+ *
  * @param a First big integer
  * @param n Length of the first big integer
  * @param lsb_offset Offset of the least significant bit
@@ -1880,8 +1967,9 @@ static int bn_sub_at(uint8_t *a, uint32_t n, uint32_t lsb_offset, const uint8_t 
 }
 
 /**
+ * @internal
  * @brief Multiply byte q by big-endian bignum src (len bytes), result in dest (len+1 bytes).
- * 
+ *
  * @param dest Destination big integer
  * @param q Byte to multiply
  * @param src Source big integer
@@ -1910,8 +1998,9 @@ static void bn_mul_byte(uint8_t *dest, uint8_t q, const uint8_t *src, uint32_t l
 
 
 /**
+ * @internal
  * @brief In-place a += b where b is placed with its LSB at a[lsb_offset]. a length n, b length m.
- * 
+ *
  * @param a First big integer
  * @param n Length of the first big integer
  * @param lsb_offset Offset of the least significant bit
@@ -2096,27 +2185,41 @@ static noxtls_return_t bn_div_remainder(uint8_t *rem_out, uint32_t mod_len,
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     max_reduce_rounds = (x_len + 1U) * 32U;
-    if(max_reduce_rounds < 256U) { max_reduce_rounds = 256U; }
+    if(max_reduce_rounds < 256U) {
+        max_reduce_rounds = 256U;
+    }
     while((bn_ge(X, Y_shifted, x_len) != 0) && (reduce_rounds < max_reduce_rounds)) {
         /* Estimate quotient digit: use top 2-3 bytes when both have same length */
         uint32_t q0 = 0U;
         if(Y_shifted[0] != 0U) {
             uint32_t num = ((uint32_t)X[0] << 8U) | (uint32_t)X[1];
-            if(x_len > 2U) { num = (num << 8U) | (uint32_t)X[2]; }
+            if(x_len > 2U) {
+                num = (num << 8U) | (uint32_t)X[2];
+            }
             uint32_t den = (uint32_t)Y_shifted[0] + 1U;
-            if((y_len > 1U) && (Y_shifted[1] != 0U)) { den = (((uint32_t)Y_shifted[0] << 8U) | (uint32_t)Y_shifted[1]) + 1U; }
+            if((y_len > 1U) && (Y_shifted[1] != 0U)) {
+                den = (((uint32_t)Y_shifted[0] << 8U) | (uint32_t)Y_shifted[1]) + 1U;
+            }
             q0 = (den > 0U) ? (num / den) : 255U;
         } else {
             /* Y_shifted has leading zero byte(s): use first non-zero byte for denominator so q0 is not always 255 */
             uint32_t j = 1U;
-            while((j < x_len) && (Y_shifted[j] == 0U)) { j += 1U; }
+            while((j < x_len) && (Y_shifted[j] == 0U)) {
+                j += 1U;
+            }
             uint32_t num = ((uint32_t)X[0] << 8U) | (uint32_t)X[1];
-            if(x_len > 2U) { num = (num << 8U) | (uint32_t)X[2]; }
+            if(x_len > 2U) {
+                num = (num << 8U) | (uint32_t)X[2];
+            }
             uint32_t den = (uint32_t)((j < x_len) ? ((uint32_t)Y_shifted[j] + 1U) : 1U);
             q0 = (den > 0U) ? (num / den) : 255U;
         }
-        if(q0 > 255U) { q0 = 255U; }
-        if(q0 == 0U) { q0 = 1U; }
+        if(q0 > 255U) {
+            q0 = 255U;
+        }
+        if(q0 == 0U) {
+            q0 = 1U;
+        }
 
         bn_mul_byte(qY, (uint8_t)q0, Y_shifted, x_len);
         /* Refine: if qY > X, reduce q0 until qY <= X */
@@ -2126,8 +2229,7 @@ static noxtls_return_t bn_div_remainder(uint8_t *rem_out, uint32_t mod_len,
                 qy_gt_x = 1;
             } else if(noxtls_bn_cmp(&qY[1], X, x_len) > 0) {
                 qy_gt_x = 1;
-            }
-             else {
+            } else {
                  /* MISRA 15.7: no remaining alternative */
              }
             if(qy_gt_x == 0) {
@@ -2136,7 +2238,9 @@ static noxtls_return_t bn_div_remainder(uint8_t *rem_out, uint32_t mod_len,
             q0 -= 1U;
             bn_mul_byte(qY, (uint8_t)q0, Y_shifted, x_len);
         }
-        if(q0 == 0U) { break; }
+        if(q0 == 0U) {
+            break;
+        }
         (void)bn_sub_inplace(X, &qY[1], x_len);
         reduce_rounds += 1U;
     }
@@ -2172,7 +2276,9 @@ static noxtls_return_t bn_div_remainder(uint8_t *rem_out, uint32_t mod_len,
         } else {
             uint32_t num = ((uint32_t)xi << 8U) | (uint32_t)xi1;
             q = (yt != 0U) ? (num / (uint32_t)yt) : 0U;
-            if(q > 255U) { q = 255U; }
+            if(q > 255U) {
+                q = 255U;
+            }
         }
 
         /* Refine q: match (Z.p[i-t-1]++, then do { Z--; T1 = (Y[t-1],Y[t])*q } while T1 > T2) */
@@ -2182,7 +2288,9 @@ static noxtls_return_t bn_div_remainder(uint8_t *rem_out, uint32_t mod_len,
             uint32_t yt1 = (uint32_t)((y_len >= 2U) ? (uint32_t)Y[1] : 0U);
             uint32_t T1_base = ((uint32_t)yt << 8U) | yt1;
             q += 1U;
-            if(q > 255U) { q = 255U; }
+            if(q > 255U) {
+                q = 255U;
+            }
             {
                 uint32_t T1_val = (uint32_t)(T1_base * q);
                 uint32_t refine_iter = 0U;
@@ -2284,6 +2392,7 @@ static uint32_t bn_platform_declined(noxtls_return_t rc)
  * @param a_len Length of the first big integer
  * @param mod Modulus big integer
  * @param mod_len Length of the modulus big integer
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_mod(uint8_t *result, const uint8_t *a, uint32_t a_len,
                                const uint8_t *mod, uint32_t mod_len)
@@ -2367,8 +2476,12 @@ noxtls_return_t noxtls_bn_mod(uint8_t *result, const uint8_t *a, uint32_t a_len,
     if((a_nbytes <= 8U) && (mod_len <= 4U)) {
         uint64_t va = 0U;
         uint64_t vm = 0U;
-        for(uint32_t i = 0U; i < a_nbytes; i += 1U) { va = (va << 8U) | (uint64_t)a_src[i]; }
-        for(uint32_t i = 0U; i < mod_len; i += 1U) { vm = (vm << 8U) | (uint64_t)mod[i]; }
+        for(uint32_t i = 0U; i < a_nbytes; i += 1U) {
+            va = (va << 8U) | (uint64_t)a_src[i];
+        }
+        for(uint32_t i = 0U; i < mod_len; i += 1U) {
+            vm = (vm << 8U) | (uint64_t)mod[i];
+        }
         if(vm == 0U) {
             noxtls_secure_zero((result), (size_t)(mod_len));
         } else {
@@ -2460,6 +2573,7 @@ noxtls_return_t noxtls_bn_mod(uint8_t *result, const uint8_t *a, uint32_t a_len,
  * @param mod_len Length of the modulus big integer
  */
 /**
+ * @internal
  * @brief Constant-time conditional swap of two equal-length big-endian buffers.
  *
  * Swaps @p a and @p b byte-for-byte when @p swap is 1 and leaves them unchanged when
@@ -2499,199 +2613,1185 @@ static void bn_ct_cswap(uint8_t *a, uint8_t *b, uint32_t len, uint8_t swap)
  *  secret exponent or base values.
  * ===================================================================== */
 
-typedef uint32_t bn_limb_t;
-#define BN_LIMB_BITS    32U
+#ifndef NOXTLS_BN_MONT_LIMB64
+#if defined(__SIZEOF_INT128__)
+#define NOXTLS_BN_MONT_LIMB64 1
+#else
+#define NOXTLS_BN_MONT_LIMB64 0
+#endif
+#endif
 
-/* Convert big-endian bytes to little-endian 32-bit limbs (out[0] = least significant). */
+#if NOXTLS_BN_MONT_LIMB64
+typedef uint64_t bn_limb_t;
+typedef unsigned __int128 bn_dlimb_t;
+#define BN_LIMB_BITS       64U
+#define BN_LIMB_BYTES      8U
+#define BN_LIMB_SHIFT      3U
+#define BN_LIMB_TOP_SHIFT  63U
+#define BN_DLIMB_TOP_SHIFT 127U
+#define BN_N0INV_ITERS     5U
+#define BN_MONT_RR_SQRS    6U
+#else
+typedef uint32_t bn_limb_t;
+typedef uint64_t bn_dlimb_t;
+#define BN_LIMB_BITS       32U
+#define BN_LIMB_BYTES      4U
+#define BN_LIMB_SHIFT      2U
+#define BN_LIMB_TOP_SHIFT  31U
+#define BN_DLIMB_TOP_SHIFT 63U
+#define BN_N0INV_ITERS     4U
+#define BN_MONT_RR_SQRS    5U
+#endif
+
+/* Convert big-endian bytes to little-endian limbs (out[0] = least significant). */
+/**
+ * @internal
+ * @brief Bignum big-endian to limbs.
+ * @param out Output buffer or value.
+ * @param nlimbs Nlimbs parameter.
+ * @param be Big-endian input.
+ * @param be_len Big-endian len in bytes.
+ */
 static void bn_be_to_limbs(bn_limb_t *out, uint32_t nlimbs, const uint8_t *be, uint32_t be_len)
 {
     uint32_t i = 0U;
     noxtls_secure_zero((out), ((size_t)nlimbs * sizeof(bn_limb_t)));
     /* Bytes that do not fit in nlimbs limbs are dropped rather than written out of bounds. */
-    for(i = 0U; (i < be_len) && ((i >> 2U) < nlimbs); i += 1U) {
-        uint32_t byte = (uint32_t)(be[be_len - 1U - i]);
-        switch(i & 3U) {
-        case 0U: out[i >> 2U] |= byte; break;
-        case 1U: out[i >> 2U] |= (byte << 8U); break;
-        case 2U: out[i >> 2U] |= (byte << 16U); break;
-        default: out[i >> 2U] |= (byte << 24U); break;
-        }
+    for(i = 0U; (i < be_len) && ((i >> BN_LIMB_SHIFT) < nlimbs); i += 1U) {
+        bn_limb_t byte = (bn_limb_t)(be[be_len - 1U - i]);
+        uint32_t shift = (i & (BN_LIMB_BYTES - 1U)) << 3U;
+        out[i >> BN_LIMB_SHIFT] |= (byte << shift);
     }
 }
 
-/* Convert little-endian 32-bit limbs back to big-endian bytes. */
+/* Convert little-endian limbs back to big-endian bytes. */
+/**
+ * @internal
+ * @brief Bignum limbs to big-endian.
+ * @param be Big-endian parameter.
+ * @param be_len Big-endian len in bytes.
+ * @param in Input buffer or value.
+ * @param nlimbs Nlimbs parameter.
+ */
 static void bn_limbs_to_be(uint8_t *be, uint32_t be_len, const bn_limb_t *in, uint32_t nlimbs)
 {
     uint32_t i = 0U;
     for(i = 0U; i < be_len; i += 1U) {
         /* Bytes beyond the limb array are zero (never read past in[nlimbs - 1]). */
-        uint32_t limb = ((i >> 2U) < nlimbs) ? (uint32_t)in[i >> 2U] : 0U;
-        uint8_t b = 0U;
-        switch(i & 3U) {
-        case 0U: b = (uint8_t)limb; break;
-        case 1U: b = (uint8_t)(limb >> 8U); break;
-        case 2U: b = (uint8_t)(limb >> 16U); break;
-        default: b = (uint8_t)(limb >> 24U); break;
-        }
-        be[be_len - 1U - i] = b;
+        bn_limb_t limb = ((i >> BN_LIMB_SHIFT) < nlimbs) ? in[i >> BN_LIMB_SHIFT] : (bn_limb_t)0U;
+        uint32_t shift = (i & (BN_LIMB_BYTES - 1U)) << 3U;
+        be[be_len - 1U - i] = (uint8_t)(limb >> shift);
     }
 }
+
+/*
+ * BN_MULADD2(lo, hi, x, y): (hi:lo) = x * y + lo + hi, all bn_limb_t limbs. The sum
+ * cannot overflow 2*BN_LIMB_BITS ((B - 1)^2 + 2*(B - 1) = B^2 - 1).
+ *
+ * On 32-bit Arm cores with the DSP extension (Armv7E-M, Armv8-M Mainline with DSP:
+ * Cortex-M4, M7, M33, M55 ...) this is one single-cycle constant-time instruction, UMAAL.
+ */
+#ifndef NOXTLS_BN_UMAAL
+#if !NOXTLS_BN_MONT_LIMB64 && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__arm__) && defined(__thumb2__) && defined(__ARM_FEATURE_DSP)
+#define NOXTLS_BN_UMAAL 1
+#else
+#define NOXTLS_BN_UMAAL 0
+#endif
+#endif
+#if NOXTLS_BN_UMAAL
+#define BN_MULADD2(lo, hi, x, y) \
+    __asm__("umaal %0, %1, %2, %3" : "+r"(lo), "+r"(hi) : "r"(x), "r"(y))
+#else
+#define BN_MULADD2(lo, hi, x, y) \
+    do { \
+        bn_dlimb_t bn_muladd2_s = ((bn_dlimb_t)(x) * (bn_dlimb_t)(y)) + (bn_dlimb_t)(lo) + (bn_dlimb_t)(hi); \
+        (lo) = (bn_limb_t)bn_muladd2_s; \
+        (hi) = (bn_limb_t)(bn_muladd2_s >> BN_LIMB_BITS); \
+    } while (0 == 1)
+#endif
+
+#if NOXTLS_BN_UMAAL
+/*
+ * Thumb-2 Armv7E-M / Armv8-M DSP (UMAAL) multi-row limb kernels.
+ *
+ * Processing 4 multiplier limbs in registers (r4..r7) with 4 rolling carry limbs
+ * (r8..r11) amortizes memory loads/stores across 4 single-cycle UMAAL instructions
+ * (~2.2 cycles/UMAAL vs ~6.5-7.8 cycles/UMAAL for 1-row FIOS/SOS in C). All loops
+ * depend solely on public limb count n and are strictly constant-time.
+ */
+
+/* r[0..n-1] = a[0..n-1] - b[0..n-1]; returns final borrow (1 if a < b, 0 otherwise). */
+/**
+ * @internal
+ * @brief Bignum limbs sub arm.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
+static BN_NOINLINE uint32_t bn_limbs_sub_arm(uint32_t *r, const uint32_t *a,
+                                             const uint32_t *b, uint32_t n)
+{
+    register uint32_t r_r __asm__("r0") = (uint32_t)(uintptr_t)r;
+    register uint32_t r_a __asm__("r1") = (uint32_t)(uintptr_t)a;
+    register uint32_t r_b __asm__("r2") = (uint32_t)(uintptr_t)b;
+    register uint32_t r_n __asm__("r3") = n;
+
+    __asm__ volatile (
+        "push   {r4-r11, lr}\n\t"
+        "bic    r12, r3, #3\n\t"
+        "add    lr, r1, r12, lsl #2\n\t"
+        "add    r12, r1, r3, lsl #2\n\t"
+        "cmp    r0, r0\n\t"                 /* C = 1 (no initial borrow) */
+        "teq    r1, lr\n\t"                 /* TEQ preserves C */
+        "beq    2f\n\t"
+        "1:\n\t"
+        "ldmia  r1!, {r4, r5, r6, r7}\n\t"
+        "ldmia  r2!, {r8, r9, r10, r11}\n\t"
+        "sbcs   r4, r4, r8\n\t"
+        "sbcs   r5, r5, r9\n\t"
+        "sbcs   r6, r6, r10\n\t"
+        "sbcs   r7, r7, r11\n\t"
+        "stmia  r0!, {r4, r5, r6, r7}\n\t"
+        "teq    r1, lr\n\t"
+        "bne    1b\n\t"
+        "2:\n\t"
+        "teq    r1, r12\n\t"
+        "beq    4f\n\t"
+        "3:\n\t"
+        "ldr    r4, [r1], #4\n\t"
+        "ldr    r5, [r2], #4\n\t"
+        "sbcs   r4, r4, r5\n\t"
+        "str    r4, [r0], #4\n\t"
+        "teq    r1, r12\n\t"
+        "bne    3b\n\t"
+        "4:\n\t"
+        "sbc    r0, r0, r0\n\t"             /* 0 if C==1 (no borrow), -1 if C==0 (borrow) */
+        "and    r0, r0, #1\n\t"
+        "pop    {r4-r11, lr}\n\t"
+        : "+r"(r_r), "+r"(r_a), "+r"(r_b), "+r"(r_n)
+        :
+        : "r12", "cc", "memory"
+    );
+    return r_r;
+}
+
+/* t[0..n+3] = a[0..n-1] * (b[0] + b[1]*B + b[2]*B^2 + b[3]*B^3), overwriting t[0..n+3]. */
+/**
+ * @internal
+ * @brief Bignum umaal mul4 arm.
+ * @param t T parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ */
+static BN_NOINLINE void bn_umaal_mul4_arm(uint32_t *t, const uint32_t *a,
+                                          const uint32_t *b, uint32_t n)
+{
+    register uint32_t r_t __asm__("r0") = (uint32_t)(uintptr_t)t;
+    register uint32_t r_a __asm__("r1") = (uint32_t)(uintptr_t)a;
+    register uint32_t r_b __asm__("r2") = (uint32_t)(uintptr_t)b;
+    register uint32_t r_n __asm__("r3") = n;
+
+    __asm__ volatile (
+        "push   {r4-r11, lr}\n\t"
+        "ldmia  r2, {r4, r5, r6, r7}\n\t"
+        "mov    r8, #0\n\t"
+        "mov    r9, #0\n\t"
+        "mov    r10, #0\n\t"
+        "mov    r11, #0\n\t"
+        "bics   r2, r3, #3\n\t"
+        "beq    2f\n\t"
+        "add    lr, r1, r2, lsl #2\n\t"
+        "push   {r3}\n\t"
+        "1:\n\t"
+        "ldrd   r2, r3, [r1], #8\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "mov    r2, #0\n\t"
+        "umaal  r2,  r8,  r3, r4\n\t"
+        "umaal  r8,  r9,  r3, r5\n\t"
+        "umaal  r9,  r10, r3, r6\n\t"
+        "umaal  r10, r11, r3, r7\n\t"
+        "strd   r12, r2, [r0], #8\n\t"
+
+        "ldrd   r2, r3, [r1], #8\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "mov    r2, #0\n\t"
+        "umaal  r2,  r8,  r3, r4\n\t"
+        "umaal  r8,  r9,  r3, r5\n\t"
+        "umaal  r9,  r10, r3, r6\n\t"
+        "umaal  r10, r11, r3, r7\n\t"
+        "strd   r12, r2, [r0], #8\n\t"
+
+        "cmp    r1, lr\n\t"
+        "bne    1b\n\t"
+        "pop    {r3}\n\t"
+        "2:\n\t"
+        "ands   r3, r3, #3\n\t"
+        "beq    4f\n\t"
+        "3:\n\t"
+        "ldr    r2, [r1], #4\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "str    r12, [r0], #4\n\t"
+        "subs   r3, r3, #1\n\t"
+        "bne    3b\n\t"
+        "4:\n\t"
+        "stmia  r0, {r8, r9, r10, r11}\n\t"
+        "pop    {r4-r11, lr}\n\t"
+        : "+r"(r_t), "+r"(r_a), "+r"(r_b), "+r"(r_n)
+        :
+        : "r12", "cc", "memory"
+    );
+}
+
+/* t[0..n+3] = t[0..n-1] + a[0..n-1] * (b[0..3]), writing carries into t[n..n+3]. */
+/**
+ * @internal
+ * @brief Bignum umaal addmul4 arm.
+ * @param t T parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ */
+static BN_NOINLINE void bn_umaal_addmul4_arm(uint32_t *t, const uint32_t *a,
+                                             const uint32_t *b, uint32_t n)
+{
+    register uint32_t r_t __asm__("r0") = (uint32_t)(uintptr_t)t;
+    register uint32_t r_a __asm__("r1") = (uint32_t)(uintptr_t)a;
+    register uint32_t r_b __asm__("r2") = (uint32_t)(uintptr_t)b;
+    register uint32_t r_n __asm__("r3") = n;
+
+    __asm__ volatile (
+        "push   {r4-r11, lr}\n\t"
+        "ldmia  r2, {r4, r5, r6, r7}\n\t"
+        "mov    r8, #0\n\t"
+        "mov    r9, #0\n\t"
+        "mov    r10, #0\n\t"
+        "mov    r11, #0\n\t"
+        "bics   r2, r3, #3\n\t"
+        "beq    2f\n\t"
+        "add    lr, r1, r2, lsl #2\n\t"
+        "push   {r3}\n\t"
+        "1:\n\t"
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "cmp    r1, lr\n\t"
+        "bne    1b\n\t"
+        "pop    {r3}\n\t"
+        "2:\n\t"
+        "ands   r3, r3, #3\n\t"
+        "beq    4f\n\t"
+        "3:\n\t"
+        "ldr    r2, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "str    r2, [r0], #4\n\t"
+        "subs   r3, r3, #1\n\t"
+        "bne    3b\n\t"
+        "4:\n\t"
+        "stmia  r0, {r8, r9, r10, r11}\n\t"
+        "pop    {r4-r11, lr}\n\t"
+        : "+r"(r_t), "+r"(r_a), "+r"(r_b), "+r"(r_n)
+        :
+        : "r12", "cc", "memory"
+    );
+}
+
+/* Off-diagonal half of a^2 for all 4-limb strips i = 0, 4, ..., (n & ~3) - 4 (requires n >= 4). */
+/**
+ * @internal
+ * @brief Bignum umaal sqr offdiag4 arm.
+ * @param wide Wide parameter.
+ * @param a A input.
+ * @param n N parameter.
+ */
+static BN_NOINLINE void bn_umaal_sqr_offdiag4_arm(uint32_t *wide, const uint32_t *a, uint32_t n)
+{
+    register uint32_t r_w __asm__("r0") = (uint32_t)(uintptr_t)wide;
+    register uint32_t r_a __asm__("r1") = (uint32_t)(uintptr_t)a;
+    register uint32_t r_n __asm__("r2") = n;
+
+    __asm__ volatile (
+        "push   {r4-r11, lr}\n\t"
+        "sub    sp, sp, #12\n\t"
+        "mov    r3, #0\n\t"
+        "str    r3, [r0], #4\n\t"           /* wide[0] = 0; r0 = &wide[1] */
+        "sub    r2, r2, #4\n\t"             /* rem = n - 4 (>= 0) */
+        "str    r0, [sp, #0]\n\t"
+        "str    r1, [sp, #4]\n\t"
+        "str    r2, [sp, #8]\n\t"
+        "ldmia  r1!, {r4, r5, r6, r7}\n\t"  /* a[0..3]; r1 = &a[4] */
+        "mov    r8, #0\n\t"
+        "mov    r9, #0\n\t"
+        "mov    r10, #0\n\t"
+        "mov    r11, #0\n\t"
+        "mov    r2, #0\n\t"
+        "mov    r3, #0\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r2,  r8,  r4, r5\n\t"
+        "umaal  r3,  r8,  r4, r6\n\t"
+        "umaal  r12, r8,  r4, r7\n\t"
+        "umaal  r12, r9,  r5, r6\n\t"
+        "umaal  r8,  r9,  r5, r7\n\t"
+        "umaal  r9,  r10, r6, r7\n\t"
+        "stmia  r0!, {r2, r3, r12}\n\t"     /* wide[1..3]; r0 = &wide[4] */
+
+        "ldr    r3, [sp, #8]\n\t"
+        "bics   r2, r3, #3\n\t"
+        "beq    2f\n\t"
+        "add    lr, r1, r2, lsl #2\n\t"
+        "1:\n\t"
+        "ldrd   r2, r3, [r1], #8\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "mov    r2, #0\n\t"
+        "umaal  r2,  r8,  r3, r4\n\t"
+        "umaal  r8,  r9,  r3, r5\n\t"
+        "umaal  r9,  r10, r3, r6\n\t"
+        "umaal  r10, r11, r3, r7\n\t"
+        "strd   r12, r2, [r0], #8\n\t"
+
+        "ldrd   r2, r3, [r1], #8\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "mov    r2, #0\n\t"
+        "umaal  r2,  r8,  r3, r4\n\t"
+        "umaal  r8,  r9,  r3, r5\n\t"
+        "umaal  r9,  r10, r3, r6\n\t"
+        "umaal  r10, r11, r3, r7\n\t"
+        "strd   r12, r2, [r0], #8\n\t"
+
+        "cmp    r1, lr\n\t"
+        "bne    1b\n\t"
+        "ldr    r3, [sp, #8]\n\t"
+        "2:\n\t"
+        "ands   r3, r3, #3\n\t"
+        "beq    4f\n\t"
+        "3:\n\t"
+        "ldr    r2, [r1], #4\n\t"
+        "mov    r12, #0\n\t"
+        "umaal  r12, r8,  r2, r4\n\t"
+        "umaal  r8,  r9,  r2, r5\n\t"
+        "umaal  r9,  r10, r2, r6\n\t"
+        "umaal  r10, r11, r2, r7\n\t"
+        "str    r12, [r0], #4\n\t"
+        "subs   r3, r3, #1\n\t"
+        "bne    3b\n\t"
+        "4:\n\t"
+        "stmia  r0, {r8, r9, r10, r11}\n\t"
+
+        "5:\n\t"
+        "ldr    r3, [sp, #8]\n\t"
+        "cmp    r3, #4\n\t"
+        "blo    9f\n\t"
+        "sub    r3, r3, #4\n\t"
+        "str    r3, [sp, #8]\n\t"
+        "ldr    r0, [sp, #0]\n\t"
+        "ldr    r1, [sp, #4]\n\t"
+        "adds   r0, r0, #32\n\t"
+        "adds   r1, r1, #16\n\t"
+        "str    r0, [sp, #0]\n\t"
+        "str    r1, [sp, #4]\n\t"
+        "ldmia  r1!, {r4, r5, r6, r7}\n\t"
+        "ldmia  r0, {r2, r3, r12}\n\t"
+        "mov    r8, #0\n\t"
+        "mov    r9, #0\n\t"
+        "mov    r10, #0\n\t"
+        "mov    r11, #0\n\t"
+        "umaal  r2,  r8,  r4, r5\n\t"
+        "umaal  r3,  r8,  r4, r6\n\t"
+        "umaal  r12, r8,  r4, r7\n\t"
+        "umaal  r12, r9,  r5, r6\n\t"
+        "umaal  r8,  r9,  r5, r7\n\t"
+        "umaal  r9,  r10, r6, r7\n\t"
+        "stmia  r0!, {r2, r3, r12}\n\t"
+
+        "ldr    r3, [sp, #8]\n\t"
+        "bics   r2, r3, #3\n\t"
+        "beq    7f\n\t"
+        "add    lr, r1, r2, lsl #2\n\t"
+        "6:\n\t"
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "cmp    r1, lr\n\t"
+        "bne    6b\n\t"
+        "ldr    r3, [sp, #8]\n\t"
+        "7:\n\t"
+        "ands   r3, r3, #3\n\t"
+        "beq    8f\n\t"
+        "10:\n\t"
+        "ldr    r2, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "str    r2, [r0], #4\n\t"
+        "subs   r3, r3, #1\n\t"
+        "bne    10b\n\t"
+        "8:\n\t"
+        "stmia  r0, {r8, r9, r10, r11}\n\t"
+        "b      5b\n\t"
+        "9:\n\t"
+        "add    sp, sp, #12\n\t"
+        "pop    {r4-r11, lr}\n\t"
+        : "+r"(r_w), "+r"(r_a), "+r"(r_n)
+        :
+        : "r3", "r12", "cc", "memory"
+    );
+}
+
+/* wide[0..2n-1] = 2 * wide[0..2n-1] + sum_{i=0}^{n-1} a[i]^2 * B^(2i). */
+/**
+ * @internal
+ * @brief Bignum umaal sqr dbl diag arm.
+ * @param wide Wide parameter.
+ * @param a A input.
+ * @param n N parameter.
+ */
+static BN_NOINLINE void bn_umaal_sqr_dbl_diag_arm(uint32_t *wide, const uint32_t *a, uint32_t n)
+{
+    register uint32_t r_w __asm__("r0") = (uint32_t)(uintptr_t)wide;
+    register uint32_t r_a __asm__("r1") = (uint32_t)(uintptr_t)a;
+    register uint32_t r_n __asm__("r2") = n;
+
+    __asm__ volatile (
+        "push   {r4-r8}\n\t"
+        "add    r2, r1, r2, lsl #2\n\t"     /* a_end = a + n */
+        "mov    r3, #0\n\t"                 /* carry = 0 */
+        "mov    r4, #0\n\t"                 /* shift_in = 0 */
+        "mov    r5, #0\n\t"                 /* zero = 0 */
+        "1:\n\t"
+        "ldrd   r6, r7, [r0, #0]\n\t"
+        "ldr    r8, [r1], #4\n\t"
+        "orr    r4, r4, r6, lsl #1\n\t"
+        "lsrs   r6, r6, #31\n\t"
+        "orr    r6, r6, r7, lsl #1\n\t"
+        "umaal  r4, r3, r8, r8\n\t"
+        "umaal  r6, r3, r5, r5\n\t"
+        "strd   r4, r6, [r0], #8\n\t"
+        "lsrs   r4, r7, #31\n\t"
+        "cmp    r1, r2\n\t"
+        "bne    1b\n\t"
+        "pop    {r4-r8}\n\t"
+        : "+r"(r_w), "+r"(r_a), "+r"(r_n)
+        :
+        : "r3", "cc", "memory"
+    );
+}
+
+/*
+ * 4-limb block Montgomery reduction over i = 0, 4, ..., (n & ~3) - 4 (requires n >= 4).
+ * Returns carry top in {0, 1} at column (n & ~3) + n.
+ */
+/**
+ * @internal
+ * @brief Bignum umaal Montgomery red4 arm.
+ * @param wide Wide parameter.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @return Computed result or status value.
+ */
+static BN_NOINLINE uint32_t bn_umaal_mont_red4_arm(uint32_t *wide, const uint32_t *m,
+                                                   uint32_t n, uint32_t n0inv)
+{
+    register uint32_t r_w __asm__("r0") = (uint32_t)(uintptr_t)wide;
+    register uint32_t r_m __asm__("r1") = (uint32_t)(uintptr_t)m;
+    register uint32_t r_n __asm__("r2") = n;
+    register uint32_t r_inv __asm__("r3") = n0inv;
+
+    __asm__ volatile (
+        "push   {r4-r11, lr}\n\t"
+        "sub    sp, sp, #28\n\t"
+        "bic    r4, r2, #3\n\t"             /* n_aligned = n & ~3 */
+        "and    r5, r2, #3\n\t"             /* n_tail = n & 3 */
+        "add    r6, r1, r4, lsl #2\n\t"     /* m_end_aligned = m + n_aligned */
+        "add    r7, r0, r4, lsl #2\n\t"     /* row_end = wide + n_aligned */
+        "mov    r8, #0\n\t"                 /* top = 0 */
+        "str    r0, [sp, #0]\n\t"           /* [sp,#0]  = row */
+        "str    r1, [sp, #4]\n\t"           /* [sp,#4]  = m */
+        "str    r6, [sp, #8]\n\t"           /* [sp,#8]  = m_end_aligned */
+        "str    r5, [sp, #12]\n\t"          /* [sp,#12] = n_tail */
+        "str    r3, [sp, #16]\n\t"          /* [sp,#16] = n0inv */
+        "str    r8, [sp, #20]\n\t"          /* [sp,#20] = top */
+        "str    r7, [sp, #24]\n\t"          /* [sp,#24] = row_end */
+        "1:\n\t"
+        "ldr    lr, [sp, #0]\n\t"
+        "ldr    r12, [sp, #4]\n\t"
+        "ldmia  r12, {r4, r5, r6, r7}\n\t"  /* m0..m3 */
+        "ldmia  lr, {r0, r1, r2, r3}\n\t"   /* w0..w3 */
+        "ldr    r12, [sp, #16]\n\t"         /* n0inv */
+        "mov    r8, #0\n\t"
+        "mov    r9, #0\n\t"
+        "mov    r10, #0\n\t"
+        "mov    r11, #0\n\t"
+
+        "mul    lr, r0, r12\n\t"            /* q0 = w0 * n0inv */
+        "umaal  r0, r8, lr, r4\n\t"
+        "umaal  r1, r8, lr, r5\n\t"
+        "umaal  r2, r8, lr, r6\n\t"
+        "umaal  r3, r8, lr, r7\n\t"
+        "mov    r0, lr\n\t"
+
+        "mul    lr, r1, r12\n\t"            /* q1 = w1 * n0inv */
+        "umaal  r1, r9, lr, r4\n\t"
+        "umaal  r2, r9, lr, r5\n\t"
+        "umaal  r3, r9, lr, r6\n\t"
+        "umaal  r8, r9, lr, r7\n\t"
+        "mov    r1, lr\n\t"
+
+        "mul    lr, r2, r12\n\t"            /* q2 = w2 * n0inv */
+        "umaal  r2, r10, lr, r4\n\t"
+        "umaal  r3, r10, lr, r5\n\t"
+        "umaal  r8, r10, lr, r6\n\t"
+        "umaal  r9, r10, lr, r7\n\t"
+        "mov    r2, lr\n\t"
+
+        "mul    lr, r3, r12\n\t"            /* q3 = w3 * n0inv */
+        "umaal  r3,  r11, lr, r4\n\t"
+        "umaal  r8,  r11, lr, r5\n\t"
+        "umaal  r9,  r11, lr, r6\n\t"
+        "umaal  r10, r11, lr, r7\n\t"
+        "mov    r7, lr\n\t"                 /* r4..r7 = q0..q3 */
+        "mov    r4, r0\n\t"
+        "mov    r5, r1\n\t"
+        "mov    r6, r2\n\t"
+
+        "ldr    r0, [sp, #0]\n\t"
+        "ldr    r1, [sp, #4]\n\t"
+        "adds   r0, r0, #16\n\t"            /* &row[4] */
+        "adds   r1, r1, #16\n\t"            /* &m[4] */
+        "ldr    lr, [sp, #8]\n\t"           /* m_end_aligned */
+        "cmp    r1, lr\n\t"
+        "beq    3f\n\t"
+        "2:\n\t"
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "ldrd   r2, r3, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r3,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "strd   r2, r3, [r0], #8\n\t"
+
+        "cmp    r1, lr\n\t"
+        "bne    2b\n\t"
+        "3:\n\t"
+        "ldr    r3, [sp, #12]\n\t"          /* n_tail */
+        "cbz    r3, 5f\n\t"
+        "4:\n\t"
+        "ldr    r2, [r0, #0]\n\t"
+        "ldr    r12, [r1], #4\n\t"
+        "umaal  r2,  r8,  r12, r4\n\t"
+        "umaal  r8,  r9,  r12, r5\n\t"
+        "umaal  r9,  r10, r12, r6\n\t"
+        "umaal  r10, r11, r12, r7\n\t"
+        "str    r2, [r0], #4\n\t"
+        "subs   r3, r3, #1\n\t"
+        "bne    4b\n\t"
+        "5:\n\t"
+        "ldr    r12, [sp, #20]\n\t"         /* top (0 or 1) */
+        "ldmia  r0, {r2, r3, r4, r5}\n\t"   /* row[n .. n+3] */
+        "lsrs   r12, r12, #1\n\t"           /* C = top, r12 = 0 */
+        "adcs   r2, r2, r8\n\t"
+        "adcs   r3, r3, r9\n\t"
+        "adcs   r4, r4, r10\n\t"
+        "adcs   r5, r5, r11\n\t"
+        "adc    r12, r12, #0\n\t"           /* new_top = C */
+        "stmia  r0, {r2, r3, r4, r5}\n\t"
+        "str    r12, [sp, #20]\n\t"
+
+        "ldr    r0, [sp, #0]\n\t"
+        "ldr    r1, [sp, #24]\n\t"
+        "adds   r0, r0, #16\n\t"
+        "str    r0, [sp, #0]\n\t"
+        "cmp    r0, r1\n\t"
+        "bne    1b\n\t"
+
+        "ldr    r0, [sp, #20]\n\t"          /* return top */
+        "add    sp, sp, #28\n\t"
+        "pop    {r4-r11, lr}\n\t"
+        : "+r"(r_w), "+r"(r_m), "+r"(r_n), "+r"(r_inv)
+        :
+        : "r12", "cc", "memory"
+    );
+    return r_w;
+}
+#endif /* NOXTLS_BN_UMAAL */
 
 /* r = a - b over n limbs; returns the final borrow (1 if a < b). Constant-time. */
+/**
+ * @internal
+ * @brief Bignum limbs sub.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ * @return Result value.
+ */
 static bn_limb_t bn_limbs_sub(bn_limb_t *r, const bn_limb_t *a, const bn_limb_t *b, uint32_t n)
 {
+#if NOXTLS_BN_UMAAL
+    return bn_limbs_sub_arm(r, a, b, n);
+#else
     uint32_t i = 0U;
-    uint64_t borrow = 0;
+    bn_dlimb_t borrow = 0U;
     for(i = 0U; i < n; i += 1U) {
-        uint64_t d = (uint64_t)a[i] - (uint64_t)b[i] - borrow;
+        bn_dlimb_t d = (bn_dlimb_t)a[i] - (bn_dlimb_t)b[i] - borrow;
         r[i] = (bn_limb_t)d;
-        borrow = (d >> 63U) & 1U;  /* 1 when the subtraction underflowed */
+        borrow = (d >> BN_DLIMB_TOP_SHIFT) & (bn_dlimb_t)1U;  /* 1 when the subtraction underflowed */
     }
     return (bn_limb_t)borrow;
+#endif
 }
 
-/* n0inv = -m[0]^{-1} mod 2^32 (m must be odd). Newton iteration on a 3-bit seed. */
+/* Constant-time final reduction: out = (top != 0 || src >= m) ? (src - m) : src. */
+/**
+ * @internal
+ * @brief Bignum Montgomery cond sub.
+ * @param out Output buffer or value.
+ * @param src Src input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param top Top parameter.
+ * @param tmp Tmp parameter.
+ */
+static void bn_mont_cond_sub(bn_limb_t *out, const bn_limb_t *src, const bn_limb_t *m,
+                             uint32_t n, bn_limb_t top, bn_limb_t *tmp)
+{
+    const bn_limb_t borrow = bn_limbs_sub(tmp, src, m, n);
+    const bn_limb_t mask = (bn_limb_t)((bn_limb_t)0U - (((top | ((bn_limb_t)0U - top)) >> BN_LIMB_TOP_SHIFT) | ((bn_limb_t)1U - borrow)));
+    uint32_t j = 0U;
+
+    while((j + 3U) < n) {
+        out[j]      = src[j]      ^ ((src[j]      ^ tmp[j])      & mask);
+        out[j + 1U] = src[j + 1U] ^ ((src[j + 1U] ^ tmp[j + 1U]) & mask);
+        out[j + 2U] = src[j + 2U] ^ ((src[j + 2U] ^ tmp[j + 2U]) & mask);
+        out[j + 3U] = src[j + 3U] ^ ((src[j + 3U] ^ tmp[j + 3U]) & mask);
+        j += 4U;
+    }
+    while(j < n) {
+        out[j] = src[j] ^ ((src[j] ^ tmp[j]) & mask);
+        j += 1U;
+    }
+}
+
+/* n0inv = -m[0]^{-1} mod 2^BN_LIMB_BITS (m must be odd). Newton iteration on a 3-bit seed. */
+/**
+ * @internal
+ * @brief Bignum Montgomery n0inv.
+ * @param m0 M0 parameter.
+ * @return Result value.
+ */
 static bn_limb_t bn_mont_n0inv(bn_limb_t m0)
 {
     bn_limb_t inv = m0;            /* correct mod 2^3 for odd m0 */
     uint32_t k = 0U;
-    for(k = 0U; k < 4U; k += 1U) {      /* 3 -> 6 -> 12 -> 24 -> 48 (>= 32) bits */
-        inv *= 2U - (m0 * inv);
+    for(k = 0U; k < BN_N0INV_ITERS; k += 1U) {  /* 3 -> 6 -> 12 -> 24 -> 48 -> 96 bits */
+        inv *= (bn_limb_t)2U - (m0 * inv);
     }
-    return (bn_limb_t)(0U - inv);
+    return (bn_limb_t)((bn_limb_t)0U - inv);
 }
 
 /*
- * out = a * b * R^{-1} mod m, with R = 2^(32*n). CIOS form (Koc).
- * Reads a, b, m throughout and writes out only at the final reduction, so
- * out may alias a and/or b (needed for squaring). Constant-time.
- * t   : scratch of (n + 2) limbs.
- * tmp : scratch of n limbs.
+ * Montgomery reduction of a 2n-limb value in wide[0..2n-1] (< m * R) modulo m.
+ * Writes the reduced n-limb result into out (may alias anything outside wide).
+ * Constant-time in n.
+ */
+/**
+ * @internal
+ * @brief Bignum Montgomery reduce wide.
+ * @param out Output buffer or value.
+ * @param wide Wide parameter.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ */
+static void bn_mont_reduce_wide(bn_limb_t *out, bn_limb_t *wide, const bn_limb_t *m,
+                                uint32_t n, bn_limb_t n0inv)
+{
+    uint32_t i = 0U;
+    uint32_t j = 0U;
+    bn_limb_t top = 0U;
+
+#if NOXTLS_BN_UMAAL
+    if(n >= 4U) {
+        top = bn_umaal_mont_red4_arm(wide, m, n, n0inv);
+        i = n & ~(uint32_t)3U;
+    }
+#endif
+    while(i < n) {
+        const bn_limb_t mi = wide[i] * n0inv;
+        bn_limb_t c = 0U;
+        bn_limb_t *row = &wide[i];
+        bn_dlimb_t sum;
+
+        j = 0U;
+        while((j + 3U) < n) {
+            bn_limb_t w0 = row[j];
+            bn_limb_t w1 = row[j + 1U];
+            bn_limb_t w2 = row[j + 2U];
+            bn_limb_t w3 = row[j + 3U];
+            BN_MULADD2(w0, c, mi, m[j]);
+            BN_MULADD2(w1, c, mi, m[j + 1U]);
+            BN_MULADD2(w2, c, mi, m[j + 2U]);
+            BN_MULADD2(w3, c, mi, m[j + 3U]);
+            row[j] = w0;
+            row[j + 1U] = w1;
+            row[j + 2U] = w2;
+            row[j + 3U] = w3;
+            j += 4U;
+        }
+        while(j < n) {
+            bn_limb_t w = row[j];
+            BN_MULADD2(w, c, mi, m[j]);
+            row[j] = w;
+            j += 1U;
+        }
+        sum = (bn_dlimb_t)row[n] + (bn_dlimb_t)c + (bn_dlimb_t)top;
+        row[n] = (bn_limb_t)sum;
+        top = (bn_limb_t)(sum >> BN_LIMB_BITS);
+        i += 1U;
+    }
+
+    /* Result is top : wide[n .. 2n) < 2m; the low half (all zero now) is scratch. */
+    bn_mont_cond_sub(out, &wide[n], m, n, top, wide);
+}
+
+/*
+ * out = a * R^{-1} mod m (convert out of Montgomery domain, or R^2 -> R).
+ * Requires a < m; wide is a (2n + 2)-limb scratch buffer; out may alias a. Constant-time.
+ */
+/**
+ * @internal
+ * @brief Bignum Montgomery from.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param wide Wide parameter.
+ */
+static void bn_mont_from(bn_limb_t *out, const bn_limb_t *a, const bn_limb_t *m,
+                         uint32_t n, bn_limb_t n0inv, bn_limb_t *wide)
+{
+    uint32_t j = 0U;
+    for(j = 0U; j < n; j += 1U) {
+        wide[j] = a[j];
+    }
+    for(j = n; j < (2U * n); j += 1U) {
+        wide[j] = 0U;
+    }
+    bn_mont_reduce_wide(out, wide, m, n, n0inv);
+}
+
+#if !NOXTLS_BN_UMAAL
+/* One limb position of the integrated Montgomery pass: t[j] + a[j] * bi + mi * m[j] with
+ * the two running carries c1 and c2; the low limb is stored one position down. */
+#define BN_MONT_STEP(j_) \
+    do { \
+        bn_limb_t bn_step_w = t[(j_)]; \
+        BN_MULADD2(bn_step_w, c1, a[(j_)], bi); \
+        BN_MULADD2(bn_step_w, c2, mi, m[(j_)]); \
+        t[(j_) - 1U] = bn_step_w; \
+    } while (0 == 1)
+#endif
+
+/*
+ * out = a * b * R^{-1} mod m, with R = 2^(BN_LIMB_BITS * n).
+ *
+ * On Arm DSP cores (NOXTLS_BN_UMAAL) uses 4-row Thumb-2 UMAAL SOS multiplication +
+ * 4-limb block Montgomery reduction over the adjacent (2n + 2)-limb tmp | t scratch;
+ * elsewhere uses finely integrated operand scanning (FIOS, Koc et al.).
+ *
+ * Requires a, b < R and a * b < m * R (true when one operand is < m): the accumulator
+ * then stays below 2m, i.e. its limb n is 0 or 1, and one conditional subtraction
+ * reduces it fully. Reads a, b, m throughout and writes out only at the final
+ * reduction, so out may alias a and/or b. Constant-time: the sequence of operations
+ * and memory accesses depends on n only.
+ * t   : scratch of (n + 2) limbs (immediately follows tmp in the Montgomery work area).
+ * tmp : scratch of n limbs (tmp | t = 2n + 2 limbs).
+ */
+/**
+ * @internal
+ * @brief Bignum Montgomery mul.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param t T parameter.
+ * @param tmp Tmp parameter.
  */
 static void bn_mont_mul(bn_limb_t *out, const bn_limb_t *a, const bn_limb_t *b,
                         const bn_limb_t *m, uint32_t n, bn_limb_t n0inv,
                         bn_limb_t *t, bn_limb_t *tmp)
 {
+#if NOXTLS_BN_UMAAL
+    bn_limb_t *wide = tmp;
     uint32_t i = 0U;
     uint32_t j = 0U;
-    bn_limb_t extra;
-    bn_limb_t borrow;
-    bn_limb_t condsub;
-    bn_limb_t mask;
 
-    noxtls_secure_zero((t), ((size_t)(n + 2U) * sizeof(bn_limb_t)));
+    (void)t;
+    if(n >= 4U) {
+        bn_umaal_mul4_arm(wide, a, b, n);
+        for(i = 4U; (i + 3U) < n; i += 4U) {
+            bn_umaal_addmul4_arm(&wide[i], a, &b[i], n);
+        }
+        while(i < n) {
+            const bn_limb_t bi = b[i];
+            bn_limb_t c = 0U;
+            bn_limb_t *row = &wide[i];
+            for(j = 0U; j < n; j += 1U) {
+                bn_limb_t w = row[j];
+                BN_MULADD2(w, c, a[j], bi);
+                row[j] = w;
+            }
+            row[n] = c;
+            i += 1U;
+        }
+    } else {
+        for(j = 0U; j < n; j += 1U) {
+            wide[j] = 0U;
+        }
+        for(i = 0U; i < n; i += 1U) {
+            const bn_limb_t bi = b[i];
+            bn_limb_t c = 0U;
+            bn_limb_t *row = &wide[i];
+            for(j = 0U; j < n; j += 1U) {
+                bn_limb_t w = row[j];
+                BN_MULADD2(w, c, a[j], bi);
+                row[j] = w;
+            }
+            row[n] = c;
+        }
+    }
+    bn_mont_reduce_wide(out, wide, m, n, n0inv);
+#else
+    uint32_t i = 0U;
+    uint32_t j = 0U;
+    bn_limb_t top = 0U;      /* limb n of the accumulator (0 or 1) */
+    const bn_limb_t a0 = a[0];
+    const bn_limb_t m0 = m[0];
+
+    for(j = 0U; j < n; j += 1U) {
+        t[j] = 0U;
+    }
 
     for(i = 0U; i < n; i += 1U) {
-        uint64_t carry = 0U;
+        const bn_limb_t bi = b[i];
+        bn_limb_t c1 = 0U;
+        bn_limb_t c2 = 0U;
+        bn_limb_t w = t[0];
         bn_limb_t mi;
+        bn_dlimb_t s;
 
-        /* t += a * b[i] */
-        for(j = 0U; j < n; j += 1U) {
-            uint64_t s = (uint64_t)t[j] + ((uint64_t)a[j] * (uint64_t)b[i]) + carry;
-            t[j] = (bn_limb_t)s;
-            carry = s >> BN_LIMB_BITS;
+        BN_MULADD2(w, c1, a0, bi);
+        mi = w * n0inv;
+        BN_MULADD2(w, c2, mi, m0);       /* w becomes 0: the limb shifted out */
+        j = 1U;
+        while((j + 3U) < n) {
+            BN_MONT_STEP(j);
+            BN_MONT_STEP(j + 1U);
+            BN_MONT_STEP(j + 2U);
+            BN_MONT_STEP(j + 3U);
+            j += 4U;
         }
-        {
-            uint64_t s = (uint64_t)t[n] + carry;
-            t[n] = (bn_limb_t)s;
-            t[n + 1U] = (bn_limb_t)(s >> BN_LIMB_BITS);
+        while(j < n) {
+            BN_MONT_STEP(j);
+            j += 1U;
         }
-
-        /* m_ = t[0] * n0inv mod 2^32; t = (t + m_ * m) / 2^32 */
-        mi = (bn_limb_t)((uint64_t)t[0] * (uint64_t)n0inv);
-        {
-            uint64_t s = (uint64_t)t[0] + ((uint64_t)mi * (uint64_t)m[0]);
-            carry = s >> BN_LIMB_BITS;   /* low word of s is discarded (== 0) */
-        }
-        for(j = 1U; j < n; j += 1U) {
-            uint64_t s = (uint64_t)t[j] + ((uint64_t)mi * (uint64_t)m[j]) + carry;
-            t[j - 1U] = (bn_limb_t)s;
-            carry = s >> BN_LIMB_BITS;
-        }
-        {
-            uint64_t s = (uint64_t)t[n] + carry;
-            t[n - 1U] = (bn_limb_t)s;
-            t[n] = t[n + 1U] + (bn_limb_t)(s >> BN_LIMB_BITS);
-        }
+        s = (bn_dlimb_t)top + (bn_dlimb_t)c1 + (bn_dlimb_t)c2;
+        t[n - 1U] = (bn_limb_t)s;
+        top = (bn_limb_t)(s >> BN_LIMB_BITS);
     }
 
-    /* Final conditional subtraction: if extra carry set or t >= m, subtract m. */
-    extra = t[n];
-    borrow = bn_limbs_sub(tmp, t, m, n);
-    condsub = (bn_limb_t)(((extra != 0U) ? 1U : 0U) | (1U - (uint32_t)borrow));
-    mask = (bn_limb_t)(0U - condsub);
-    for(j = 0U; j < n; j += 1U) {
-        out[j] = (tmp[j] & mask) | (t[j] & ~mask);
+    /* Final conditional subtraction: if the top limb is set or t >= m, subtract m. */
+    bn_mont_cond_sub(out, t, m, n, top, tmp);
+#endif
+}
+
+/*
+ * out = a * a * R^{-1} mod m for a < m: Montgomery squaring, separated operand scanning.
+ *
+ * The off-diagonal products a[i] * a[j] (i < j) are accumulated once and doubled, the
+ * diagonal squares are added, then the 2n-limb square is reduced (4-limb Thumb-2 UMAAL
+ * blocks on Arm DSP cores, limb-by-limb elsewhere). This is n(n - 1)/2 + n + n^2 limb
+ * products instead of the 2n^2 of bn_mont_mul.
+ *
+ * wide: scratch of (2n + 2) limbs. The callers pass the adjacent tmp | t slices of the
+ * Montgomery work area (n + (n + 2) limbs). out may alias a. Constant-time: the sequence
+ * of operations and memory accesses depends on n only.
+ */
+/**
+ * @internal
+ * @brief Bignum Montgomery sqr.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param wide Wide parameter.
+ */
+static void bn_mont_sqr(bn_limb_t *out, const bn_limb_t *a, const bn_limb_t *m, uint32_t n,
+                        bn_limb_t n0inv, bn_limb_t *wide)
+{
+    uint32_t i = 0U;
+    uint32_t j = 0U;
+#if NOXTLS_BN_UMAAL
+    if(n >= 4U) {
+        bn_umaal_sqr_offdiag4_arm(wide, a, n);
+        if((n & 3U) != 0U) {
+            for(i = n & ~(uint32_t)3U; (i + 1U) < n; i += 1U) {
+                const bn_limb_t ai = a[i];
+                bn_limb_t c = 0U;
+                bn_limb_t *row = &wide[i];
+                for(j = i + 1U; j < n; j += 1U) {
+                    bn_limb_t w = row[j];
+                    BN_MULADD2(w, c, ai, a[j]);
+                    row[j] = w;
+                }
+                wide[i + n] = c;
+            }
+            wide[(2U * n) - 1U] = 0U;
+        }
+    } else {
+        for(j = 0U; j < (2U * n); j += 1U) {
+            wide[j] = 0U;
+        }
+        for(i = 0U; (i + 1U) < n; i += 1U) {
+            const bn_limb_t ai = a[i];
+            bn_limb_t c = 0U;
+            bn_limb_t *row = &wide[i];
+            for(j = i + 1U; j < n; j += 1U) {
+                bn_limb_t w = row[j];
+                BN_MULADD2(w, c, ai, a[j]);
+                row[j] = w;
+            }
+            wide[i + n] = c;
+        }
     }
+    bn_umaal_sqr_dbl_diag_arm(wide, a, n);
+    bn_mont_reduce_wide(out, wide, m, n, n0inv);
+#else
+    bn_limb_t shift_in = 0U;
+    bn_limb_t carry = 0U;
+
+    for(j = 0U; j < (2U * n); j += 1U) {
+        wide[j] = 0U;
+    }
+
+    /* Off-diagonal half: wide = sum over i < j of a[i] * a[j] * 2^(BN_LIMB_BITS * (i + j)). */
+    for(i = 0U; (i + 1U) < n; i += 1U) {
+        const bn_limb_t ai = a[i];
+        bn_limb_t c = 0U;
+        bn_limb_t *row = &wide[i];
+
+        j = i + 1U;
+        while((j + 3U) < n) {
+            bn_limb_t w0 = row[j];
+            bn_limb_t w1 = row[j + 1U];
+            bn_limb_t w2 = row[j + 2U];
+            bn_limb_t w3 = row[j + 3U];
+            BN_MULADD2(w0, c, ai, a[j]);
+            BN_MULADD2(w1, c, ai, a[j + 1U]);
+            BN_MULADD2(w2, c, ai, a[j + 2U]);
+            BN_MULADD2(w3, c, ai, a[j + 3U]);
+            row[j] = w0;
+            row[j + 1U] = w1;
+            row[j + 2U] = w2;
+            row[j + 3U] = w3;
+            j += 4U;
+        }
+        while(j < n) {
+            bn_limb_t w = row[j];
+            BN_MULADD2(w, c, ai, a[j]);
+            row[j] = w;
+            j += 1U;
+        }
+        wide[i + n] = c;
+    }
+
+    /* wide = 2 * wide + sum of a[i]^2 * 2^(2 * BN_LIMB_BITS * i). */
+    for(i = 0U; i < n; i += 1U) {
+        const bn_limb_t lo = wide[2U * i];
+        const bn_limb_t hi = wide[(2U * i) + 1U];
+        const bn_dlimb_t sq = (bn_dlimb_t)a[i] * (bn_dlimb_t)a[i];
+        bn_dlimb_t sum = (bn_dlimb_t)(bn_limb_t)((lo << 1U) | shift_in) + (bn_dlimb_t)(bn_limb_t)sq + (bn_dlimb_t)carry;
+
+        wide[2U * i] = (bn_limb_t)sum;
+        sum = (bn_dlimb_t)(bn_limb_t)((hi << 1U) | (lo >> BN_LIMB_TOP_SHIFT)) + (sq >> BN_LIMB_BITS) + (sum >> BN_LIMB_BITS);
+        wide[(2U * i) + 1U] = (bn_limb_t)sum;
+        carry = (bn_limb_t)(sum >> BN_LIMB_BITS);
+        shift_in = hi >> BN_LIMB_TOP_SHIFT;
+    }
+
+    bn_mont_reduce_wide(out, wide, m, n, n0inv);
+#endif
 }
 
 /*
  * x = 2x mod m (n limbs, x < m on entry), constant-time: the shifted-out carry and the
  * borrow of x - m select the result with masks. tmp: n-limb scratch.
  */
+/**
+ * @internal
+ * @brief Bignum Montgomery double mod.
+ * @param x X parameter.
+ * @param m M input.
+ * @param n N parameter.
+ * @param tmp Tmp parameter.
+ */
 static void bn_mont_double_mod(bn_limb_t *x, const bn_limb_t *m, uint32_t n, bn_limb_t *tmp)
 {
     uint32_t j = 0U;
     bn_limb_t carry = 0U;
-    bn_limb_t borrow;
-    bn_limb_t condsub;
-    bn_limb_t mask;
 
     for(j = 0U; j < n; j += 1U) {
-        bn_limb_t nc = x[j] >> (BN_LIMB_BITS - 1U);
+        bn_limb_t nc = x[j] >> BN_LIMB_TOP_SHIFT;
         x[j] = (x[j] << 1U) | carry;
         carry = nc;
     }
-    borrow = bn_limbs_sub(tmp, x, m, n);
-    condsub = (bn_limb_t)(((carry != 0U) ? 1U : 0U) | (1U - (uint32_t)borrow));
-    mask = (bn_limb_t)(0U - condsub);
-    for(j = 0U; j < n; j += 1U) {
-        x[j] = (tmp[j] & mask) | (x[j] & ~mask);
-    }
+    bn_mont_cond_sub(x, x, m, n, carry, tmp);
 }
 
 /*
- * RR = R^2 mod m (R = 2^(32n)) for an odd m, n limbs.
+ * RR = R^2 mod m (R = 2^(BN_LIMB_BITS * n)) for an odd m, n limbs.
  *
- * When the top limb of m is non-zero, 2^(32(n-1)) < m, and (32 + s) constant-time
- * doublings give 2^(32n + s) mod m, the Montgomery form of 2^s. k Montgomery squarings
- * then give the Montgomery form of 2^(s * 2^k); with s = odd part of n and k = 5 + ctz(n),
- * s * 2^k = 32n, i.e. the result is 2^(32n) * R mod m = R^2 mod m. This costs about
- * (32 + s) doublings + (5 + log2 n) multiplications instead of 64n doublings (RSA-2048
- * n = 64: 33 + 11 instead of 4096), and all control flow depends on n only, never on
- * the value of m (m may be a secret CRT prime).
- * A modulus whose top limb is zero (leading zero bytes, a public length property) uses
- * the plain 64n-doubling loop.
- * t: (n + 2)-limb scratch; tmp: n-limb scratch.
+ * When the top limb of m is non-zero, 2^(BN_LIMB_BITS*(n-1)) < m, and (BN_LIMB_BITS + n)
+ * constant-time doublings give 2^(BN_LIMB_BITS*n + n) mod m, the Montgomery form of 2^n.
+ * BN_MONT_RR_SQRS (5 for 32-bit, 6 for 64-bit) Montgomery squarings then give the
+ * Montgomery form of 2^(n * BN_LIMB_BITS), i.e. R^2 mod m.
+ */
+/**
+ * @internal
+ * @brief Bignum Montgomery RR.
+ * @param RR RR parameter.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param t T parameter.
+ * @param tmp Tmp parameter.
+ * @param service Service parameter.
  */
 static void bn_mont_RR(bn_limb_t *RR, const bn_limb_t *m, uint32_t n, bn_limb_t n0inv,
                        bn_limb_t *t, bn_limb_t *tmp, noxtls_bn_service_fn service)
 {
     uint32_t k = 0U;
-    uint32_t s = n;
-    uint32_t squarings = 5U;
+    uint32_t squarings = BN_MONT_RR_SQRS;
     uint32_t doublings = 0U;
 
+    (void)t;
     noxtls_secure_zero((RR), ((size_t)n * sizeof(bn_limb_t)));
-    if(m[n - 1U] == 0U) {
+    if(m[n - 1U] == (bn_limb_t)0U) {
         RR[0] = 1U;
         doublings = 2U * BN_LIMB_BITS * n;
         squarings = 0U;
     } else {
-        while((s & 1U) == 0U) {
-            s >>= 1U;
-            squarings += 1U;
-        }
-        RR[n - 1U] = 1U;                    /* 2^(32(n-1)) < m */
-        doublings = BN_LIMB_BITS + s;
+        RR[n - 1U] = 1U;                    /* 2^(BN_LIMB_BITS*(n-1)) < m */
+        doublings = BN_LIMB_BITS + n;
     }
     for(k = 0U; k < doublings; k += 1U) {
-        if((service != NULL) && ((k & 31U) == 0U)) { service(); }
+        if((service != NULL) && ((k & 31U) == 0U)) {
+            service();
+        }
         bn_mont_double_mod(RR, m, n, tmp);
     }
     for(k = 0U; k < squarings; k += 1U) {
-        if(service != NULL) { service(); }
-        bn_mont_mul(RR, RR, RR, m, n, n0inv, t, tmp);
+        if(service != NULL) {
+            service();
+        }
+        bn_mont_sqr(RR, RR, m, n, n0inv, tmp);   /* tmp | t: 2n + 2 limbs */
     }
 }
 
@@ -2714,14 +3814,26 @@ static void bn_mont_RR(bn_limb_t *RR, const bn_limb_t *m, uint32_t n, bn_limb_t 
  * allocation errors are propagated.
  *
  * The base is not reduced first: bn_mont_mul(a, RR) is fully reduced for any a < R as
- * long as RR < m, and a mod_len-byte base is always < R = 2^(32n).
+ * long as RR < m, and a mod_len-byte base is always < R = 2^(BN_LIMB_BITS * n).
+ */
+/**
+ * @internal
+ * @brief Bignum mod exp Montgomery.
+ * @param result Output result.
+ * @param base Base input.
+ * @param exp Exp input.
+ * @param exp_len Exp len in bytes.
+ * @param mod Mod input.
+ * @param mod_len Mod len in bytes.
+ * @param service Service parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t bn_mod_exp_mont(uint8_t *result, const uint8_t *base,
                                        const uint8_t *exp, uint32_t exp_len,
                                        const uint8_t *mod, uint32_t mod_len,
                                        noxtls_bn_service_fn service)
 {
-    const uint32_t n = (uint32_t)((mod_len + 3U) / 4U);
+    const uint32_t n = (uint32_t)((mod_len + (BN_LIMB_BYTES - 1U)) / BN_LIMB_BYTES);
     const size_t work_bytes = BN_MONT_WORK_LIMBS(n) * sizeof(bn_limb_t);
     const size_t table_bytes = (size_t)BN_MONT_TABLE * (size_t)n * sizeof(bn_limb_t);
     uint32_t nb;          /* exponent bits processed: exp_len * 8 (public) */
@@ -2770,14 +3882,14 @@ static noxtls_return_t bn_mod_exp_mont(uint8_t *result, const uint8_t *base,
     bn_mont_mul(aR, aR, RR, m_l, n, n0inv, t, tmp);    /* aR = a * R mod m */
 
     /* table[0] = R mod m (Montgomery 1); table[1] = aR; table[i] = table[i-1] * a */
-    noxtls_secure_zero(acc, (size_t)n * sizeof(bn_limb_t));
-    acc[0] = 1U;
-    bn_mont_mul(&table[0], acc, RR, m_l, n, n0inv, t, tmp);
+    bn_mont_from(&table[0], RR, m_l, n, n0inv, tmp);
     noxtls_copy_u8((uint8_t *)(void *)&table[(size_t)n], (size_t)n * sizeof(bn_limb_t), (const uint8_t *)(const void *)aR, (size_t)n * sizeof(bn_limb_t));
     {
         uint32_t idx = 0U;
         for(idx = 2U; idx < BN_MONT_TABLE; idx += 1U) {
-            if(service != NULL) { service(); }
+            if(service != NULL) {
+                service();
+            }
             bn_mont_mul(&table[(size_t)idx * n], &table[(size_t)(idx - 1U) * n], aR,
                         m_l, n, n0inv, t, tmp);
         }
@@ -2798,10 +3910,15 @@ static noxtls_return_t bn_mod_exp_mont(uint8_t *result, const uint8_t *base,
         uint32_t b = 0U;
         uint32_t idx = 0U;
 
-        /* w squarings */
-        for(b = 0U; b < BN_MONT_WINDOW; b += 1U) {
-            if(service != NULL) { service(); }
-            bn_mont_mul(acc, acc, acc, m_l, n, n0inv, t, tmp);
+        /* Skip the initial w squarings on the first window (win_idx == nwin, public):
+         * acc is unconditionally Montgomery 1 there, so 1^(2^w) == 1. */
+        if(win_idx < nwin) {
+            for(b = 0U; b < BN_MONT_WINDOW; b += 1U) {
+                if(service != NULL) {
+                    service();
+                }
+                bn_mont_sqr(acc, acc, m_l, n, n0inv, tmp);  /* tmp | t: 2n + 2 limbs */
+            }
         }
 
         /* extract the w-bit window, most significant bit first */
@@ -2815,26 +3932,56 @@ static noxtls_return_t bn_mod_exp_mont(uint8_t *result, const uint8_t *base,
             winval = (winval << 1U) | bit;
         }
 
-        /* constant-time gather of table[winval] */
-        noxtls_secure_zero((sel), ((size_t)n * sizeof(bn_limb_t)));
-        for(idx = 0U; idx < BN_MONT_TABLE; idx += 1U) {
-            uint32_t d = (uint32_t)(idx ^ winval);
-            uint32_t eq = (uint32_t)((d - 1U) >> 31U) & 1U;  /* 1 iff d == 0U (d < 2^6) */
-            bn_limb_t mask = (bn_limb_t)(0U - eq);
+        /* constant-time gather of table[winval]: accumulate 4 limbs in registers across all entries */
+        {
             uint32_t j = 0U;
-            for(j = 0U; j < n; j += 1U) {
-                sel[j] |= table[((size_t)idx * n) + j] & mask;
+            while((j + 3U) < n) {
+                bn_limb_t s0 = 0U;
+                bn_limb_t s1 = 0U;
+                bn_limb_t s2 = 0U;
+                bn_limb_t s3 = 0U;
+                for(idx = 0U; idx < BN_MONT_TABLE; idx += 1U) {
+                    const uint32_t d = (uint32_t)(idx ^ winval);
+                    const uint32_t eq = (uint32_t)((d - 1U) >> 31U) & 1U;
+                    const bn_limb_t mask = (bn_limb_t)((bn_limb_t)0U - (bn_limb_t)eq);
+                    const bn_limb_t *row = &table[((size_t)idx * n) + j];
+                    s0 |= row[0] & mask;
+                    s1 |= row[1] & mask;
+                    s2 |= row[2] & mask;
+                    s3 |= row[3] & mask;
+                }
+                sel[j]      = s0;
+                sel[j + 1U] = s1;
+                sel[j + 2U] = s2;
+                sel[j + 3U] = s3;
+                j += 4U;
+            }
+            while(j < n) {
+                bn_limb_t s0 = 0U;
+                for(idx = 0U; idx < BN_MONT_TABLE; idx += 1U) {
+                    const uint32_t d = (uint32_t)(idx ^ winval);
+                    const uint32_t eq = (uint32_t)((d - 1U) >> 31U) & 1U;
+                    const bn_limb_t mask = (bn_limb_t)((bn_limb_t)0U - (bn_limb_t)eq);
+                    s0 |= table[((size_t)idx * n) + j] & mask;
+                }
+                sel[j] = s0;
+                j += 1U;
             }
         }
 
-        if(service != NULL) { service(); }
-        bn_mont_mul(acc, acc, sel, m_l, n, n0inv, t, tmp);
+        if(win_idx == nwin) {
+            noxtls_copy_u8((uint8_t *)(void *)acc, (size_t)n * sizeof(bn_limb_t),
+                           (const uint8_t *)(const void *)sel, (size_t)n * sizeof(bn_limb_t));
+        } else {
+            if(service != NULL) {
+                service();
+            }
+            bn_mont_mul(acc, acc, sel, m_l, n, n0inv, t, tmp);
+        }
     }
 
-    /* Convert out of Montgomery domain: result = acc * R^{-1} mod m = acc * 1 (mont). */
-    noxtls_secure_zero(RR, (size_t)n * sizeof(bn_limb_t));
-    RR[0] = 1U;
-    bn_mont_mul(acc, acc, RR, m_l, n, n0inv, t, tmp);
+    /* Convert out of Montgomery domain: result = acc * R^{-1} mod m. */
+    bn_mont_from(acc, acc, m_l, n, n0inv, tmp);
     bn_limbs_to_be(result, mod_len, acc, n);
 
     NOXTLS_SECURE_FREE(work, work_bytes);
@@ -2849,11 +3996,22 @@ static noxtls_return_t bn_mod_exp_mont(uint8_t *result, const uint8_t *base,
  * multiplication is the constant-time bn_mont_mul, so nothing depends on the base value.
  * Returns NOT_SUPPORTED for an even modulus, NOT_ENOUGH_MEMORY on allocation failure.
  */
+/**
+ * @internal
+ * @brief Bignum mod exp Montgomery public.
+ * @param result Output result.
+ * @param base Base input.
+ * @param exp Exp input.
+ * @param exp_len Exp len in bytes.
+ * @param mod Mod input.
+ * @param mod_len Mod len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t bn_mod_exp_mont_public(uint8_t *result, const uint8_t *base,
                                               const uint8_t *exp, uint32_t exp_len,
                                               const uint8_t *mod, uint32_t mod_len)
 {
-    const uint32_t n = (uint32_t)((mod_len + 3U) / 4U);
+    const uint32_t n = (uint32_t)((mod_len + (BN_LIMB_BYTES - 1U)) / BN_LIMB_BYTES);
     const size_t work_bytes = BN_MONT_WORK_LIMBS(n) * sizeof(bn_limb_t);
     uint32_t e_skip = 0U;
     uint32_t nb = 0U;
@@ -2909,12 +4067,12 @@ static noxtls_return_t bn_mod_exp_mont_public(uint8_t *result, const uint8_t *ba
                        (const uint8_t *)(const void *)aR, (size_t)n * sizeof(bn_limb_t));
         for(bitpos = nb - 1U; bitpos > 0U; bitpos -= 1U) {
             uint32_t bp = bitpos - 1U;
-            bn_mont_mul(acc, acc, acc, m_l, n, n0inv, t, tmp);
+            bn_mont_sqr(acc, acc, m_l, n, n0inv, tmp);  /* tmp | t: 2n + 2 limbs */
             if(bn_u8_bit(exp[exp_len - 1U - (bp >> 3U)], bp) != 0U) {
                 bn_mont_mul(acc, acc, aR, m_l, n, n0inv, t, tmp);
             }
         }
-        bn_mont_mul(acc, acc, RR, m_l, n, n0inv, t, tmp);  /* leave the Montgomery domain */
+        bn_mont_from(acc, acc, m_l, n, n0inv, tmp);  /* leave the Montgomery domain */
         bn_limbs_to_be(result, mod_len, acc, n);
     }
 
@@ -2923,11 +4081,32 @@ static noxtls_return_t bn_mod_exp_mont_public(uint8_t *result, const uint8_t *ba
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Bignum mod exp.
+ * @param result Output result.
+ * @param base Base input.
+ * @param exp Exp input.
+ * @param exp_len Exp len in bytes.
+ * @param mod Mod input.
+ * @param mod_len Mod len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_bn_mod_exp(uint8_t *result, const uint8_t *base, const uint8_t *exp, uint32_t exp_len, const uint8_t *mod, uint32_t mod_len)
 {
     return noxtls_bn_mod_exp_service(result, base, exp, exp_len, mod, mod_len, NULL);
 }
 
+/**
+ * @brief Bignum mod exp service.
+ * @param result Output result.
+ * @param base Base input.
+ * @param exp Exp input.
+ * @param exp_len Exp len in bytes.
+ * @param mod Mod input.
+ * @param mod_len Mod len in bytes.
+ * @param service Service parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_bn_mod_exp_service(uint8_t *result, const uint8_t *base,
     const uint8_t *exp, uint32_t exp_len, const uint8_t *mod, uint32_t mod_len,
     noxtls_bn_service_fn service)
@@ -2991,10 +4170,18 @@ noxtls_return_t noxtls_bn_mod_exp_service(uint8_t *result, const uint8_t *base,
 
     if((temp_result == NULL) || (temp_base == NULL) || (temp == NULL) || (exp_copy == NULL)) {
         (void)noxtls_debug_printf((const uint8_t *)"ERROR: noxtls_bn_mod_exp: Memory allocation failed!\n");
-        if(temp_result != NULL) { (void)noxtls_free(temp_result); }
-        if(temp_base != NULL) { (void)noxtls_free(temp_base); }
-        if(exp_copy != NULL) { (void)noxtls_free(exp_copy); }
-        if(temp != NULL) { (void)noxtls_free(temp); }
+        if(temp_result != NULL) {
+            (void)noxtls_free(temp_result);
+        }
+        if(temp_base != NULL) {
+            (void)noxtls_free(temp_base);
+        }
+        if(exp_copy != NULL) {
+            (void)noxtls_free(exp_copy);
+        }
+        if(temp != NULL) {
+            (void)noxtls_free(temp);
+        }
         /* Zero (not one) on failure: a stale "1" could be mistaken for a valid power. */
         noxtls_secure_zero((result), (size_t)(mod_len));
         return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
@@ -3068,7 +4255,9 @@ noxtls_return_t noxtls_bn_mod_exp_service(uint8_t *result, const uint8_t *base,
     {
         uint32_t i = 0U;
         for(i = total_bits; i > 0U; i -= 1U) {
-            if(service != NULL) { service(); }
+            if(service != NULL) {
+                service();
+            }
             uint32_t bitpos = (uint32_t)(i - 1U);
             uint8_t bit = (uint8_t)bn_u8_bit(exp_ptr[exp_bytes - 1U - (bitpos >> 3U)], bitpos);
 
@@ -3180,6 +4369,17 @@ noxtls_return_t noxtls_bn_mod_exp_public(uint8_t *result, const uint8_t *base,
     if(noxtls_bn_is_one(mod, mod_len) != 0) {
         return noxtls_bn_zero(result, mod_len);
     }
+    /* Strip leading zero bytes of this PUBLIC exponent before platform dispatch
+     * and software execution so zero-padded keys (e.g. 256-byte e = 65537) expose
+     * their true public exponent length. */
+    {
+        uint32_t e_skip = 0U;
+        while((e_skip < (exp_len - 1U)) && (exp[e_skip] == 0U)) {
+            e_skip += 1U;
+        }
+        exp = &exp[e_skip];
+        exp_len -= e_skip;
+    }
     rc = noxtls_bn_platform_try_mod_exp(result, base, exp, exp_len, mod, mod_len);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_SUCCESS;
@@ -3190,13 +4390,8 @@ noxtls_return_t noxtls_bn_mod_exp_public(uint8_t *result, const uint8_t *base,
     }
     rc = bn_mod_exp_mont_public(result, base, exp, exp_len, mod, mod_len);
     if(rc == NOXTLS_RETURN_NOT_SUPPORTED) {
-        /* even modulus: the generic (ladder) path. The ladder runs exp_len * 8 steps, so
-         * strip the leading zero bytes of this PUBLIC exponent first. */
-        uint32_t e_skip = 0U;
-        while((e_skip < (exp_len - 1U)) && (exp[e_skip] == 0U)) {
-            e_skip += 1U;
-        }
-        return noxtls_bn_mod_exp(result, base, &exp[e_skip], exp_len - e_skip, mod, mod_len);
+        /* even modulus: the generic (ladder) path. */
+        return noxtls_bn_mod_exp(result, base, exp, exp_len, mod, mod_len);
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero((result), (size_t)(mod_len));
@@ -3221,6 +4416,15 @@ noxtls_return_t noxtls_bn_mod_exp_public(uint8_t *result, const uint8_t *base,
  * @p out (n little-endian 32-bit limbs). Bytes above be_len read as zero. The access
  * pattern depends only on be_len, n and limb_off.
  */
+/**
+ * @internal
+ * @brief Bignum big-endian chunk to limbs.
+ * @param out Output buffer or value.
+ * @param n N parameter.
+ * @param be Big-endian input.
+ * @param be_len Big-endian len in bytes.
+ * @param limb_off Limb off parameter.
+ */
 static void bn_be_chunk_to_limbs(bn_limb_t *out, uint32_t n, const uint8_t *be, uint32_t be_len,
                                  uint32_t limb_off)
 {
@@ -3228,31 +4432,40 @@ static void bn_be_chunk_to_limbs(bn_limb_t *out, uint32_t n, const uint8_t *be, 
     uint32_t b = 0U;
     for(j = 0U; j < n; j += 1U) {
         bn_limb_t limb = 0U;
-        for(b = 4U; b > 0U; b -= 1U) {
-            uint32_t k = ((limb_off + j) * 4U) + (b - 1U);   /* byte index from the LSB end */
+        for(b = BN_LIMB_BYTES; b > 0U; b -= 1U) {
+            uint32_t k = ((limb_off + j) * BN_LIMB_BYTES) + (b - 1U);   /* byte index from the LSB end */
             uint32_t byte = (k < be_len) ? (uint32_t)be[be_len - 1U - k] : 0U;
-            limb = (bn_limb_t)((limb << 8U) | byte);
+            limb = (bn_limb_t)((limb << 8U) | (bn_limb_t)byte);
         }
         out[j] = limb;
     }
 }
 
 /* x = (x + y) mod m for x, y < m (n limbs), constant time. tmp: n-limb scratch. */
+/**
+ * @internal
+ * @brief Bignum constant-time add mod.
+ * @param x X parameter.
+ * @param y Y input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param tmp Tmp parameter.
+ */
 static void bn_ct_add_mod(bn_limb_t *x, const bn_limb_t *y, const bn_limb_t *m, uint32_t n,
                           bn_limb_t *tmp)
 {
     uint32_t j = 0U;
-    uint64_t carry = 0U;
+    bn_dlimb_t carry = 0U;
     bn_limb_t borrow;
     bn_limb_t mask;
 
     for(j = 0U; j < n; j += 1U) {
-        uint64_t s = (uint64_t)x[j] + (uint64_t)y[j] + carry;
+        bn_dlimb_t s = (bn_dlimb_t)x[j] + (bn_dlimb_t)y[j] + carry;
         x[j] = (bn_limb_t)s;
         carry = s >> BN_LIMB_BITS;
     }
     borrow = bn_limbs_sub(tmp, x, m, n);
-    mask = (bn_limb_t)(0U - ((bn_limb_t)carry | (1U - borrow)));
+    mask = (bn_limb_t)((bn_limb_t)0U - ((bn_limb_t)carry | ((bn_limb_t)1U - borrow)));
     for(j = 0U; j < n; j += 1U) {
         x[j] = (tmp[j] & mask) | (x[j] & ~mask);
     }
@@ -3262,6 +4475,16 @@ static void bn_ct_add_mod(bn_limb_t *x, const bn_limb_t *y, const bn_limb_t *m, 
  * rem = a mod m by bit-serial shift and masked conditional subtraction: a_len * 8 fixed
  * iterations, each a shift, a full-width subtraction and a masked select. Works for any
  * non-zero m (used for an even modulus, where Montgomery does not apply). tmp: n limbs.
+ */
+/**
+ * @internal
+ * @brief Bignum mod constant-time bitserial.
+ * @param rem Rem parameter.
+ * @param a A input.
+ * @param a_len A len in bytes.
+ * @param m M input.
+ * @param n N parameter.
+ * @param tmp Tmp parameter.
  */
 static void bn_mod_ct_bitserial(bn_limb_t *rem, const uint8_t *a, uint32_t a_len,
                                 const bn_limb_t *m, uint32_t n, bn_limb_t *tmp)
@@ -3296,6 +4519,12 @@ static void bn_mod_ct_bitserial(bn_limb_t *rem, const uint8_t *a, uint32_t a_len
  * See noxtls_bignum.h. Odd modulus: Montgomery Horner evaluation over n-limb chunks of a
  * (two Montgomery multiplications and one masked addition per chunk, plus R^2 mod m);
  * even modulus: bit-serial masked subtraction. No platform hook is used.
+ * @param result Output result.
+ * @param a A input.
+ * @param a_len A len in bytes.
+ * @param mod Mod input.
+ * @param mod_len Mod len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_mod_ct(uint8_t *result, const uint8_t *a, uint32_t a_len,
                                  const uint8_t *mod, uint32_t mod_len)
@@ -3331,7 +4560,28 @@ noxtls_return_t noxtls_bn_mod_ct(uint8_t *result, const uint8_t *a, uint32_t a_l
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
-    n = (mod_len + 3U) / 4U;
+    /* Fast constant-time single subtraction when a_len == mod_len and the top bit of mod
+     * is set (2^(8*mod_len - 1) <= mod < 2^(8*mod_len), so 0 <= a < 2*mod). Supports
+     * in-place aliasing (result == a) with zero heap allocation. */
+    if((a_len == mod_len) && ((mod[0] & 0x80U) != 0U)) {
+        uint32_t borrow = 0U;
+        uint32_t sub_mask = 0U;
+        uint32_t sub_borrow = 0U;
+        for(i = mod_len; i > 0U; i -= 1U) {
+            const uint32_t diff = ((uint32_t)a[i - 1U] - (uint32_t)mod[i - 1U]) - borrow;
+            borrow = (diff >> 31U) & 1U;
+        }
+        sub_mask = (uint32_t)0U - (borrow ^ 1U);
+        for(i = mod_len; i > 0U; i -= 1U) {
+            const uint32_t mb = (uint32_t)mod[i - 1U] & sub_mask;
+            const uint32_t diff = ((uint32_t)a[i - 1U] - mb) - sub_borrow;
+            result[i - 1U] = (uint8_t)(diff & 0xFFU);
+            sub_borrow = (diff >> 31U) & 1U;
+        }
+        return NOXTLS_RETURN_SUCCESS;
+    }
+
+    n = (mod_len + (BN_LIMB_BYTES - 1U)) / BN_LIMB_BYTES;
     work_bytes = BN_MONT_WORK_LIMBS(n) * sizeof(bn_limb_t);
     work = (bn_limb_t*)NOXTLS_CALLOC(BN_MONT_WORK_LIMBS(n), sizeof(bn_limb_t));
     if(work == NULL) {
@@ -3351,7 +4601,7 @@ noxtls_return_t noxtls_bn_mod_ct(uint8_t *result, const uint8_t *a, uint32_t a_l
          * keeps acc = (a >> (32 n c)) * R mod m: acc = mont(acc, RR) + mont(A_c, RR). Each
          * Montgomery product has an operand < R and RR < m, so it is fully reduced. The
          * final mont(acc, 1) removes the factor R. m == 1 is excluded below (RR needs m > 1). */
-        const uint32_t a_limbs = (a_len + 3U) / 4U;
+        const uint32_t a_limbs = (a_len + (BN_LIMB_BYTES - 1U)) / BN_LIMB_BYTES;
         const uint32_t chunks = (a_limbs + n - 1U) / n;
         bn_limb_t n0inv;
         uint32_t c = 0U;
@@ -3361,14 +4611,16 @@ noxtls_return_t noxtls_bn_mod_ct(uint8_t *result, const uint8_t *a, uint32_t a_l
             n0inv = bn_mont_n0inv(m_l[0]);
             bn_mont_RR(RR, m_l, n, n0inv, t, tmp, NULL);
             for(c = chunks; c > 0U; c -= 1U) {
-                bn_mont_mul(acc, acc, RR, m_l, n, n0inv, t, tmp);
                 bn_be_chunk_to_limbs(chunk, n, a, a_len, (c - 1U) * n);
-                bn_mont_mul(chunk, chunk, RR, m_l, n, n0inv, t, tmp);
-                bn_ct_add_mod(acc, chunk, m_l, n, tmp);
+                if(c == chunks) {
+                    bn_mont_mul(acc, chunk, RR, m_l, n, n0inv, t, tmp);
+                } else {
+                    bn_mont_mul(acc, acc, RR, m_l, n, n0inv, t, tmp);
+                    bn_mont_mul(chunk, chunk, RR, m_l, n, n0inv, t, tmp);
+                    bn_ct_add_mod(acc, chunk, m_l, n, tmp);
+                }
             }
-            noxtls_secure_zero(RR, (size_t)n * sizeof(bn_limb_t));
-            RR[0] = 1U;
-            bn_mont_mul(acc, acc, RR, m_l, n, n0inv, t, tmp);
+            bn_mont_from(acc, acc, m_l, n, n0inv, tmp);
         }
     } else {
         bn_mod_ct_bitserial(acc, a, a_len, m_l, n, tmp);
@@ -3387,6 +4639,12 @@ noxtls_return_t noxtls_bn_mod_ct(uint8_t *result, const uint8_t *a, uint32_t a_l
  * p - 2 with the fixed-window Montgomery exponentiation, and the result is checked with
  * a * result == 1 (mod p), so a zero a or a composite p fails instead of returning a wrong
  * inverse. Only the final pass/fail outcome selects a branch.
+ * @param result Output result.
+ * @param a A input.
+ * @param a_len A len in bytes.
+ * @param p P input.
+ * @param p_len P len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_bn_mod_inv_prime_ct(uint8_t *result, const uint8_t *a, uint32_t a_len,
                                            const uint8_t *p, uint32_t p_len)
@@ -3463,6 +4721,13 @@ noxtls_return_t noxtls_bn_mod_inv_prime_ct(uint8_t *result, const uint8_t *a, ui
  * ===================================================================== */
 
 /* Returns 1 when the n-limb value is zero, otherwise 0. */
+/**
+ * @internal
+ * @brief Bignum inv is zero.
+ * @param a A input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t bn_inv_is_zero(const bn_limb_t *a, uint32_t n)
 {
     uint32_t i = 0U;
@@ -3474,6 +4739,13 @@ static uint32_t bn_inv_is_zero(const bn_limb_t *a, uint32_t n)
 }
 
 /* Returns 1 when the n-limb value is one, otherwise 0. */
+/**
+ * @internal
+ * @brief Bignum inv is one.
+ * @param a A input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t bn_inv_is_one(const bn_limb_t *a, uint32_t n)
 {
     uint32_t i = 0U;
@@ -3488,6 +4760,14 @@ static uint32_t bn_inv_is_one(const bn_limb_t *a, uint32_t n)
 }
 
 /* Returns 1 when a >= b (both n limbs), otherwise 0. */
+/**
+ * @internal
+ * @brief Bignum inv ge.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t bn_inv_ge(const bn_limb_t *a, const bn_limb_t *b, uint32_t n)
 {
     uint32_t i = n;
@@ -3504,75 +4784,89 @@ static uint32_t bn_inv_ge(const bn_limb_t *a, const bn_limb_t *b, uint32_t n)
 }
 
 /* r = a + b over n limbs; returns the final carry (0 or 1). r may alias a or b. */
+/**
+ * @internal
+ * @brief Bignum inv add.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ * @return Result value.
+ */
 static bn_limb_t bn_inv_add(bn_limb_t *r, const bn_limb_t *a, const bn_limb_t *b, uint32_t n)
 {
     uint32_t i = 0U;
-    uint64_t carry = 0U;
+    bn_dlimb_t carry = 0U;
     for(i = 0U; i < n; i += 1U) {
-        uint64_t s = (uint64_t)a[i] + (uint64_t)b[i] + carry;
+        bn_dlimb_t s = (bn_dlimb_t)a[i] + (bn_dlimb_t)b[i] + carry;
         r[i] = (bn_limb_t)s;
-        carry = s >> 32U;
+        carry = s >> BN_LIMB_BITS;
     }
     return (bn_limb_t)carry;
 }
 
-/* a = (top_bit:a) >> 1 over n limbs; @p top_bit (0 or 1) becomes the new most significant bit. */
-static void bn_inv_shr1(bn_limb_t *a, uint32_t n, bn_limb_t top_bit)
-{
-    uint32_t i = 0U;
-    for(i = 0U; i < n; i += 1U) {
-        bn_limb_t hi = ((i + 1U) < n) ? a[i + 1U] : top_bit;
-        a[i] = (bn_limb_t)((a[i] >> 1U) | (bn_limb_t)(hi << 31U));
-    }
-}
-
-/* x = x / 2 mod m for odd m and x < m (n limbs). */
-static void bn_inv_half_mod(bn_limb_t *x, const bn_limb_t *m, uint32_t n)
-{
-    bn_limb_t carry = 0U;
-    if((x[0] & 1U) != 0U) {
-        carry = bn_inv_add(x, x, m, n);
-    }
-    bn_inv_shr1(x, n, carry);
-}
-
 /* x = (x - y) mod m for x, y < m (n limbs). */
+/**
+ * @internal
+ * @brief Bignum inv sub mod.
+ * @param x X parameter.
+ * @param y Y input.
+ * @param m M input.
+ * @param n N parameter.
+ */
 static void bn_inv_sub_mod(bn_limb_t *x, const bn_limb_t *y, const bn_limb_t *m, uint32_t n)
 {
     if(bn_limbs_sub(x, x, y, n) != 0U) {
-        /* x - y wrapped modulo 2^(32n); adding m wraps back into [0, m). */
+        /* x - y wrapped modulo 2^(BN_LIMB_BITS*n); adding m wraps back into [0, m). */
         (void)bn_inv_add(x, x, m, n);
     }
 }
 
-/* out (w limbs) = a * b mod 2^(32w), with a and b taken as w-limb values. out must not alias a or b. */
+/* out (w limbs) = a * b mod 2^(BN_LIMB_BITS*w), with a and b taken as w-limb values. out must not alias a or b. */
+/**
+ * @internal
+ * @brief Bignum inv mul lo.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ * @param w W parameter.
+ */
 static void bn_inv_mul_lo(bn_limb_t *out, const bn_limb_t *a, const bn_limb_t *b, uint32_t w)
 {
     uint32_t i = 0U;
     uint32_t j = 0U;
     noxtls_secure_zero(out, (size_t)w * sizeof(bn_limb_t));
     for(i = 0U; i < w; i += 1U) {
-        uint64_t carry = 0U;
+        bn_dlimb_t carry = 0U;
         for(j = 0U; (i + j) < w; j += 1U) {
-            uint64_t t = (uint64_t)out[i + j] + ((uint64_t)a[i] * (uint64_t)b[j]) + carry;
+            bn_dlimb_t t = (bn_dlimb_t)out[i + j] + ((bn_dlimb_t)a[i] * (bn_dlimb_t)b[j]) + carry;
             out[i + j] = (bn_limb_t)t;
-            carry = t >> 32U;
+            carry = t >> BN_LIMB_BITS;
         }
     }
 }
 
 /* out (na + nb limbs) = a (na limbs) * b (nb limbs). out must not alias a or b. */
+/**
+ * @internal
+ * @brief Bignum inv mul full.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param na Na parameter.
+ * @param b B input.
+ * @param nb Nb parameter.
+ */
 static void bn_inv_mul_full(bn_limb_t *out, const bn_limb_t *a, uint32_t na, const bn_limb_t *b, uint32_t nb)
 {
     uint32_t i = 0U;
     uint32_t j = 0U;
     noxtls_secure_zero(out, ((size_t)na + (size_t)nb) * sizeof(bn_limb_t));
     for(i = 0U; i < na; i += 1U) {
-        uint64_t carry = 0U;
+        bn_dlimb_t carry = 0U;
         for(j = 0U; j < nb; j += 1U) {
-            uint64_t t = (uint64_t)out[i + j] + ((uint64_t)a[i] * (uint64_t)b[j]) + carry;
+            bn_dlimb_t t = (bn_dlimb_t)out[i + j] + ((bn_dlimb_t)a[i] * (bn_dlimb_t)b[j]) + carry;
             out[i + j] = (bn_limb_t)t;
-            carry = t >> 32U;
+            carry = t >> BN_LIMB_BITS;
         }
         out[i + nb] = (bn_limb_t)carry;
     }
@@ -3581,6 +4875,15 @@ static void bn_inv_mul_full(bn_limb_t *out, const bn_limb_t *a, uint32_t na, con
 /*
  * r = a^-1 mod 2^(32w) for odd a (low w limbs of a are used), by Newton/Hensel
  * lifting r <- r * (2 - a * r). t1 and t2 are w-limb scratch buffers.
+ */
+/**
+ * @internal
+ * @brief Bignum inv pow2.
+ * @param r R parameter.
+ * @param a A input.
+ * @param w W parameter.
+ * @param t1 T1 parameter.
+ * @param t2 T2 parameter.
  */
 static void bn_inv_pow2(bn_limb_t *r, const bn_limb_t *a, uint32_t w, bn_limb_t *t1, bn_limb_t *t2)
 {
@@ -3608,17 +4911,321 @@ static void bn_inv_pow2(bn_limb_t *r, const bn_limb_t *a, uint32_t w, bn_limb_t 
     }
 }
 
+/* Number of trailing zero bits of a non-zero 32-bit word (de Bruijn, O(1), MISRA-clean). */
+/**
+ * @internal
+ * @brief Bignum inv ctz32.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_ctz32(uint32_t x)
+{
+    static const uint8_t k_debruijn32[32] = {
+        0U, 1U, 28U, 2U, 29U, 14U, 24U, 3U,
+        30U, 22U, 20U, 15U, 25U, 17U, 4U, 8U,
+        31U, 27U, 13U, 23U, 21U, 19U, 16U, 7U,
+        26U, 12U, 18U, 6U, 11U, 5U, 10U, 9U
+    };
+    const uint32_t lsb = x & (0U - x);
+    return (uint32_t)k_debruijn32[(lsb * 0x077CB531U) >> 27U];
+}
+
+/* Number of trailing zero bits of a non-zero limb (variable time). */
+/**
+ * @internal
+ * @brief Bignum inv ctz.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_ctz(bn_limb_t x)
+{
+#if NOXTLS_BN_MONT_LIMB64
+    const uint32_t lo = (uint32_t)x;
+    if(lo != 0U) {
+        return bn_inv_ctz32(lo);
+    }
+    return 32U + bn_inv_ctz32((uint32_t)(x >> 32U));
+#else
+    return bn_inv_ctz32((uint32_t)x);
+#endif
+}
+
+/* a = a >> z over n limbs, 1 <= z <= 31. */
+/**
+ * @internal
+ * @brief Bignum inv shr.
+ * @param a A parameter.
+ * @param n N parameter.
+ * @param z Z parameter.
+ */
+static void bn_inv_shr(bn_limb_t *a, uint32_t n, uint32_t z)
+{
+    uint32_t i = 0U;
+    for(i = 0U; (i + 1U) < n; i += 1U) {
+        a[i] = (bn_limb_t)((a[i] >> z) | (bn_limb_t)(a[i + 1U] << (BN_LIMB_BITS - z)));
+    }
+    a[n - 1U] >>= z;
+}
+
+/*
+ * x = x / 2^z mod m for odd m, x < m, 1 <= z <= 31, in one pass: with
+ * k = (x * (-m^-1)) mod 2^z the sum x + k * m is divisible by 2^z and
+ * (x + k * m) / 2^z < m. n0inv = -m^-1 mod 2^32.
+ */
+/**
+ * @internal
+ * @brief Bignum inv div pow2 mod.
+ * @param x X parameter.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param z Z parameter.
+ */
+static void bn_inv_div_pow2_mod(bn_limb_t *x, const bn_limb_t *m, uint32_t n, bn_limb_t n0inv, uint32_t z)
+{
+    const bn_limb_t k = (bn_limb_t)((x[0] * n0inv) & (bn_limb_t)(((bn_limb_t)1U << z) - 1U));
+    bn_limb_t carry = 0U;
+    bn_limb_t prev = 0U;
+    uint32_t i = 0U;
+
+    for(i = 0U; i < n; i += 1U) {
+        bn_limb_t w = x[i];
+        BN_MULADD2(w, carry, k, m[i]);
+        if(i > 0U) {
+            x[i - 1U] = (bn_limb_t)((prev >> z) | (bn_limb_t)(w << (BN_LIMB_BITS - z)));
+        }
+        prev = w;
+    }
+    x[n - 1U] = (bn_limb_t)((prev >> z) | (bn_limb_t)(carry << (BN_LIMB_BITS - z)));
+}
+
+/* r = a - b over n limbs (a >= b); returns 1 when the difference is zero. r may alias a. */
+/**
+ * @internal
+ * @brief Bignum inv sub is zero.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_sub_is_zero(bn_limb_t *r, const bn_limb_t *a, const bn_limb_t *b, uint32_t n)
+{
+    uint32_t i = 0U;
+    bn_limb_t borrow = 0U;
+    bn_limb_t acc = 0U;
+    for(i = 0U; i < n; i += 1U) {
+        const bn_limb_t ai = a[i];
+        const bn_limb_t d = ai - b[i];
+        const bn_limb_t e = d - borrow;
+        const bn_limb_t under_a = (ai < b[i]) ? 1U : 0U;
+        const bn_limb_t under_d = (d < borrow) ? 1U : 0U;
+        borrow = under_a | under_d;
+        r[i] = e;
+        acc |= e;
+    }
+    return (acc == 0U) ? 1U : 0U;
+}
+
+#if !NOXTLS_BN_MONT_LIMB64
+/*
+ * Pornin 29-bit batched binary GCD helpers (32-bit limbs).
+ *
+ * Each outer step runs 29 binary-GCD iterations on 31-bit top + 29-bit bottom
+ * approximations in 4 uint32_t registers, yielding signed 2x2 matrix entries
+ * with |f| + |g| <= 2^29, then updates (v, u) and cofactors (x2, x1) mod m
+ * in one linear pass per pair. All intermediate products satisfy
+ * |f*a + g*b + q*m + carry| <= 2^62 + 2^30 < 2^63 - 1 (no int64_t overflow).
+ */
+#define BN_INV_BATCH_BITS 29U
+#define BN_INV_BATCH_MASK ((uint32_t)0x1FFFFFFFU)
+
+/**
+ * @internal
+ * @brief Bignum inv clz32.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_clz32(uint32_t x)
+{
+    uint32_t n = 0U;
+    uint32_t v = x;
+    if(v == 0U) {
+        return 32U;
+    }
+    if((v & 0xFFFF0000U) == 0U) {
+        n += 16U;
+        v <<= 16U;
+    }
+    if((v & 0xFF000000U) == 0U) {
+        n += 8U;
+        v <<= 8U;
+    }
+    if((v & 0xF0000000U) == 0U) {
+        n += 4U;
+        v <<= 4U;
+    }
+    if((v & 0xC0000000U) == 0U) {
+        n += 2U;
+        v <<= 2U;
+    }
+    if((v & 0x80000000U) == 0U) {
+        n += 1U;
+    }
+    return n;
+}
+
+/**
+ * @internal
+ * @brief Bignum inv top31.
+ * @param w W input.
+ * @param nu Nu parameter.
+ * @param word_idx Word idx.
+ * @param bit_off Bit off parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_top31(const uint32_t *w, uint32_t nu, uint32_t word_idx, uint32_t bit_off)
+{
+    const uint32_t lo = (word_idx < nu) ? w[word_idx] : 0U;
+    if(bit_off == 0U) {
+        return lo;
+    }
+    const uint32_t hi = ((word_idx + 1U) < nu) ? w[word_idx + 1U] : 0U;
+    return (lo >> bit_off) | (hi << (32U - bit_off));
+}
+
+/* dst[0..nu-1] = |(f * v + g * u) / 2^29| where (f * v + g * u) is divisible by 2^29.
+ * Returns 1 if the signed value was negative (and therefore negated), 0 otherwise. */
+/**
+ * @internal
+ * @brief Bignum inv lincomb shr29.
+ * @param dst Dst output buffer.
+ * @param v V input.
+ * @param u U input.
+ * @param nu Nu parameter.
+ * @param f F parameter.
+ * @param g G parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t bn_inv_lincomb_shr29(uint32_t *dst, const uint32_t *v, const uint32_t *u,
+                                     uint32_t nu, int32_t f, int32_t g)
+{
+    const int64_t f64 = (int64_t)f;
+    const int64_t g64 = (int64_t)g;
+    int64_t carry = 0;
+    uint32_t prev = 0U;
+    uint32_t i = 0U;
+    uint32_t neg = 0U;
+
+    for(i = 0U; i < nu; i += 1U) {
+        const int64_t acc = carry + (f64 * (int64_t)v[i]) + (g64 * (int64_t)u[i]);
+        const uint64_t uacc = (uint64_t)acc;
+        const uint32_t w = (uint32_t)(uacc & 0xFFFFFFFFULL);
+        carry = (int64_t)(int32_t)(uint32_t)(uacc >> 32U);
+        if(i > 0U) {
+            dst[i - 1U] = (prev >> BN_INV_BATCH_BITS) | (w << (32U - BN_INV_BATCH_BITS));
+        }
+        prev = w;
+    }
+    {
+        const uint32_t top_w = (uint32_t)((uint64_t)carry & 0xFFFFFFFFULL);
+        dst[nu - 1U] = (prev >> BN_INV_BATCH_BITS) | (top_w << (32U - BN_INV_BATCH_BITS));
+        if(carry < 0) {
+            uint64_t c = 1ULL;
+            for(i = 0U; i < nu; i += 1U) {
+                const uint32_t inv_w = ~dst[i];
+                const uint64_t s = (uint64_t)inv_w + c;
+                dst[i] = (uint32_t)s;
+                c = s >> 32U;
+            }
+            neg = 1U;
+        }
+    }
+    return neg;
+}
+
+/* dst[0..n-1] = (f * x2 + g * x1) / 2^29 mod m, for odd m, x1/x2 < m, |f|+|g| <= 2^29. */
+/**
+ * @internal
+ * @brief Bignum inv cofactor mod.
+ * @param dst Dst output buffer.
+ * @param x2 X2 input.
+ * @param x1 X1 input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param n0inv N0inv parameter.
+ * @param f F parameter.
+ * @param g G parameter.
+ */
+static void bn_inv_cofactor_mod(uint32_t *dst, const uint32_t *x2, const uint32_t *x1,
+                                const uint32_t *m, uint32_t n, uint32_t n0inv,
+                                int32_t f, int32_t g)
+{
+    const int64_t f64 = (int64_t)f;
+    const int64_t g64 = (int64_t)g;
+    const int64_t t0 = (f64 * (int64_t)x2[0]) + (g64 * (int64_t)x1[0]);
+    const uint32_t lo0 = (uint32_t)((uint64_t)t0 & 0xFFFFFFFFULL);
+    const uint32_t q32 = (lo0 * n0inv) & BN_INV_BATCH_MASK;
+    const int64_t q64 = (int64_t)q32;
+    int64_t carry = 0;
+    uint32_t prev = 0U;
+    uint32_t i = 0U;
+
+    for(i = 0U; i < n; i += 1U) {
+        const int64_t acc = carry + (f64 * (int64_t)x2[i]) + (g64 * (int64_t)x1[i]) + (q64 * (int64_t)m[i]);
+        const uint64_t uacc = (uint64_t)acc;
+        const uint32_t w = (uint32_t)(uacc & 0xFFFFFFFFULL);
+        carry = (int64_t)(int32_t)(uint32_t)(uacc >> 32U);
+        if(i > 0U) {
+            dst[i - 1U] = (prev >> BN_INV_BATCH_BITS) | (w << (32U - BN_INV_BATCH_BITS));
+        }
+        prev = w;
+    }
+    {
+        const uint32_t top_w = (uint32_t)((uint64_t)carry & 0xFFFFFFFFULL);
+        dst[n - 1U] = (prev >> BN_INV_BATCH_BITS) | (top_w << (32U - BN_INV_BATCH_BITS));
+        if(carry < 0) {
+            (void)bn_inv_add(dst, dst, m, n);
+        } else if(((top_w >> BN_INV_BATCH_BITS) != 0U) || (bn_inv_ge(dst, m, n) != 0U)) {
+            (void)bn_limbs_sub(dst, dst, m, n);
+        } else {
+            /* Already in [0, m). */
+        }
+    }
+}
+#endif /* !NOXTLS_BN_MONT_LIMB64 */
+
 /*
  * Binary extended GCD for odd m > 1: on success x1 holds a^-1 mod m (x1 < m).
- * a may be >= m (it only seeds the GCD pair). All buffers are n limbs.
+ * a may be >= m (it only seeds the GCD pair). All buffers are n limbs; scratch is 2n limbs.
  * Returns NOXTLS_RETURN_FAILED when gcd(a, m) != 1.
+ *
+ * Invariants: x1 * a == u and x2 * a == v (mod m), u, v > 0 until the end. On 32-bit
+ * limb targets, 29-bit Pornin-batched binary GCD shrinks (v, u) down to <= 32 bits in
+ * ~n*32/29 passes before the final single-limb loop. Variable time: callers invert values
+ * that are public or blinded.
+ */
+/**
+ * @internal
+ * @brief Bignum inv odd.
+ * @param a A input.
+ * @param m M input.
+ * @param n N parameter.
+ * @param u U parameter.
+ * @param v V parameter.
+ * @param x1 X1 parameter.
+ * @param x2 X2 parameter.
+ * @param scratch Scratch parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t bn_inv_odd(const bn_limb_t *a, const bn_limb_t *m, uint32_t n,
-                                  bn_limb_t *u, bn_limb_t *v, bn_limb_t *x1, bn_limb_t *x2)
+                                  bn_limb_t *u, bn_limb_t *v, bn_limb_t *x1, bn_limb_t *x2,
+                                  bn_limb_t *scratch)
 {
     uint32_t i = 0U;
     uint32_t iter = 0U;
     const uint32_t max_iter = (2U * n * BN_LIMB_BITS) + 4U;
+    const bn_limb_t n0inv = bn_mont_n0inv(m[0]);
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     uint32_t done = 0U;
 
@@ -3633,39 +5240,140 @@ static noxtls_return_t bn_inv_odd(const bn_limb_t *a, const bn_limb_t *m, uint32
         return NOXTLS_RETURN_FAILED;
     }
 
-    while((done == 0U) && (iter < max_iter)) {
-        iter += 1U;
-        if(bn_inv_is_one(u, n) != 0U) {
-            rc = NOXTLS_RETURN_SUCCESS;
-            done = 1U;
-        } else if(bn_inv_is_one(v, n) != 0U) {
+#if !NOXTLS_BN_MONT_LIMB64
+    if((n >= 2U) && (scratch != NULL)) {
+        uint32_t *t1 = scratch;
+        uint32_t *t2 = &scratch[n];
+        uint32_t nu = n;
+        uint32_t batch = 0U;
+        const uint32_t max_batches = (4U * n) + 16U;
+
+        while((done == 0U) && (batch < max_batches)) {
+            uint32_t top_or;
+            uint32_t bl;
+            uint32_t shift;
+            uint32_t widx;
+            uint32_t boff;
+            uint32_t ha;
+            uint32_t hb;
+            uint32_t la;
+            uint32_t lb;
+            int32_t f0 = 1;
+            int32_t g0 = 0;
+            int32_t f1 = 0;
+            int32_t g1 = 1;
+            uint32_t step;
+            uint32_t neg_v;
+            uint32_t neg_u;
+
+            while((nu > 1U) && ((u[nu - 1U] | v[nu - 1U]) == 0U)) {
+                nu -= 1U;
+            }
+            top_or = u[nu - 1U] | v[nu - 1U];
+            bl = (nu * 32U) - bn_inv_clz32(top_or);
+            if(bl <= 31U) {
+                break;
+            }
+
+            shift = bl - 31U;
+            widx = shift >> 5U;
+            boff = shift & 31U;
+            ha = bn_inv_top31(v, nu, widx, boff);
+            hb = bn_inv_top31(u, nu, widx, boff);
+            la = v[0];
+            lb = u[0];
+
+            for(step = 0U; step < BN_INV_BATCH_BITS; step += 1U) {
+                if((lb & 1U) == 0U) {
+                    lb >>= 1U;
+                    hb >>= 1U;
+                    f0 += f0;
+                    g0 += g0;
+                } else {
+                    if(hb < ha) {
+                        uint32_t ut;
+                        int32_t st;
+                        ut = ha; ha = hb; hb = ut;
+                        ut = la; la = lb; lb = ut;
+                        st = f0; f0 = f1; f1 = st;
+                        st = g0; g0 = g1; g1 = st;
+                    }
+                    hb = (hb - ha) >> 1U;
+                    lb = (lb - la) >> 1U;
+                    f1 -= f0;
+                    g1 -= g0;
+                    f0 += f0;
+                    g0 += g0;
+                }
+            }
+
+            neg_v = bn_inv_lincomb_shr29(t1, v, u, nu, f0, g0);
+            neg_u = bn_inv_lincomb_shr29(t2, v, u, nu, f1, g1);
+            for(i = 0U; i < nu; i += 1U) {
+                v[i] = t1[i];
+                u[i] = t2[i];
+            }
+            if(neg_v != 0U) {
+                f0 = -f0;
+                g0 = -g0;
+            }
+            if(neg_u != 0U) {
+                f1 = -f1;
+                g1 = -g1;
+            }
+
+            bn_inv_cofactor_mod(t1, x2, x1, m, n, n0inv, f0, g0);
+            bn_inv_cofactor_mod(t2, x2, x1, m, n, n0inv, f1, g1);
             for(i = 0U; i < n; i += 1U) {
-                x1[i] = x2[i];
+                x2[i] = t1[i];
+                x1[i] = t2[i];
             }
-            rc = NOXTLS_RETURN_SUCCESS;
-            done = 1U;
-        } else {
-            /* u and v are non-zero here, so the halving loops terminate. */
-            while((u[0] & 1U) == 0U) {
-                bn_inv_shr1(u, n, 0U);
-                bn_inv_half_mod(x1, m, n);
-            }
-            while((v[0] & 1U) == 0U) {
-                bn_inv_shr1(v, n, 0U);
-                bn_inv_half_mod(x2, m, n);
-            }
-            if(bn_inv_ge(u, v, n) != 0U) {
-                (void)bn_limbs_sub(u, u, v, n);
-                bn_inv_sub_mod(x1, x2, m, n);
-            } else {
-                (void)bn_limbs_sub(v, v, u, n);
-                bn_inv_sub_mod(x2, x1, m, n);
-            }
-            /* u == v (> 1) before the subtraction means gcd(a, m) != 1. */
-            if((bn_inv_is_zero(u, n) != 0U) || (bn_inv_is_zero(v, n) != 0U)) {
-                rc = NOXTLS_RETURN_FAILED;
+
+            if(bn_inv_is_zero(u, nu) != 0U) {
+                if(bn_inv_is_one(v, nu) != 0U) {
+                    for(i = 0U; i < n; i += 1U) {
+                        x1[i] = x2[i];
+                    }
+                    rc = NOXTLS_RETURN_SUCCESS;
+                }
                 done = 1U;
             }
+            batch += 1U;
+        }
+    }
+#else
+    (void)scratch;
+#endif
+
+    while((done == 0U) && (iter < max_iter)) {
+        iter += 1U;
+        /* u and v are non-zero here, so the shifts terminate. */
+        while((u[0] & 1U) == 0U) {
+            const uint32_t z = (u[0] == 0U) ? (BN_LIMB_BITS - 1U) : bn_inv_ctz(u[0]);
+            bn_inv_shr(u, n, z);
+            bn_inv_div_pow2_mod(x1, m, n, n0inv, z);
+        }
+        while((v[0] & 1U) == 0U) {
+            const uint32_t z = (v[0] == 0U) ? (BN_LIMB_BITS - 1U) : bn_inv_ctz(v[0]);
+            bn_inv_shr(v, n, z);
+            bn_inv_div_pow2_mod(x2, m, n, n0inv, z);
+        }
+        if(bn_inv_ge(u, v, n) != 0U) {
+            const uint32_t zero = bn_inv_sub_is_zero(u, u, v, n);
+            bn_inv_sub_mod(x1, x2, m, n);
+            if(zero != 0U) {
+                /* u == v before the subtraction: v = gcd(a, m). */
+                if(bn_inv_is_one(v, n) != 0U) {
+                    for(i = 0U; i < n; i += 1U) {
+                        x1[i] = x2[i];
+                    }
+                    rc = NOXTLS_RETURN_SUCCESS;
+                }
+                done = 1U;
+            }
+        } else {
+            (void)bn_inv_sub_is_zero(v, v, u, n);   /* u < v: never zero */
+            bn_inv_sub_mod(x2, x1, m, n);
         }
     }
     return rc;
@@ -3709,6 +5417,16 @@ noxtls_return_t noxtls_bn_mod_inv(uint8_t *result, const uint8_t *a, uint32_t a_
      * used to size a write into the caller's buffer. */
     if((m_len > (UINT32_MAX / 8U)) || (a_len > (UINT32_MAX / 8U))) {
         return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    /* Optional platform hardware modular inversion hook (public or blinded inputs). */
+    {
+        const noxtls_return_t hw_rc = noxtls_bn_platform_try_mod_inv(result, a, a_len, m, m_len);
+        if(hw_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            if(hw_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(result, (size_t)m_len);
+            }
+            return hw_rc;
+        }
     }
     /* Fast path for the secp256r1 prime field: a^(p-2) mod p (constant-time ladder). */
     {
@@ -3758,7 +5476,7 @@ noxtls_return_t noxtls_bn_mod_inv(uint8_t *result, const uint8_t *a, uint32_t a_
     }
 
     /* Limb count large enough for both operands. */
-    n = (((a_len > m_len) ? a_len : m_len) + 3U) / 4U;
+    n = (((a_len > m_len) ? a_len : m_len) + (BN_LIMB_BYTES - 1U)) / BN_LIMB_BYTES;
 
     /* buf[0..6]: n limbs (a, m, u, v, x1, x2, o); buf[7]: 2n limbs (scratch / product). */
     for(i = 0U; i < BN_INV_NBUF; i += 1U) {
@@ -3788,7 +5506,7 @@ noxtls_return_t noxtls_bn_mod_inv(uint8_t *result, const uint8_t *a, uint32_t a_
         if((bn_inv_is_zero(ml, n) != 0U) || (bn_inv_is_one(ml, n) != 0U)) {
             rc = NOXTLS_RETURN_FAILED;                    /* m <= 1: no inverse */
         } else if((ml[0] & 1U) != 0U) {
-            rc = bn_inv_odd(al, ml, n, u, v, x1, x2);     /* odd modulus */
+            rc = bn_inv_odd(al, ml, n, u, v, x1, x2, wide); /* odd modulus */
             res = x1;
         } else if((al[0] & 1U) == 0U) {
             rc = NOXTLS_RETURN_FAILED;                    /* a and m both even: gcd >= 2 */
@@ -3820,12 +5538,12 @@ noxtls_return_t noxtls_bn_mod_inv(uint8_t *result, const uint8_t *a, uint32_t a_
                     u[i] = 0U;
                 }
                 if((e % BN_LIMB_BITS) != 0U) {
-                    u[w - 1U] &= (bn_limb_t)((1UL << (e % BN_LIMB_BITS)) - 1UL);
+                    u[w - 1U] &= (bn_limb_t)(((bn_limb_t)1U << (e % BN_LIMB_BITS)) - (bn_limb_t)1U);
                 }
                 res = u;
                 rc = NOXTLS_RETURN_SUCCESS;
             } else {
-                rc = bn_inv_odd(al, o, n, u, v, x1, x2);  /* x1 = a^-1 mod o */
+                rc = bn_inv_odd(al, o, n, u, v, x1, x2, wide);  /* x1 = a^-1 mod o */
                 if(rc == NOXTLS_RETURN_SUCCESS) {
                     /* u = y = a^-1 mod 2^(32w); v = o^-1 mod 2^(32w). */
                     bn_inv_pow2(u, al, w, wide, &wide[w]);
@@ -3838,7 +5556,7 @@ noxtls_return_t noxtls_bn_mod_inv(uint8_t *result, const uint8_t *a, uint32_t a_
                     }
                     /* wide = o * h (< m, so fits in n limbs); x1 = x1 + o * h. */
                     if((e % BN_LIMB_BITS) != 0U) {
-                        u[w - 1U] &= (bn_limb_t)((1UL << (e % BN_LIMB_BITS)) - 1UL);
+                        u[w - 1U] &= (bn_limb_t)(((bn_limb_t)1U << (e % BN_LIMB_BITS)) - (bn_limb_t)1U);
                     }
                     bn_inv_mul_full(wide, o, n, u, n);
                     (void)bn_inv_add(x1, x1, wide, n);

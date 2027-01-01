@@ -1,0 +1,393 @@
+.card {
+  margin: 1.25rem 0 1.75rem;
+  padding: 1.1rem 1.25rem 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--ifm-toc-border-color);
+  background: var(--ifm-background-surface-color);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme='dark'] .card {
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.25);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.titleBlock {
+  min-width: 200px;
+}
+
+.title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ifm-heading-color);
+}
+
+.subtitle {
+  margin: 0.15rem 0 0;
+  font-size: 0.82rem;
+  color: var(--ifm-font-color-secondary);
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  letter-spacing: 0.01em;
+}
+
+.badgeHigher {
+  background: rgba(0, 170, 255, 0.12);
+  color: var(--ifm-color-primary-dark);
+}
+
+[data-theme='dark'] .badgeHigher {
+  background: rgba(51, 187, 255, 0.16);
+  color: var(--ifm-color-primary-light);
+}
+
+.badgeLower {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+[data-theme='dark'] .badgeLower {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+.scaleToggle {
+  display: inline-flex;
+  border: 1px solid var(--ifm-toc-border-color);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.scaleBtn {
+  border: 0;
+  background: transparent;
+  color: var(--ifm-font-color-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.22rem 0.55rem;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.scaleBtn:hover {
+  color: var(--ifm-font-color-base);
+}
+
+.scaleBtnActive {
+  background: var(--ifm-color-primary);
+  color: #ffffff !important;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.65rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.65rem;
+  border-bottom: 1px solid var(--ifm-toc-border-color);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ifm-font-color-base);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.18rem 0.45rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.legendItem:hover {
+  background: var(--ifm-hover-overlay);
+  border-color: var(--ifm-toc-border-color);
+}
+
+.legendItemHidden {
+  opacity: 0.38;
+  text-decoration: line-through;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.legendLogo {
+  width: 18px;
+  height: 11px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.legendLetter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 0.64rem;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(138px, 178px) 1fr;
+  gap: 0.85rem;
+  align-items: center;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--ifm-toc-border-color);
+  background: rgba(148, 163, 184, 0.05);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+[data-theme='dark'] .row {
+  background: rgba(148, 163, 184, 0.065);
+}
+
+.row:hover {
+  background: rgba(0, 170, 255, 0.045);
+  border-color: rgba(0, 170, 255, 0.35);
+}
+
+[data-theme='dark'] .row:hover {
+  background: rgba(51, 187, 255, 0.07);
+  border-color: rgba(51, 187, 255, 0.4);
+}
+
+.rowLabel {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.opName {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ifm-font-color-base);
+}
+
+.opSublabel {
+  font-size: 0.7rem;
+  color: var(--ifm-font-color-secondary);
+}
+
+.barsCol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.barRow {
+  display: grid;
+  grid-template-columns: 1fr minmax(92px, 112px);
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.barRowLabeled {
+  grid-template-columns: 72px 1fr minmax(84px, 104px);
+}
+
+.barRowTip {
+  display: block;
+}
+
+.tipTrack {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding-left: 6px;
+  border-left: 2px solid var(--ifm-toc-border-color);
+  width: 100%;
+  min-width: 0;
+}
+
+.tipBarFill {
+  height: 12px;
+  border-radius: 0 999px 999px 0;
+  width: max(4px, calc((100% - 154px) * var(--pct, 0)));
+  flex-shrink: 0;
+  opacity: 0.86;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tipEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.tipValue {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ifm-font-color-secondary);
+  white-space: nowrap;
+}
+
+.markerWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.markerLogo {
+  width: 22px;
+  height: 13px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.markerLetter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.markerSubTag {
+  font-size: 0.58rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.markerChip {
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.barSeriesLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ifm-font-color-secondary);
+  white-space: nowrap;
+}
+
+.barSeriesDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.barTrack {
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+  position: relative;
+}
+
+[data-theme='dark'] .barTrack {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.barFill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0.85;
+}
+
+.barFillNox {
+  opacity: 1;
+}
+
+.barValue {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ifm-font-color-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.barValueBest {
+  font-weight: 700;
+  color: var(--ifm-font-color-base);
+}
+
+.barValueMissing {
+  font-style: italic;
+  opacity: 0.5;
+}
+
+.note {
+  margin: 0.75rem 0 0;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--ifm-toc-border-color);
+  font-size: 0.76rem;
+  color: var(--ifm-font-color-secondary);
+}
+
+@media (max-width: 640px) {
+  .row {
+    grid-template-columns: 1fr;
+    gap: 0.3rem;
+  }
+  .barRow {
+    grid-template-columns: 1fr 88px;
+  }
+}

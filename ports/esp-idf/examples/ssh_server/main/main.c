@@ -24,6 +24,9 @@
 
 #define NOXTLS_SSH_SERVER_TAG "noxtls_ssh_server"
 
+/**
+ * @brief App main.
+ */
 void app_main(void)
 {
     ESP_LOGI(NOXTLS_SSH_SERVER_TAG, "NoxTLS SSH server example scaffold");

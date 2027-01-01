@@ -47,6 +47,14 @@ static uint32_t noxtls_stm32wb_accel_key_len(noxtls_aes_type_t type)
     return len;
 }
 
+/**
+ * @brief Aes accel stm32wb encrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_stm32wb_encrypt_block(const uint8_t *key,
                                                         const uint8_t *data,
                                                         uint8_t *output,
@@ -56,6 +64,14 @@ noxtls_return_t noxtls_aes_accel_stm32wb_encrypt_block(const uint8_t *key,
                                     data, output, NOXTLS_STM32WB_AES_BLOCK);
 }
 
+/**
+ * @brief Aes accel stm32wb decrypt block.
+ * @param key Parameter key.
+ * @param data Parameter data.
+ * @param output Parameter output.
+ * @param type Parameter type.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_aes_accel_stm32wb_decrypt_block(const uint8_t *key,
                                                         const uint8_t *data,
                                                         uint8_t *output,

@@ -187,18 +187,6 @@ int main(void)
 int noxtls_getopt(int argc, uint8_t * const argv[], const uint8_t *optstring);
 ```
 
-Minimal POSIX-style getopt for Windows builds of the command-line tools.
-
-Declared only when _WIN32 is defined. On other platforms getopt_compat.h maps noxtls_getopt to the C library getopt. State is kept in the globals optarg, optind, opterr and optopt, so the function is not reentrant.
-
-**Parameters:**
-
-- `argc` (in): Argument count as passed to main.
-- `argv` (in): Argument vector as passed to main. Not modified.
-- `optstring` (in): NUL-terminated option letters. A letter followed by a colon takes an argument.
-
-**Returns:** The next option letter, the character ? for an unknown option or a missing argument, or -1 when there are no more options.
-
 ### `noxtls_cc13xx_crypto_has_p256`
 
 ```c
@@ -459,23 +447,37 @@ Run native X25519 under the same PKA guard as P-256.
 
 **Returns:** Checked callback result; NOT_SUPPORTED starts no work.
 
+### `noxtls_crypto_set_hooks`
+
+```c
+noxtls_return_t noxtls_crypto_set_hooks(const noxtls_crypto_hooks_t *hooks);
+```
+
+Install (copy) the hooks, or remove them with NULL. A configuration setter: call during start-up, before other threads use the library.
+
+**Returns:** NOXTLS_RETURN_SUCCESS.
+
+### `noxtls_crypto_get_hooks`
+
+```c
+const noxtls_crypto_hooks_t *noxtls_crypto_get_hooks(void);
+```
+
 ### `noxtls_ct_memcmp`
 
 ```c
 int noxtls_ct_memcmp(const void *a, const void *b, size_t len);
 ```
 
-Compare two buffers in constant time.
-
-Every byte is read and the differences are accumulated, so the run time depends on len only and not on where the buffers differ. The result carries no ordering: do not use it to sort.
+Constant-time comparison of two buffers (no early exit on first difference).
 
 **Parameters:**
 
-- `a` (in): First buffer, len readable bytes. NULL makes the call return non-zero.
-- `b` (in): Second buffer, len readable bytes. NULL makes the call return non-zero.
-- `len` (in): Number of bytes to compare. Zero compares equal.
+- `a` (in): First buffer; if NULL, comparison fails (non-zero return).
+- `b` (in): Second buffer; if NULL, comparison fails (non-zero return).
+- `len` (in): Number of bytes to compare.
 
-**Returns:** 0 when the buffers are equal over len bytes. Non-zero when they differ or when a or b is NULL.
+**Returns:** 0 if `a` and `b` compare equal over `len` bytes; otherwise non-zero.
 
 ### `noxtls_ct_equal`
 
@@ -483,15 +485,15 @@ Every byte is read and the differences are accumulated, so the run time depends 
 int noxtls_ct_equal(const void *a, const void *b, size_t len);
 ```
 
-Test two buffers for equality in constant time.
+Equality test built on noxtls_ct_memcmp.
 
 **Parameters:**
 
-- `a` (in): First buffer, len readable bytes.
-- `b` (in): Second buffer, len readable bytes.
+- `a` (in): First buffer.
+- `b` (in): Second buffer.
 - `len` (in): Number of bytes to compare.
 
-**Returns:** 1 when the buffers are equal over len bytes. 0 when they differ or when a or b is NULL.
+**Returns:** 1 if buffers are equal over `len` bytes, 0 if not equal or if either pointer is NULL.
 
 ### `noxtls_secret_memcmp`
 
@@ -499,17 +501,15 @@ Test two buffers for equality in constant time.
 int noxtls_secret_memcmp(const void *a, const void *b, size_t len);
 ```
 
-Compare two secret values (MACs, AEAD tags, Finished data, PSK binders).
-
-Always constant time: this function calls noxtls_ct_memcmp() in every build, whatever side-channel profile is selected.
+Secret comparison; uses constant-time compare when `NOXTLS_CT_COMPARE` is enabled.
 
 **Parameters:**
 
-- `a` (in): First buffer, len readable bytes.
-- `b` (in): Second buffer, len readable bytes.
+- `a` (in): First buffer.
+- `b` (in): Second buffer.
 - `len` (in): Number of bytes to compare.
 
-**Returns:** 0 when the buffers are equal over len bytes. Non-zero when they differ or when a or b is NULL.
+**Returns:** Same as noxtls_ct_memcmp: 0 if equal over `len` bytes, otherwise non-zero. Always constant-time.
 
 ### `noxtls_secure_zero`
 
@@ -517,14 +517,14 @@ Always constant time: this function calls noxtls_ct_memcmp() in every build, wha
 void noxtls_secure_zero(void *ptr, size_t len);
 ```
 
-Overwrite a buffer with zeros in a way the compiler cannot remove.
-
-Use it to erase keys and other secrets before a buffer goes out of scope or is freed. The bytes are written through a volatile pointer.
+Clears a buffer using a volatile store sequence to reduce risk of the compiler removing the zeroing. Word stores over the aligned middle of the buffer (GCC/Clang), byte stores for the unaligned head and tail and on other compilers. Every store is volatile.
 
 **Parameters:**
 
-- `ptr` (out): Buffer to clear, len writable bytes. NULL is a no-op.
-- `len` (in): Number of bytes to clear. Zero is a no-op.
+- `ptr` (in, out): Region to overwrite; no-op if NULL.
+- `len` (in): Size in bytes; no-op if zero.
+
+**Returns:** None.
 
 ### `noxtls_copy_u8`
 
@@ -532,33 +532,11 @@ Use it to erase keys and other secrets before a buffer goes out of scope or is f
 void noxtls_copy_u8(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t n);
 ```
 
-Copy bytes between two buffers that do not overlap, bounded by the destination capacity.
-
-Copies the smaller of n and dst_cap bytes. A destination that is too small is truncated without an error, so check lengths first when truncation is not acceptable. This is the string.h-free replacement for memcpy (MISRA C:2025 Rule 21.18). For overlapping buffers use noxtls_move_u8().
-
-**Parameters:**
-
-- `dst` (out): Destination, dst_cap writable bytes. NULL is a no-op.
-- `dst_cap` (in): Capacity of dst in bytes. Zero is a no-op.
-- `src` (in): Source, at least the copied number of readable bytes. NULL is a no-op.
-- `n` (in): Number of bytes requested.
-
 ### `noxtls_fill_u8`
 
 ```c
 void noxtls_fill_u8(uint8_t *dst, size_t dst_cap, uint8_t fill_byte, size_t n);
 ```
-
-Fill a buffer with one byte value, bounded by the destination capacity.
-
-Writes fill_byte to the smaller of n and dst_cap bytes. This is the string.h-free replacement for memset. To erase secrets use noxtls_secure_zero(), which the compiler cannot remove.
-
-**Parameters:**
-
-- `dst` (out): Destination, dst_cap writable bytes. NULL is a no-op.
-- `dst_cap` (in): Capacity of dst in bytes. Zero is a no-op.
-- `fill_byte` (in): Value written to each byte.
-- `n` (in): Number of bytes requested.
 
 ### `noxtls_move_u8`
 
@@ -566,30 +544,11 @@ Writes fill_byte to the smaller of n and dst_cap bytes. This is the string.h-fre
 void noxtls_move_u8(uint8_t *dst, size_t dst_cap, const uint8_t *src, size_t n);
 ```
 
-Move bytes between buffers that may overlap, bounded by the destination capacity.
-
-Moves the smaller of n and dst_cap bytes with memmove semantics: the copy direction is chosen so an overlapping source is read before it is overwritten.
-
-**Parameters:**
-
-- `dst` (out): Destination, dst_cap writable bytes. NULL is a no-op.
-- `dst_cap` (in): Capacity of dst in bytes. Zero is a no-op.
-- `src` (in): Source, at least the moved number of readable bytes. NULL is a no-op.
-- `n` (in): Number of bytes requested.
-
 ### `noxtls_u8_strlen`
 
 ```c
 size_t noxtls_u8_strlen(const uint8_t *s);
 ```
-
-Length of a NUL-terminated uint8_t string.
-
-**Parameters:**
-
-- `s` (in): NUL-terminated text. NULL is treated as an empty string.
-
-**Returns:** Number of bytes before the terminating NUL. 0 when s is NULL.
 
 ### `noxtls_u8_strcmp`
 
@@ -597,30 +556,23 @@ Length of a NUL-terminated uint8_t string.
 int noxtls_u8_strcmp(const uint8_t *a, const uint8_t *b);
 ```
 
-Compare two NUL-terminated uint8_t strings (strcmp semantics, not constant time).
-
-**Parameters:**
-
-- `a` (in): First NUL-terminated string, or NULL.
-- `b` (in): Second NUL-terminated string, or NULL.
-
-**Returns:** 0 when the strings are equal or a and b are the same pointer. A negative value when a sorts first or a is NULL. A positive value when b sorts first or b is NULL. Bytes compare as unsigned values.
-
 ### `noxtls_u8_strncmp`
 
 ```c
 int noxtls_u8_strncmp(const uint8_t *a, const uint8_t *b, size_t n);
 ```
 
-Compare at most n bytes of two NUL-terminated uint8_t strings (strncmp semantics, not constant time).
+### `noxtls_platform_set_time`
+
+```c
+void noxtls_platform_set_time(noxtls_time_fn_t time_fn);
+```
+
+Install the wall-clock source used instead of libc time(). Call during start-up, before other threads use the library; the function is then called from any thread that needs the time. It serves certificate and CRL validity checks, OCSP freshness, TLS session and ticket lifetimes, also with NOXTLS_HAVE_TIME 0. See also NOXTLS_TIME_NO_LIBC and noxtls_time_source_configured().
 
 **Parameters:**
 
-- `a` (in): First NUL-terminated string, or NULL.
-- `b` (in): Second NUL-terminated string, or NULL.
-- `n` (in): Largest number of bytes to compare. Zero returns 0.
-
-**Returns:** 0 when the first n bytes are equal, the strings are equal, or a and b are the same pointer. A negative value when a sorts first or a is NULL. A positive value when b sorts first or b is NULL.
+- `time_fn` (in): Clock function, or NULL to restore the compile-time default.
 
 ### `noxtls_time_unix_seconds`
 
@@ -630,9 +582,15 @@ noxtls_unix_time_t noxtls_time_unix_seconds(void);
 
 Current calendar time in Unix seconds.
 
-Wraps the C library time() when NOXTLS_HAVE_TIME is 1. The library uses it for certificate validity checks. Builds with NOXTLS_HAVE_TIME set to 0 have no clock and always get the failure value.
+**Returns:** Seconds since epoch, or (noxtls_unix_time_t)-1 on failure / no time support.
 
-**Returns:** Seconds since 1970-01-01 UTC, or (noxtls_unix_time_t)-1 when the clock fails or the build has no time support.
+### `noxtls_time_source_configured`
+
+```c
+int noxtls_time_source_configured(void);
+```
+
+Whether there is a wall clock to judge certificate, CRL and OCSP times with. 1 when a function is installed with noxtls_platform_set_time(), or NOXTLS_HAVE_TIME is 1. 0 only in a NOXTLS_HAVE_TIME 0 build without an installed function: the current-clock verification modes then skip the time checks and report it (NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED). A configured clock that returns a negative value is unavailable: verification fails.
 
 ### `noxtls_time_mono_us`
 
@@ -640,11 +598,9 @@ Wraps the C library time() when NOXTLS_HAVE_TIME is 1. The library uses it for c
 uint64_t noxtls_time_mono_us(void);
 ```
 
-Best-effort microsecond tick for profiling.
+Monotonic microsecond tick: elapsed time, not processor time. ESP-IDF uses esp_timer_get_time() and Zephyr the kernel uptime. Hosted builds with NOXTLS_HAVE_TIME=1 and NOXTLS_TIME_NO_LIBC=0 use QueryPerformanceCounter() on Windows and clock_gettime(CLOCK_MONOTONIC) on POSIX. Other targets fall back to clock(), which is only best-effort.
 
-Source by platform: esp_timer_get_time() on ESP-IDF, the kernel uptime on Zephyr, the C library clock() elsewhere when NOXTLS_HAVE_TIME is 1 (processor time, not wall time). Do not use it for protocol timeouts.
-
-**Returns:** Microseconds from an arbitrary starting point, or 0 when no source is available.
+**Returns:** Microseconds from an arbitrary epoch; 0 if unavailable.
 
 ### `noxtls_debug_printf`
 
@@ -652,28 +608,17 @@ Source by platform: esp_timer_get_time() on ESP-IDF, the kernel uptime on Zephyr
 int noxtls_debug_printf(const uint8_t *format, ...);
 ```
 
-Print formatted debug output (printf semantics).
-
-A real function only when the library is built with the CMake option NOXTLS_DEBUG_PRINTF_STDIO=ON (or the port defines NOXTLS_DEBUG_PRINTF_IMPLEMENTATION and supplies its own). In the default build it is a macro that evaluates to 0 and does not evaluate its arguments, so the library uses neither stdio nor stdarg. With the stdio backend, output goes to stdout and to the log file set with noxtls_debug_set_log_file(). Nothing is printed at debug level 0 (the default) or when the library is compiled with NDEBUG.
-
-**Parameters:**
-
-- `format` (in): NUL-terminated printf format string. Not retained. NULL prints nothing.
-- `...` (in): Arguments matching the conversions in format.
-
-**Returns:** Number of characters written to stdout, 0 when the call was suppressed, or a negative value when the C library reports an output error.
-
 ### `noxtls_debug_set_level`
 
 ```c
 void noxtls_debug_set_level(unsigned char level);
 ```
 
-Set runtime debug verbosity level for noxtls_debug_printf. Levels: 0 = disabled 1 = standard debug: drops [TLS13_DEBUG] lines (including their per-byte continuation calls) and every bare hex-byte dump ("%02X" style formats) 2 = full debug output, including public handshake message dumps. The library does not print secrets or traffic keys at any level; use the SSLKEYLOGFILE support for decrypting captures The level is process-wide and starts at 0. Changing it is not synchronized with printing from other threads.
+Set runtime debug verbosity level for noxtls_debug_printf. Levels: 0 = disabled 1 = standard debug: drops [TLS13_DEBUG] lines (including their per-byte continuation calls) and every bare hex-byte dump ("%02X" style formats) 2 = full debug output, including public handshake message dumps. The library does not print secrets or traffic keys at any level; use the SSLKEYLOGFILE support for decrypting captures
 
 **Parameters:**
 
-- `level` (in): Debug level: 0, 1 or 2. Values above 2 behave as 2.
+- `level` (in): Debug level.
 
 ### `noxtls_debug_get_level`
 
@@ -691,13 +636,13 @@ Get runtime debug verbosity level.
 int noxtls_debug_set_log_file(const uint8_t *path);
 ```
 
-Configure optional debug log output file. When configured, debug output is still printed to stdout and also appended to the specified file. Pass NULL or an empty string to disable file logging. Has an effect only with the stdio backend (NOXTLS_DEBUG_PRINTF_STDIO=ON) and without NDEBUG. A previously configured file is closed first.
+Configure optional debug log output file. When configured, debug output is still printed to stdout and also appended to the specified file. Pass NULL or an empty string to disable file logging.
 
 **Parameters:**
 
-- `path` (in): NUL-terminated log file path, opened in append mode. The string is not retained. NULL or an empty string disables file logging.
+- `path` (in): Log file path to open in append mode, or NULL/empty to disable.
 
-**Returns:** 0 on success or when file logging was disabled. -1 when the file cannot be opened.
+**Returns:** 0 on success, -1 on failure (e.g., file open error).
 
 ### `noxtls_debug_vprintf`
 
@@ -705,32 +650,11 @@ Configure optional debug log output file. When configured, debug output is still
 int noxtls_debug_vprintf(const uint8_t *format, va_list args);
 ```
 
-Print formatted debug output from a va_list (vprintf semantics).
-
-Declared only when the library is built with NOXTLS_DEBUG_PRINTF_STDIO=ON. Use it to build your own variadic logging wrapper. The same level filtering as noxtls_debug_printf() applies.
-
-**Parameters:**
-
-- `format` (in): NUL-terminated printf format string. Not retained. NULL prints nothing.
-- `args` (in): Argument list started by the caller with va_start. The caller calls va_end.
-
-**Returns:** Number of characters written to stdout, 0 when the call was suppressed, or a negative value when the C library reports an output error.
-
 ### `noxtls_mem_get_last_error`
 
 ```c
 noxtls_return_t noxtls_mem_get_last_error(noxtls_mem_error_info_t *info);
 ```
-
-Copy the most recent allocation failure diagnostic.
-
-The record is module-wide, not per thread, and a later successful allocation does not clear it. Call noxtls_mem_clear_last_error() before an operation when only failures from that operation matter. The string pointers in the record refer to static storage and must not be freed.
-
-**Parameters:**
-
-- `info` (out): Caller-allocated structure that receives the record. Zeroed when no failure is recorded.
-
-**Returns:** NOXTLS_RETURN_SUCCESS when a failure is available, NOXTLS_RETURN_NOT_INITIALIZED when none has been recorded, or NOXTLS_RETURN_NULL when info is NULL.
 
 ### `noxtls_mem_clear_last_error`
 
@@ -738,21 +662,11 @@ The record is module-wide, not per thread, and a later successful allocation doe
 void noxtls_mem_clear_last_error(void);
 ```
 
-Clear the module-wide saved allocation failure diagnostic.
-
 ### `noxtls_mem_test_fail_after`
 
 ```c
 void noxtls_mem_test_fail_after(size_t allocations_before_failure);
 ```
-
-Make every non-zero allocation fail after a number of allocation attempts.
-
-Test builds only (NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION). Failures are recorded with reason NOXTLS_MEM_FAILURE_INJECTED.
-
-**Parameters:**
-
-- `allocations_before_failure` (in): Number of allocation attempts that still succeed. Zero fails the next one.
 
 ### `noxtls_mem_test_fail_reset`
 
@@ -760,15 +674,11 @@ Test builds only (NOXTLS_TEST_ALLOCATOR_FAULT_INJECTION). Failures are recorded 
 void noxtls_mem_test_fail_reset(void);
 ```
 
-Disable deterministic allocation failures.
-
 ### `noxtls_mem_test_stats_reset`
 
 ```c
 void noxtls_mem_test_stats_reset(void);
 ```
-
-Reset the allocation counters without changing the configured failure point.
 
 ### `noxtls_mem_test_get_stats`
 
@@ -776,11 +686,20 @@ Reset the allocation counters without changing the configured failure point.
 void noxtls_mem_test_get_stats(noxtls_mem_test_stats_t *stats);
 ```
 
-Copy the allocation counters collected since the last statistics reset.
+### `noxtls_platform_set_allocator`
+
+```c
+noxtls_return_t noxtls_platform_set_allocator(noxtls_calloc_fn_t calloc_fn, noxtls_free_fn_t free_fn);
+```
+
+Route library allocations to application functions instead of libc. Call during start-up, before the library allocates anything: a block obtained from libc must not be released after hooks are installed. Every hooked block carries a 16-byte size header so that noxtls_free() and noxtls_realloc() still wipe the whole block. The functions must be thread-safe and return memory aligned like malloc().
 
 **Parameters:**
 
-- `stats` (out): Caller-allocated structure that receives the counters.
+- `calloc_fn` (in): Allocation function, or NULL together with `free_fn` to restore libc.
+- `free_fn` (in): Release function.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM when only one function is NULL; NOXTLS_RETURN_FAILED while blocks from the currently installed hooks are still allocated; NOXTLS_RETURN_NOT_SUPPORTED in static memory and static buffer builds (the hooks are not used).
 
 ### `noxtls_malloc_at`
 
@@ -788,34 +707,19 @@ Copy the allocation counters collected since the last statistics reset.
 void *noxtls_malloc_at(size_t size, const char *file, uint32_t line, const char *function);
 ```
 
-noxtls_malloc() with the caller's source location for failure diagnostics.
-
-Normally reached through the NOXTLS_MALLOC macro, which fills in the location. The strings are stored by pointer in the last-error record, so they must have static storage duration.
-
-**Parameters:**
-
-- `size` (in): Number of bytes to allocate. Zero returns NULL.
-- `file` (in): Source file name with static storage duration, or NULL.
-- `line` (in): Source line number, or 0.
-- `function` (in): Function name with static storage duration, or NULL.
-
-**Returns:** Pointer to the block, or NULL on failure. Release it with noxtls_free().
-
 ### `noxtls_malloc`
 
 ```c
 void *noxtls_malloc(size_t size);
 ```
 
-Allocate a block of memory from the configured NoxTLS allocator.
-
-The backend is chosen at build time: the C library heap (default), the static buffer pool (NOXTLS_USE_STATIC_BUFFERS) or static memory regions (NOXTLS_CONFIG_STATIC_MEMORY). The contents of the block are not initialized. A failure is recorded and can be read with noxtls_mem_get_last_error().
+Allocate memory
 
 **Parameters:**
 
-- `size` (in): Number of bytes to allocate. Zero returns NULL.
+- `size`: Number of bytes to allocate
 
-**Returns:** Pointer to the block, aligned for any object type on the host heap and to 8 bytes in the static backends. NULL when size is zero or no memory is available. Release it with noxtls_free().
+**Returns:** Pointer to allocated memory, or NULL on failure
 
 ### `noxtls_calloc_at`
 
@@ -823,19 +727,14 @@ The backend is chosen at build time: the C library heap (default), the static bu
 void *noxtls_calloc_at(size_t nmemb, size_t size, const char *file, uint32_t line, const char *function);
 ```
 
-noxtls_calloc() with the caller's source location for failure diagnostics.
-
-Normally reached through the NOXTLS_CALLOC macro.
+Allocates `nmemb * size` bytes and zero-initializes the block.
 
 **Parameters:**
 
 - `nmemb` (in): Number of elements.
-- `size` (in): Size of each element in bytes.
-- `file` (in): Source file name with static storage duration, or NULL.
-- `line` (in): Source line number, or 0.
-- `function` (in): Function name with static storage duration, or NULL.
+- `size` (in): Element size in bytes.
 
-**Returns:** Pointer to zeroed memory, or NULL on overflow or allocation failure.
+**Returns:** Pointer to zeroed allocation, or NULL on failure or zero total size.
 
 ### `noxtls_calloc`
 
@@ -843,14 +742,14 @@ Normally reached through the NOXTLS_CALLOC macro.
 void *noxtls_calloc(size_t nmemb, size_t size);
 ```
 
-Allocate a zero-filled array.
+Allocate and zero-initialize memory
 
 **Parameters:**
 
-- `nmemb` (in): Number of elements.
-- `size` (in): Size of each element in bytes.
+- `nmemb`: Number of elements
+- `size`: Size of each element
 
-**Returns:** Pointer to nmemb times size zeroed bytes. NULL when the product overflows size_t (recorded as NOXTLS_MEM_FAILURE_SIZE_OVERFLOW), when the static backends are asked for zero bytes, or when no memory is available. Release it with noxtls_free().
+**Returns:** Pointer to allocated memory, or NULL on failure
 
 ### `noxtls_free`
 
@@ -858,13 +757,11 @@ Allocate a zero-filled array.
 void noxtls_free(void *ptr);
 ```
 
-Release a block obtained from noxtls_malloc(), noxtls_calloc() or noxtls_realloc().
-
-The static backends clear the whole block before it is reused. The host backend clears it first when the C library can report the block size (macOS, Linux, Android, Windows). With static memory, a pointer into a fixed region or a released region is ignored.
+Free allocated memory
 
 **Parameters:**
 
-- `ptr` (in): Block to release. NULL is a no-op. The pointer must not be used afterwards.
+- `ptr`: Pointer to memory to free (can be NULL)
 
 ### `noxtls_realloc_at`
 
@@ -872,19 +769,14 @@ The static backends clear the whole block before it is reused. The host backend 
 void *noxtls_realloc_at(void *ptr, size_t size, const char *file, uint32_t line, const char *function);
 ```
 
-noxtls_realloc() with the caller's source location for failure diagnostics.
-
-Normally reached through the NOXTLS_REALLOC macro.
+Resizes a host heap block. When the C library reports the old block size, the block is moved by hand (allocate, copy, clear, free) so the released block keeps no caller data; otherwise host `realloc` is used.
 
 **Parameters:**
 
-- `ptr` (in): Block to resize, or NULL to allocate a new block.
-- `size` (in): New size in bytes. Zero frees ptr and returns NULL.
-- `file` (in): Source file name with static storage duration, or NULL.
-- `line` (in): Source line number, or 0.
-- `function` (in): Function name with static storage duration, or NULL.
+- `ptr` (in, out): Existing block or NULL for a fresh allocation.
+- `size` (in): New size; zero frees `ptr` and returns NULL.
 
-**Returns:** Pointer to the resized block, or NULL on failure with ptr unchanged.
+**Returns:** Pointer to the resized block, or NULL on failure (`ptr` is then unchanged).
 
 ### `noxtls_realloc`
 
@@ -892,16 +784,14 @@ Normally reached through the NOXTLS_REALLOC macro.
 void *noxtls_realloc(void *ptr, size_t size);
 ```
 
-Change the size of a block, moving it when needed.
-
-The contents are preserved up to the smaller of the old and new sizes. When the block moves, the old block is cleared before it is released (static backends always, host backend when the C library reports the block size). A block that shrinks in place has its discarded tail cleared in the static backends.
+Reallocate memory
 
 **Parameters:**
 
-- `ptr` (in): Block to resize, or NULL to allocate a new block.
-- `size` (in): New size in bytes. Zero frees ptr and returns NULL.
+- `ptr`: Pointer to previously allocated memory (can be NULL)
+- `size`: New size in bytes
 
-**Returns:** Pointer to the resized block, which may differ from ptr. NULL on failure, in which case ptr is still valid and unchanged.
+**Returns:** Pointer to reallocated memory, or NULL on failure
 
 ### `noxtls_mem_region_init`
 
@@ -909,33 +799,11 @@ The contents are preserved up to the smaller of the old and new sizes. When the 
 noxtls_return_t noxtls_mem_region_init(noxtls_mem_region_t *region, uint8_t *base, size_t capacity, uint8_t kind, const char *name);
 ```
 
-Prepare a static memory region over a caller buffer and register it.
-
-Static memory builds only. The buffer is wiped. Connection regions are normally created for you by the connection memory API; call this directly only for custom regions.
-
-**Parameters:**
-
-- `region` (out): Caller-allocated region descriptor. The library keeps the pointer until noxtls_mem_region_deinit() or noxtls_mem_region_unregister().
-- `base` (in): Region storage, capacity bytes, aligned to NOXTLS_MEM_REGION_ALIGN (8). Caller-owned and kept by the library while the region is registered.
-- `capacity` (in): Size of base in bytes. Must be non-zero. An arena is limited to UINT32_MAX bytes.
-- `kind` (in): NOXTLS_MEM_REGION_ARENA or NOXTLS_MEM_REGION_FIXED.
-- `name` (in): Diagnostic name with static storage duration, reported in allocation failures. May be NULL.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when region or base is NULL. NOXTLS_RETURN_INVALID_PARAM for a misaligned base, zero capacity, unknown kind or oversized arena. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when NOXTLS_STATIC_MAX_REGIONS regions are already registered.
-
 ### `noxtls_mem_region_release`
 
 ```c
 void noxtls_mem_region_release(noxtls_mem_region_t *region);
 ```
-
-Wipe a region and mark it released, keeping it registered.
-
-The whole storage is cleared with noxtls_secure_zero(). Afterwards noxtls_free() on a pointer into the region does nothing and an arena no longer allocates.
-
-**Parameters:**
-
-- `region` (in, out): Region to release. NULL is a no-op.
 
 ### `noxtls_mem_region_deinit`
 
@@ -943,27 +811,11 @@ The whole storage is cleared with noxtls_secure_zero(). Afterwards noxtls_free()
 void noxtls_mem_region_deinit(noxtls_mem_region_t *region);
 ```
 
-Wipe a region and remove it from the registry.
-
-The storage and the descriptor are both cleared. The caller may reuse the storage afterwards.
-
-**Parameters:**
-
-- `region` (in, out): Region to remove. NULL is a no-op.
-
 ### `noxtls_mem_region_unregister`
 
 ```c
 void noxtls_mem_region_unregister(noxtls_mem_region_t *region);
 ```
-
-Remove a region from the registry without touching storage that was already released.
-
-For a released region only the descriptor is cleared: the storage was wiped by noxtls_mem_region_release() and another region may be using it now (a handshake part shared by several connections). A region that was not released is wiped as noxtls_mem_region_deinit() does.
-
-**Parameters:**
-
-- `region` (in, out): Region to remove. NULL is a no-op.
 
 ### `noxtls_mem_region_overlaps_live`
 
@@ -971,29 +823,11 @@ For a released region only the descriptor is cleared: the storage was wiped by n
 int noxtls_mem_region_overlaps_live(const void *base, size_t len);
 ```
 
-Test whether a byte range overlaps a registered region that is still live.
-
-**Parameters:**
-
-- `base` (in): First byte of the range. Not dereferenced.
-- `len` (in): Length of the range in bytes.
-
-**Returns:** 1 when the range intersects a registered region that is not released. 0 otherwise, and when base is NULL or len is 0.
-
 ### `noxtls_mem_region_get_stats`
 
 ```c
 noxtls_return_t noxtls_mem_region_get_stats(const noxtls_mem_region_t *region, noxtls_mem_region_stats_t *stats);
 ```
-
-Copy the usage counters of one region.
-
-**Parameters:**
-
-- `region` (in): Region to read.
-- `stats` (out): Caller-allocated structure that receives capacity, used and peak bytes, live bytes, live blocks and the allocation count.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when region or stats is NULL.
 
 ### `noxtls_mem_region_contains`
 
@@ -1001,30 +835,11 @@ Copy the usage counters of one region.
 int noxtls_mem_region_contains(const noxtls_mem_region_t *region, const void *ptr);
 ```
 
-Test whether a pointer lies inside a region's storage.
-
-**Parameters:**
-
-- `region` (in): Region to test against.
-- `ptr` (in): Pointer to test. Not dereferenced.
-
-**Returns:** 1 when ptr is inside the region. 0 otherwise, and when region or ptr is NULL.
-
 ### `noxtls_mem_scope_enter`
 
 ```c
 noxtls_mem_scope_t *noxtls_mem_scope_enter(noxtls_mem_scope_t *scope);
 ```
-
-Make an allocation scope active.
-
-While a scope is active, noxtls_malloc() and related calls allocate from its current region. The library enters a connection's scope around each API call on that connection. Pair every call with noxtls_mem_scope_exit(). The active scope is process-wide unless NOXTLS_STATIC_MEMORY_THREAD_LOCAL is defined.
-
-**Parameters:**
-
-- `scope` (in): Scope to activate, kept by pointer until the matching exit. NULL selects the global arena.
-
-**Returns:** The previously active scope, or NULL when the global arena was active.
 
 ### `noxtls_mem_scope_exit`
 
@@ -1032,21 +847,11 @@ While a scope is active, noxtls_malloc() and related calls allocate from its cur
 void noxtls_mem_scope_exit(noxtls_mem_scope_t *previous);
 ```
 
-Restore the scope that was active before noxtls_mem_scope_enter().
-
-**Parameters:**
-
-- `previous` (in): Value returned by the matching noxtls_mem_scope_enter(). NULL selects the global arena.
-
 ### `noxtls_mem_global_region`
 
 ```c
 noxtls_mem_region_t *noxtls_mem_global_region(void);
 ```
-
-Get the global arena used outside any scope.
-
-**Returns:** Pointer to the library-owned global region descriptor. Never NULL. Use it with noxtls_mem_region_get_stats(). Do not deinitialize it.
 
 ### `noxtls_mem_static_live_bytes`
 
@@ -1054,19 +859,11 @@ Get the global arena used outside any scope.
 size_t noxtls_mem_static_live_bytes(void);
 ```
 
-Sum the live payload bytes of every registered arena.
-
-**Returns:** Bytes currently allocated across all arena regions. Use it for leak checks: the value returns to its starting point when everything is freed.
-
 ### `noxtls_mem_static_allocation_count`
 
 ```c
 size_t noxtls_mem_static_allocation_count(void);
 ```
-
-Count successful arena allocations since start-up, across all regions.
-
-**Returns:** Number of allocations. Compare two readings to prove that a code path allocates nothing.
 
 ### `noxtls_mem_init`
 
@@ -1074,16 +871,14 @@ Count successful arena allocations since start-up, across all regions.
 noxtls_return_t noxtls_mem_init(uint8_t *buffer, size_t buffer_size);
 ```
 
-Give the static allocator its pool. A no-op with the host heap backend.
-
-Static buffer pool (NOXTLS_USE_STATIC_BUFFERS): call once before the first allocation. A NULL buffer selects the built-in pool of NOXTLS_STATIC_BUFFER_SIZE bytes, and a buffer_size of 0 means NOXTLS_STATIC_BUFFER_SIZE. If the call is skipped, the first allocation initializes the built-in pool. Static memory (NOXTLS_CONFIG_STATIC_MEMORY): replaces the global arena, which is allowed only while it holds no live block. A NULL buffer selects the built-in arena of NOXTLS_STATIC_GLOBAL_POOL_SIZE bytes. Host heap: nothing is stored and the call succeeds.
+Initialize static buffer memory allocator
 
 **Parameters:**
 
-- `buffer` (in): Caller-owned pool, or NULL for the built-in pool. The library keeps the pointer: the memory must stay valid and must not be used by the caller until noxtls_mem_cleanup(). With static memory it must be 8-byte aligned.
-- `buffer_size` (in): Size of buffer in bytes.
+- `buffer`: Pre-allocated buffer to use (can be NULL to use internal allocation)
+- `buffer_size`: Size of the buffer in bytes
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. Static buffer pool: NOXTLS_RETURN_FAILED when already initialized, when the size is not larger than one block header, or when buffer is NULL and buffer_size exceeds NOXTLS_STATIC_BUFFER_SIZE. Static memory: NOXTLS_RETURN_FAILED while the global arena has live blocks, NOXTLS_RETURN_INVALID_PARAM for a misaligned or zero-size buffer.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, error code on failure Note: If buffer is NULL, an internal buffer of size buffer_size will be allocated. If buffer_size is 0, NOXTLS_STATIC_BUFFER_SIZE will be used.
 
 ### `noxtls_mem_cleanup`
 
@@ -1091,11 +886,9 @@ Static buffer pool (NOXTLS_USE_STATIC_BUFFERS): call once before the first alloc
 noxtls_return_t noxtls_mem_cleanup(void);
 ```
 
-Shut the static allocator down. A no-op with the host heap backend.
+Cleanup static buffer memory allocator
 
-Static buffer pool: the whole pool, including blocks still allocated, is cleared to zero and the allocator returns to the uninitialized state, so every pointer obtained from it becomes invalid. Static memory: only checks that the global arena holds no live block and changes nothing.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when the static buffer pool was not initialized, or when the static memory global arena still has live blocks.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_mem_get_stats`
 
@@ -1103,17 +896,15 @@ Static buffer pool: the whole pool, including blocks still allocated, is cleared
 noxtls_return_t noxtls_mem_get_stats(size_t *total_allocated, size_t *total_used, size_t *max_used);
 ```
 
-Read usage counters of the static allocator.
-
-Static buffer pool: counters of the pool. Static memory: capacity, current top and high-water mark of the global arena (connection regions are read with noxtls_mem_region_get_stats()). The host heap backend keeps no counters.
+Get memory usage statistics
 
 **Parameters:**
 
-- `total_allocated` (out): Receives the total bytes allocated (static memory: the arena capacity). May be NULL.
-- `total_used` (out): Receives the bytes currently in use. May be NULL.
-- `max_used` (out): Receives the peak bytes in use. May be NULL.
+- `total_allocated`: Output: Total bytes allocated
+- `total_used`: Output: Total bytes currently in use
+- `max_used`: Output: Maximum bytes used at peak
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when the static buffer pool is not initialized, and always with the host heap backend (the outputs are then set to 0).
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_mem_get_bucket_stats`
 
@@ -1121,15 +912,85 @@ Static buffer pool: counters of the pool. Static memory: capacity, current top a
 noxtls_return_t noxtls_mem_get_bucket_stats(noxtls_mem_bucket_stats_t *stats);
 ```
 
-Read per-bucket counters of the static buffer pool.
+### `noxtls_mutex_init`
 
-Meaningful only with NOXTLS_USE_STATIC_BUFFERS in the bucket or hybrid allocator mode. The other backends have no buckets.
+```c
+noxtls_return_t noxtls_mutex_init(noxtls_mutex_t *m);
+```
+
+Initialize a mutex with the installed operations (no-op without any).
 
 **Parameters:**
 
-- `stats` (out): Caller-allocated structure that receives the allocator mode, the bucket table and the fallback heap usage.
+- `m` (out): Mutex.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when stats is NULL, when the pool is not initialized, and always with the host heap and static memory backends.
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or the adapter error.
+
+### `noxtls_mutex_free`
+
+```c
+void noxtls_mutex_free(noxtls_mutex_t *m);
+```
+
+### `noxtls_mutex_lock`
+
+```c
+noxtls_return_t noxtls_mutex_lock(noxtls_mutex_t *m);
+```
+
+Lock a mutex.
+
+**Returns:** NOXTLS_RETURN_SUCCESS (also when no operations are installed), NOXTLS_RETURN_NULL, NOXTLS_RETURN_NOT_INITIALIZED for a mutex that was not initialized with the installed operations, or the adapter error.
+
+### `noxtls_mutex_unlock`
+
+```c
+noxtls_return_t noxtls_mutex_unlock(noxtls_mutex_t *m);
+```
+
+### `noxtls_threading_set_ops`
+
+```c
+noxtls_return_t noxtls_threading_set_ops(const noxtls_threading_ops_t *ops);
+```
+
+Install the mutex operations and create the library's internal mutexes. Call before any other NoxTLS call that can run concurrently, and only while no other thread is inside the library. The structure is copied.
+
+**Parameters:**
+
+- `ops` (in): Operations, or NULL to destroy the internal mutexes and restore the no-op behaviour.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM when a member of `ops` is NULL; NOXTLS_RETURN_NOT_SUPPORTED for a non-NULL `ops` when NOXTLS_FEATURE_THREADING is 0; or the mutex_init error (no operations are then installed).
+
+### `noxtls_global_lock`
+
+```c
+noxtls_return_t noxtls_global_lock(uint32_t id);
+```
+
+### `noxtls_global_unlock`
+
+```c
+void noxtls_global_unlock(uint32_t id);
+```
+
+### `noxtls_threading_pthread_ops`
+
+```c
+const noxtls_threading_ops_t *noxtls_threading_pthread_ops(void);
+```
+
+### `noxtls_threading_win32_ops`
+
+```c
+const noxtls_threading_ops_t *noxtls_threading_win32_ops(void);
+```
+
+### `noxtls_threading_default_ops`
+
+```c
+const noxtls_threading_ops_t *noxtls_threading_default_ops(void);
+```
 
 ### `noxtls_hex_string_to_bytes`
 
@@ -1137,17 +998,15 @@ Meaningful only with NOXTLS_USE_STATIC_BUFFERS in the bucket or hybrid allocator
 extern int noxtls_hex_string_to_bytes(const uint8_t * string, uint8_t * out_buf, size_t out_length);
 ```
 
-Parse a NUL-terminated hex string into binary bytes.
-
-The whole string is validated before anything is written, so on any error the output buffer is untouched. Upper and lower case digits are accepted.
+Parse a null-terminated hex string into binary bytes.
 
 **Parameters:**
 
-- `string` (in): NUL-terminated string of hex digit pairs with no separators and no 0x prefix. The length must be even.
-- `out_buf` (out): Caller-allocated buffer that receives the decoded bytes.
-- `out_length` (in): Capacity of out_buf in bytes. Must be at least half the string length.
+- `string` (in): Null-terminated string of hex digit pairs (no separators); length must be even.
+- `out_buf` (out): Output buffer for decoded bytes.
+- `out_length` (in): Capacity of `out_buf` in bytes; must be at least `noxtls_u8_strlen(string) / 2`.
 
-**Returns:** Number of bytes written on success. -1 when string or out_buf is NULL, -2 when out_buf is too small, -3 for an odd-length string, -4 when the byte count does not fit in int, -5 when a character is not a hex digit.
+**Returns:** Number of bytes written on success; -1 on NULL input, -2 if `out_buf` is too small, -3 if odd-length string, -4 on overflow guard, -5 if any character is not a hex digit (output untouched).
 
 ### `noxtls_process_string_to_bytes`
 
@@ -1155,16 +1014,14 @@ The whole string is validated before anything is written, so on any error the ou
 extern int noxtls_process_string_to_bytes(const uint8_t *string, uint8_t *output);
 ```
 
-Parse a hex string into bytes without passing an output capacity.
-
-Calls noxtls_hex_string_to_bytes() with a capacity of half the string length. The function cannot check the real size of output: the caller must guarantee it.
+Hex string to bytes using an implicit output length of half the string length.
 
 **Parameters:**
 
-- `string` (in): NUL-terminated hex string, same format as for noxtls_hex_string_to_bytes().
-- `output` (out): Caller-allocated buffer of at least half the string length in bytes.
+- `string` (in): Same format as noxtls_hex_string_to_bytes.
+- `output` (out): Buffer sized for `noxtls_u8_strlen(string) / 2` bytes.
 
-**Returns:** Number of bytes written on success, or the negative error values of noxtls_hex_string_to_bytes(). -1 when string or output is NULL.
+**Returns:** Same conventions as noxtls_hex_string_to_bytes; -1 if `string` or `output` is NULL.
 
 ### `noxtls_print_data`
 
@@ -1172,12 +1029,10 @@ Calls noxtls_hex_string_to_bytes() with a capacity of half the string length. Th
 void noxtls_print_data(const uint8_t * data, size_t len);
 ```
 
-Print a byte buffer as uppercase hex through noxtls_debug_printf(), followed by a newline.
-
-Each byte is printed with the X conversion and no zero padding, so a byte below 0x10 prints as one digit. Output appears only when debug printing is compiled in and the debug level is 2: level 1 drops bare hex dumps.
+Print a byte buffer as uppercase hex via the library debug printf (for diagnostics).
 
 **Parameters:**
 
-- `data` (in): Bytes to print. NULL prints nothing.
-- `len` (in): Number of bytes to print. Zero prints nothing.
+- `data` (in): Bytes to print; if NULL or `len` is zero, no output.
+- `len` (in): Number of bytes to print.
 

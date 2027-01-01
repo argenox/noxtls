@@ -7,10 +7,14 @@
 * Summary: Compact read-only P-256 generator comb table
 *****************************************************************************/
 
-#ifndef _NOXTLS_P256_PRECOMPUTED_G_H_
-#define _NOXTLS_P256_PRECOMPUTED_G_H_
+#ifndef NOXTLS_P256_PRECOMPUTED_G_H_
+#define NOXTLS_P256_PRECOMPUTED_G_H_
 
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /*
  * Affine points for the width-5, d=52 P-256 comb used by p256_ecc_jpoint_mul_comb()
@@ -347,4 +351,8 @@ s_noxtls_p256_g_comb_w5[NOXTLS_P256_FLASH_G_TABLE_LEN][NOXTLS_P256_AFFINE_POINT_
     }
 };
 
-#endif /* _NOXTLS_P256_PRECOMPUTED_G_H_ */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NOXTLS_P256_PRECOMPUTED_G_H_ */

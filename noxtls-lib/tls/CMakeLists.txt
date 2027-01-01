@@ -22,12 +22,23 @@ set(TLS_SOURCES
     noxtls_tls_api_refs.c
     noxtls_tls_macro_refs.c
     noxtls_connection_memory.c
+    noxtls_tls_app.c
+    noxtls_tls_peek.c
+    noxtls_tls_record_limits.c
+    noxtls_tls_srtp.c
 )
+if(NOXTLS_CFG_FEATURE_TLS_STATELESS_TICKETS OR NOXTLS_CFG_FEATURE_TLS_SESSION_CACHE_CALLBACKS OR
+   NOXTLS_CFG_FEATURE_TLS_CONTEXT_SERIALIZATION)
+  list(APPEND TLS_SOURCES noxtls_tls_ticket.c)
+endif()
 if(NOXTLS_CFG_FEATURE_TLS12)
   list(APPEND TLS_SOURCES noxtls_tls12.c)
 endif()
 if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_DTLS_ECJPAKE)
   list(APPEND TLS_SOURCES noxtls_tls12_ecjpake.c)
+endif()
+if(NOXTLS_CFG_FEATURE_TLS12 AND NOXTLS_CFG_FEATURE_TLS12_PSK)
+  list(APPEND TLS_SOURCES noxtls_tls12_psk.c)
 endif()
 if(NOXTLS_CFG_FEATURE_TLS10)
   list(APPEND TLS_SOURCES noxtls_tls10.c)
@@ -36,9 +47,21 @@ if(NOXTLS_CFG_FEATURE_TLS11)
   list(APPEND TLS_SOURCES noxtls_tls11.c)
 endif()
 if(NOXTLS_CFG_FEATURE_TLS13)
-  list(APPEND TLS_SOURCES noxtls_tls13.c noxtls_tls13_psk.c)
+  list(APPEND TLS_SOURCES noxtls_tls13.c noxtls_tls13_psk.c noxtls_tls13_sigverify.c)
   if(NOXTLS_CFG_FEATURE_HQC)
     list(APPEND TLS_SOURCES noxtls_tls13_hqc.c)
+  endif()
+  if(NOXTLS_CFG_FEATURE_TLS13_ECDHE_MLKEM)
+    list(APPEND TLS_SOURCES noxtls_tls13_ecmlkem.c)
+  endif()
+  if(NOXTLS_CFG_FEATURE_TLS13_OCSP_STAPLING)
+    list(APPEND TLS_SOURCES noxtls_tls13_stapling.c)
+  endif()
+  if(NOXTLS_CFG_FEATURE_TLS13_CERT_COMPRESSION)
+    list(APPEND TLS_SOURCES noxtls_tls13_cert_compression.c)
+  endif()
+  if(NOXTLS_CFG_FEATURE_TLS13_RAW_PUBLIC_KEY)
+    list(APPEND TLS_SOURCES noxtls_tls13_rpk.c)
   endif()
 endif()
 if(NOXTLS_CFG_FEATURE_TLS13)

@@ -121,20 +121,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace
  *
  * @param[in] p The pointer to the workspace to free
- * @return void
  */
-static void app_workspace_free(void *p) 
-{ 
-    (void)p; 
+static void app_workspace_free(void *p)
+{
+    (void)p;
 }
 
 /**
+ * @internal
  * @brief Reset the workspace
  *
- * @return void
  */
 static void app_workspace_reset(void)
 {
@@ -168,13 +168,33 @@ static const uint8_t *tls_test_key_paths[] = {
     "../../../applications/tls_test/testdata/tls_test_server_key.der"
 };
 
+/**
+ * @internal
+ * @brief Tls test der len size.
+ * @param len Parameter.
+ * @return Status code or result value.
+ */
 static uint32_t tls_test_der_len_size(uint32_t len)
 {
-    if(len < 128U) { return 1U; }
-    if(len < 256U) { return 2U; }
+    if(len < 128U) {
+        return 1U;
+    }
+    if(len < 256U) {
+        return 2U;
+    }
     return 3U;
 }
 
+/**
+ * @internal
+ * @brief Tls test der wrap.
+ * @param dst Parameter.
+ * @param dst_cap Parameter.
+ * @param tag Parameter.
+ * @param body Parameter.
+ * @param body_len Parameter.
+ * @return Status code or result value.
+ */
 static uint32_t tls_test_der_wrap(uint8_t *dst, uint32_t dst_cap, uint8_t tag,
                                   const uint8_t *body, uint32_t body_len)
 {
@@ -201,9 +221,18 @@ static uint32_t tls_test_der_wrap(uint8_t *dst, uint32_t dst_cap, uint8_t tag,
     return total;
 }
 
+/**
+ * @internal
+ * @brief Tls test format gtime.
+ * @param t Parameter.
+ * @param out Parameter.
+ * @return Status code or result value.
+ */
 static int tls_test_format_gtime(time_t t, uint8_t out[16])
 {
     struct tm gm;
+    char buf[16];
+    int n = 0;
 #if defined(_WIN32)
     if(gmtime_s(&gm, &t) != 0) {
         return 0;
@@ -213,12 +242,27 @@ static int tls_test_format_gtime(time_t t, uint8_t out[16])
         return 0;
     }
 #endif
-    return (snprintf((char *)out, 16U, "%04d%02d%02d%02d%02d%02dZ",
-                     gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday,
-                     gm.tm_hour, gm.tm_min, gm.tm_sec) == 15) ? 1 : 0;
+    n = snprintf(buf, sizeof(buf), "%04d%02d%02d%02d%02d%02dZ",
+                 gm.tm_year + 1900, gm.tm_mon + 1, gm.tm_mday,
+                 gm.tm_hour, gm.tm_min, gm.tm_sec);
+    if(n != 15) {
+        return 0;
+    }
+    memcpy(out, buf, sizeof(buf));
+    return 1;
 }
 
 /* Build a real RFC 6960 signed DER OCSPResponse for the self-signed test server cert. */
+/**
+ * @internal
+ * @brief Tls test build ocsp response.
+ * @param cert Parameter.
+ * @param key Parameter.
+ * @param out Parameter.
+ * @param out_cap Parameter.
+ * @param out_len Parameter.
+ * @return Status code or result value.
+ */
 static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
                                         const rsa_key_t *key,
                                         uint8_t *out, uint32_t out_cap, uint32_t *out_len)
@@ -254,7 +298,9 @@ static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
     }
     name_tlv_len = tls_test_der_wrap(name_tlv, (uint32_t)sizeof(name_tlv), 0x30U,
                                      cert->subject, cert->subject_len);
-    if(name_tlv_len == 0U) { return 0; }
+    if(name_tlv_len == 0U) {
+        return 0;
+    }
     if((noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) ||
        (noxtls_sha256_update(&sha, name_tlv, name_tlv_len) != NOXTLS_RETURN_SUCCESS) ||
        (noxtls_sha256_finish(&sha, issuer_name_hash) != NOXTLS_RETURN_SUCCESS)) {
@@ -273,7 +319,9 @@ static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
     /* CertID: SEQUENCE { hashAlgorithm, issuerNameHash, issuerKeyHash, serialNumber } */
     off = 0U;
     n = tls_test_der_wrap(&tmp1[off], (uint32_t)sizeof(tmp1) - off, 0x06U, oid_sha256, (uint32_t)sizeof(oid_sha256));
-    if(n == 0U) { return 0; }
+    if(n == 0U) {
+        return 0;
+    }
     off += n;
     memcpy(&tmp1[off], der_null, sizeof(der_null));
     off += (uint32_t)sizeof(der_null);
@@ -281,57 +329,83 @@ static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
         uint8_t cid_body[256];
         uint32_t coff = 0U;
         n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x30U, tmp1, off);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         coff += n;
         n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, issuer_name_hash, 32U);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         coff += n;
         n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x04U, issuer_key_hash, 32U);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         coff += n;
         n = tls_test_der_wrap(&cid_body[coff], (uint32_t)sizeof(cid_body) - coff, 0x02U,
                               cert->serial_number, cert->serial_number_len);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         coff += n;
 
         /* SingleResponse: SEQUENCE { certID, certStatus [0] IMPLICIT NULL, thisUpdate, nextUpdate [0] EXPLICIT } */
         off = 0U;
         n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x30U, cid_body, coff);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
         tmp2[off++] = 0x80U;
         tmp2[off++] = 0x00U;
         n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0x18U, gtime_this, 15U);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
         {
             uint8_t nu_gt[32];
             uint32_t nu_gt_len = tls_test_der_wrap(nu_gt, (uint32_t)sizeof(nu_gt), 0x18U, gtime_next, 15U);
             n = tls_test_der_wrap(&tmp2[off], (uint32_t)sizeof(tmp2) - off, 0xA0U, nu_gt, nu_gt_len);
-            if(n == 0U) { return 0; }
+            if(n == 0U) {
+                return 0;
+            }
             off += n;
         }
     }
     /* responses = SEQUENCE OF SingleResponse */
     n = tls_test_der_wrap(tmp1, (uint32_t)sizeof(tmp1), 0x30U, tmp2, off);
-    if(n == 0U) { return 0; }
+    if(n == 0U) {
+        return 0;
+    }
     {
         uint32_t resps_len = tls_test_der_wrap(tmp2, (uint32_t)sizeof(tmp2), 0x30U, tmp1, n);
-        if(resps_len == 0U) { return 0; }
+        if(resps_len == 0U) {
+            return 0;
+        }
         /* tbsResponseData = SEQUENCE { responderID [1] EXPLICIT Name, producedAt, responses } */
         off = 0U;
         n = tls_test_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0xA1U, name_tlv, name_tlv_len);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
         n = tls_test_der_wrap(&tbs_body[off], (uint32_t)sizeof(tbs_body) - off, 0x18U, gtime_this, 15U);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
-        if((off + resps_len) > sizeof(tbs_body)) { return 0; }
+        if((off + resps_len) > sizeof(tbs_body)) {
+            return 0;
+        }
         memcpy(&tbs_body[off], tmp2, resps_len);
         off += resps_len;
     }
     tbs_tlv_len = tls_test_der_wrap(tbs_tlv, (uint32_t)sizeof(tbs_tlv), 0x30U, tbs_body, off);
-    if(tbs_tlv_len == 0U) { return 0; }
+    if(tbs_tlv_len == 0U) {
+        return 0;
+    }
 
     /* Sign tbsResponseData with sha256WithRSAEncryption. */
     if(noxtls_rsa_sign(key, tbs_tlv, tbs_tlv_len, sig, &sig_len, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) {
@@ -349,16 +423,22 @@ static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
         memcpy(&alg_body[aoff], der_null, sizeof(der_null));
         aoff += (uint32_t)sizeof(der_null);
         n = tls_test_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x30U, alg_body, aoff);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
     }
     {
         uint8_t sig_bits[260];
-        if((sig_len + 1U) > sizeof(sig_bits)) { return 0; }
+        if((sig_len + 1U) > sizeof(sig_bits)) {
+            return 0;
+        }
         sig_bits[0] = 0x00U;
         memcpy(&sig_bits[1], sig, sig_len);
         n = tls_test_der_wrap(&basic_body[off], (uint32_t)sizeof(basic_body) - off, 0x03U, sig_bits, sig_len + 1U);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         off += n;
     }
     {
@@ -367,25 +447,35 @@ static int tls_test_build_ocsp_response(const x509_certificate_t *cert,
         uint32_t rb_seq_len = 0U;
         uint32_t rb_ctx_len = 0U;
         uint32_t ocsp_off = 0U;
-        if(basic_tlv_len == 0U) { return 0; }
+        if(basic_tlv_len == 0U) {
+            return 0;
+        }
         n = tls_test_der_wrap(&resp_bytes_body[rboff], (uint32_t)sizeof(resp_bytes_body) - rboff, 0x06U,
                               oid_ocsp_basic, (uint32_t)sizeof(oid_ocsp_basic));
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         rboff += n;
         n = tls_test_der_wrap(&resp_bytes_body[rboff], (uint32_t)sizeof(resp_bytes_body) - rboff, 0x04U,
                               basic_tlv, basic_tlv_len);
-        if(n == 0U) { return 0; }
+        if(n == 0U) {
+            return 0;
+        }
         rboff += n;
         rb_seq_len = tls_test_der_wrap(resp_bytes_tlv, (uint32_t)sizeof(resp_bytes_tlv), 0x30U,
                                        resp_bytes_body, rboff);
-        if(rb_seq_len == 0U) { return 0; }
+        if(rb_seq_len == 0U) {
+            return 0;
+        }
         /* OCSPResponse = SEQUENCE { ENUMERATED 0, [0] EXPLICIT ResponseBytes } */
         ocsp_body[ocsp_off++] = 0x0AU;
         ocsp_body[ocsp_off++] = 0x01U;
         ocsp_body[ocsp_off++] = 0x00U;
         rb_ctx_len = tls_test_der_wrap(&ocsp_body[ocsp_off], (uint32_t)sizeof(ocsp_body) - ocsp_off, 0xA0U,
                                        resp_bytes_tlv, rb_seq_len);
-        if(rb_ctx_len == 0U) { return 0; }
+        if(rb_ctx_len == 0U) {
+            return 0;
+        }
         ocsp_off += rb_ctx_len;
         *out_len = tls_test_der_wrap(out, out_cap, 0x30U, ocsp_body, ocsp_off);
         return (*out_len > 0U) ? 1 : 0;
@@ -418,12 +508,12 @@ typedef struct
 } tls_test_cli_options_t;
 
 /**
+ * @internal
  * @brief Dump the hexadecimal data
  *
  * @param[in] label The label to dump the hexadecimal data from
  * @param[in] data The data to dump the hexadecimal data from
  * @param[in] len The length of the data to dump the hexadecimal data from
- * @return void
  */
 static void hex_dump(const uint8_t *label, const uint8_t *data, uint32_t len)
 {
@@ -443,18 +533,17 @@ static void hex_dump(const uint8_t *label, const uint8_t *data, uint32_t len)
 static FILE *g_tls_test_noxsight_file = NULL;
 
 /**
+ * @internal
  * @brief Write the NoxSight sink
  *
  * @param[in] ctx The context to write the NoxSight sink from
  * @param[in] data The data to write the NoxSight sink from
  * @param[in] len The length of the data to write the NoxSight sink from
- * @return void
  */
 static void tls_test_noxsight_sink_write(void *ctx, const uint8_t *data, size_t len)
 {
     FILE *out = (FILE *)ctx;
-    if(out == NULL || data == NULL || len == 0U)
-    {
+    if(out == NULL || data == NULL || len == 0U) {
         return;
     }
 
@@ -462,21 +551,21 @@ static void tls_test_noxsight_sink_write(void *ctx, const uint8_t *data, size_t 
 }
 
 /**
+ * @internal
  * @brief Flush the NoxSight sink
  *
  * @param[in] ctx The context to flush the NoxSight sink from
- * @return void
  */
 static void tls_test_noxsight_sink_flush(void *ctx)
 {
     FILE *out = (FILE *)ctx;
-    if(out != NULL)
-    {
+    if(out != NULL) {
         (void)fflush(out);
     }
 }
 
 /**
+ * @internal
  * @brief Parse the boolean value
  *
  * @param[in] value The value to parse the boolean value from
@@ -485,17 +574,14 @@ static void tls_test_noxsight_sink_flush(void *ctx)
  */
 static int tls_test_parse_bool(const uint8_t *value, int *out_bool)
 {
-    if(value == NULL || out_bool == NULL)
-    {
+    if(value == NULL || out_bool == NULL) {
         return 0;
     }
-    if(noxtls_u8_strcmp(value, "1") == 0 || noxtls_u8_strcmp(value, "on") == 0 || noxtls_u8_strcmp(value, "true") == 0 || noxtls_u8_strcmp(value, "yes") == 0)
-    {
+    if(noxtls_u8_strcmp(value, "1") == 0 || noxtls_u8_strcmp(value, "on") == 0 || noxtls_u8_strcmp(value, "true") == 0 || noxtls_u8_strcmp(value, "yes") == 0) {
         *out_bool = 1;
         return 1;
     }
-    if(noxtls_u8_strcmp(value, "0") == 0 || noxtls_u8_strcmp(value, "off") == 0 || noxtls_u8_strcmp(value, "false") == 0 || noxtls_u8_strcmp(value, "no") == 0)
-    {
+    if(noxtls_u8_strcmp(value, "0") == 0 || noxtls_u8_strcmp(value, "off") == 0 || noxtls_u8_strcmp(value, "false") == 0 || noxtls_u8_strcmp(value, "no") == 0) {
         *out_bool = 0;
         return 1;
     }
@@ -503,6 +589,7 @@ static int tls_test_parse_bool(const uint8_t *value, int *out_bool)
 }
 
 /**
+ * @internal
  * @brief Parse the level
  *
  * @param[in] value The value to parse the level from
@@ -511,8 +598,7 @@ static int tls_test_parse_bool(const uint8_t *value, int *out_bool)
  */
 static int tls_test_parse_level(const uint8_t *value, uint8_t *out_level)
 {
-    if(value == NULL || out_level == NULL)
-    {
+    if(value == NULL || out_level == NULL) {
         return 0;
     }
     if(noxtls_u8_strcmp(value, "error") == 0 || noxtls_u8_strcmp(value, "0") == 0) { *out_level = NOXSIGHT_SEVERITY_ERROR; return 1; }
@@ -524,6 +610,7 @@ static int tls_test_parse_level(const uint8_t *value, uint8_t *out_level)
 }
 
 /**
+ * @internal
  * @brief Try to add a module to the mask
  *
  * @param[in] mask The mask to try to add the module to
@@ -532,8 +619,7 @@ static int tls_test_parse_level(const uint8_t *value, uint8_t *out_level)
  */
 static int tls_test_try_add_module(uint32_t *mask, const uint8_t *name)
 {
-    if(mask == NULL || name == NULL)
-    {
+    if(mask == NULL || name == NULL) {
         return 0;
     }
     if(noxtls_u8_strcmp(name, "handshake") == 0) { *mask |= NOXTLS_LOG_MOD_HANDSHAKE; return 1; }
@@ -548,6 +634,7 @@ static int tls_test_try_add_module(uint32_t *mask, const uint8_t *name)
 }
 
 /**
+ * @internal
  * @brief Parse the modules
  *
  * @param[in] value The value to parse the modules from
@@ -560,13 +647,11 @@ static int tls_test_parse_modules(const uint8_t *value, uint32_t *out_mask)
     uint8_t *token;
     uint32_t mask = 0U;
 
-    if(value == NULL || out_mask == NULL)
-    {
+    if(value == NULL || out_mask == NULL) {
         return 0;
     }
 
-    if(noxtls_u8_strcmp(value, "all") == 0)
-    {
+    if(noxtls_u8_strcmp(value, "all") == 0) {
         *out_mask = NOXTLS_LOG_MOD_HANDSHAKE |
                     NOXTLS_LOG_MOD_RECORD |
                     NOXTLS_LOG_MOD_X509 |
@@ -577,14 +662,12 @@ static int tls_test_parse_modules(const uint8_t *value, uint32_t *out_mask)
                     NOXTLS_LOG_MOD_ALERT;
         return 1;
     }
-    if(noxtls_u8_strcmp(value, "none") == 0)
-    {
+    if(noxtls_u8_strcmp(value, "none") == 0) {
         *out_mask = 0U;
         return 1;
     }
 
-    if(noxtls_u8_strlen(value) >= sizeof(tmp))
-    {
+    if(noxtls_u8_strlen(value) >= sizeof(tmp)) {
         return 0;
     }
     strcpy(tmp, value);
@@ -593,10 +676,8 @@ static int tls_test_parse_modules(const uint8_t *value, uint32_t *out_mask)
     {
         uint8_t *next = NULL;
         token = strtok_s(tmp, ",", &next);
-        while(token != NULL)
-        {
-            if(!tls_test_try_add_module(&mask, token))
-            {
+        while(token != NULL) {
+            if(!tls_test_try_add_module(&mask, token)) {
                 return 0;
             }
             token = strtok_s(NULL, ",", &next);
@@ -606,10 +687,8 @@ static int tls_test_parse_modules(const uint8_t *value, uint32_t *out_mask)
     {
         uint8_t *next = NULL;
         token = strtok_r(tmp, ",", &next);
-        while(token != NULL)
-        {
-            if(!tls_test_try_add_module(&mask, token))
-            {
+        while(token != NULL) {
+            if(!tls_test_try_add_module(&mask, token)) {
                 return 0;
             }
             token = strtok_r(NULL, ",", &next);
@@ -622,10 +701,10 @@ static int tls_test_parse_modules(const uint8_t *value, uint32_t *out_mask)
 }
 
 /**
+ * @internal
  * @brief Print the usage information
  *
  * @param[in] prog The program name
- * @return void
  */
 static void tls_test_print_usage(const uint8_t *prog)
 {
@@ -643,6 +722,7 @@ static void tls_test_print_usage(const uint8_t *prog)
 }
 
 /**
+ * @internal
  * @brief Parse the command line arguments
  *
  * @param[in] argc The number of arguments
@@ -653,8 +733,7 @@ static void tls_test_print_usage(const uint8_t *prog)
 static int tls_test_parse_cli(int argc, uint8_t **argv, tls_test_cli_options_t *opts)
 {
     int i;
-    if(opts == NULL)
-    {
+    if(opts == NULL) {
         return 0;
     }
 
@@ -672,74 +751,58 @@ static int tls_test_parse_cli(int argc, uint8_t **argv, tls_test_cli_options_t *
     opts->noxsight_sink = "stdout";
     opts->noxsight_file_path[0] = '\0';
 
-    for(i = 1; i < argc; ++i)
-    {
+    for(i = 1; i < argc; ++i) {
         const uint8_t *arg = argv[i];
-        if(noxtls_u8_strcmp(arg, "-h") == 0 || noxtls_u8_strcmp(arg, "--help") == 0)
-        {
+        if(noxtls_u8_strcmp(arg, "-h") == 0 || noxtls_u8_strcmp(arg, "--help") == 0) {
             opts->show_help = 1;
             continue;
         }
-        if(noxtls_u8_strcmp(arg, "--noxsight-on") == 0)
-        {
+        if(noxtls_u8_strcmp(arg, "--noxsight-on") == 0) {
             opts->noxsight_enabled = 1;
             continue;
         }
-        if(noxtls_u8_strcmp(arg, "--noxsight-off") == 0)
-        {
+        if(noxtls_u8_strcmp(arg, "--noxsight-off") == 0) {
             opts->noxsight_enabled = 0;
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--noxsight=", 11) == 0)
-        {
-            if(!tls_test_parse_bool(arg + 11, &opts->noxsight_enabled))
-            {
+        if(noxtls_u8_strncmp(arg, "--noxsight=", 11) == 0) {
+            if(!tls_test_parse_bool(arg + 11, &opts->noxsight_enabled)) {
                 return 0;
             }
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--ns-level=", 11) == 0)
-        {
-            if(!tls_test_parse_level(arg + 11, &opts->noxsight_level))
-            {
+        if(noxtls_u8_strncmp(arg, "--ns-level=", 11) == 0) {
+            if(!tls_test_parse_level(arg + 11, &opts->noxsight_level)) {
                 return 0;
             }
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--ns-mask=", 10) == 0)
-        {
+        if(noxtls_u8_strncmp(arg, "--ns-mask=", 10) == 0) {
             char *endptr = NULL;
             unsigned long v = strtoul((const char *)(arg + 10), &endptr, 0);
-            if(endptr == NULL || *endptr != '\0')
-            {
+            if(endptr == NULL || *endptr != '\0') {
                 return 0;
             }
             opts->noxsight_module_mask = (uint32_t)v;
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--ns-modules=", 13) == 0)
-        {
-            if(!tls_test_parse_modules(arg + 13, &opts->noxsight_module_mask))
-            {
+        if(noxtls_u8_strncmp(arg, "--ns-modules=", 13) == 0) {
+            if(!tls_test_parse_modules(arg + 13, &opts->noxsight_module_mask)) {
                 return 0;
             }
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--ns-sink=", 10) == 0)
-        {
+        if(noxtls_u8_strncmp(arg, "--ns-sink=", 10) == 0) {
             const uint8_t *sink = arg + 10;
-            if(noxtls_u8_strcmp(sink, "stdout") != 0 && noxtls_u8_strcmp(sink, "stderr") != 0 && noxtls_u8_strcmp(sink, "file") != 0)
-            {
+            if(noxtls_u8_strcmp(sink, "stdout") != 0 && noxtls_u8_strcmp(sink, "stderr") != 0 && noxtls_u8_strcmp(sink, "file") != 0) {
                 return 0;
             }
             opts->noxsight_sink = sink;
             continue;
         }
-        if(noxtls_u8_strncmp(arg, "--ns-file=", 10) == 0)
-        {
+        if(noxtls_u8_strncmp(arg, "--ns-file=", 10) == 0) {
             const uint8_t *path = arg + 10;
-            if(noxtls_u8_strlen(path) >= sizeof(opts->noxsight_file_path))
-            {
+            if(noxtls_u8_strlen(path) >= sizeof(opts->noxsight_file_path)) {
                 return 0;
             }
             strcpy(opts->noxsight_file_path, path);
@@ -753,6 +816,7 @@ static int tls_test_parse_cli(int argc, uint8_t **argv, tls_test_cli_options_t *
 }
 
 /**
+ * @internal
  * @brief Initialize the NoxSight
  *
  * @param[in] opts The options to initialize the NoxSight from
@@ -763,32 +827,26 @@ static int tls_test_noxsight_init(const tls_test_cli_options_t *opts)
     noxsight_sink_t sink;
     FILE *out = stdout;
 
-    if(opts == NULL)
-    {
+    if(opts == NULL) {
         return 0;
     }
 
-    if(noxtls_u8_strcmp(opts->noxsight_sink, "stderr") == 0)
-    {
+    if(noxtls_u8_strcmp(opts->noxsight_sink, "stderr") == 0) {
         out = stderr;
-    }
-    else if(noxtls_u8_strcmp(opts->noxsight_sink, "file") == 0)
+    } else if(noxtls_u8_strcmp(opts->noxsight_sink, "file") == 0)
     {
-        if(opts->noxsight_file_path[0] == '\0')
-        {
+        if(opts->noxsight_file_path[0] == '\0') {
             printf("[TLS_TEST] --ns-sink=file requires --ns-file=<path>\n");
             return 0;
         }
 #ifdef _MSC_VER
-        if(fopen_s(&g_tls_test_noxsight_file, opts->noxsight_file_path, "wb") != 0)
-        {
+        if(fopen_s(&g_tls_test_noxsight_file, opts->noxsight_file_path, "wb") != 0) {
             g_tls_test_noxsight_file = NULL;
         }
 #else
         g_tls_test_noxsight_file = fopen(opts->noxsight_file_path, "wb");
 #endif
-        if(g_tls_test_noxsight_file == NULL)
-        {
+        if(g_tls_test_noxsight_file == NULL) {
             printf("[TLS_TEST] Failed to open NoxSight output file: %s\n", opts->noxsight_file_path);
             return 0;
         }
@@ -810,14 +868,13 @@ static int tls_test_noxsight_init(const tls_test_cli_options_t *opts)
 }
 
 /**
+ * @internal
  * @brief Shutdown the NoxSight
  *
- * @return void
  */
 static void tls_test_noxsight_shutdown(void)
 {
-    if(g_tls_test_noxsight_file != NULL)
-    {
+    if(g_tls_test_noxsight_file != NULL) {
         (void)fclose(g_tls_test_noxsight_file);
         g_tls_test_noxsight_file = NULL;
     }
@@ -825,10 +882,10 @@ static void tls_test_noxsight_shutdown(void)
 #endif
 
 /**
+ * @internal
  * @brief Initialize network buffer
  *
  * @param[in] buf The buffer to initialize the network buffer from
- * @return void
  */
 static void network_buffer_init(network_buffer_t *buf)
 {
@@ -838,6 +895,7 @@ static void network_buffer_init(network_buffer_t *buf)
 }
 
 /**
+ * @internal
  * @brief Append data to network buffer
  *
  * @param[in] buf The buffer to append the data to
@@ -847,19 +905,18 @@ static void network_buffer_init(network_buffer_t *buf)
  */
 static noxtls_return_t network_buffer_append(network_buffer_t *buf, const uint8_t *data, uint32_t len)
 {
-    if(buf == NULL || data == NULL)
-    {
+    if(buf == NULL || data == NULL) {
         return NOXTLS_RETURN_NULL;
     }
     
-    if(buf->capacity < buf->len + len)
-    {
+    if(buf->capacity < buf->len + len) {
         uint32_t new_capacity = (buf->len + len) * 2;
-        if(new_capacity < 4096) new_capacity = 4096;
+        if(new_capacity < 4096) {
+            new_capacity = 4096;
+        }
         
         uint8_t *new_data = (uint8_t*)noxtls_realloc(buf->data, new_capacity);
-        if(new_data == NULL)
-        {
+        if(new_data == NULL) {
             return NOXTLS_RETURN_FAILED;
         }
         buf->data = new_data;
@@ -872,6 +929,7 @@ static noxtls_return_t network_buffer_append(network_buffer_t *buf, const uint8_
 }
 
 /**
+ * @internal
  * @brief Read data from network buffer
  *
  * @param[in] buf The buffer to read the data from
@@ -881,13 +939,11 @@ static noxtls_return_t network_buffer_append(network_buffer_t *buf, const uint8_
  */
 static int32_t network_buffer_read(network_buffer_t *buf, uint8_t *data, uint32_t len)
 {
-    if(buf == NULL || data == NULL)
-    {
+    if(buf == NULL || data == NULL) {
         return -1;
     }
     
-    if(buf->len == 0)
-    {
+    if(buf->len == 0) {
         return 0;  /* No data available */
     }
     
@@ -895,8 +951,7 @@ static int32_t network_buffer_read(network_buffer_t *buf, uint8_t *data, uint32_
     memcpy(data, buf->data, to_read);
     
     /* Shift remaining data */
-    if(to_read < buf->len)
-    {
+    if(to_read < buf->len) {
         memmove(buf->data, buf->data + to_read, buf->len - to_read);
     }
     buf->len -= to_read;
@@ -905,26 +960,25 @@ static int32_t network_buffer_read(network_buffer_t *buf, uint8_t *data, uint32_
 }
 
 /**
+ * @internal
  * @brief Free network buffer
  *
  * @param[in] buf The buffer to free the network buffer from
- * @return void
  */
 static void network_buffer_free(network_buffer_t *buf)
 {
-    if(buf && buf->data)
-    {
+    if(buf && buf->data) {
         noxtls_free(buf->data);
         buf->data = NULL;
     }
-    if(buf)
-    {
+    if(buf) {
         buf->len = 0;
         buf->capacity = 0;
     }
 }
 
 /**
+ * @internal
  * @brief Server send callback - sends data to client
  *
  * @param[in] user_data The user data to send the data to
@@ -935,13 +989,11 @@ static void network_buffer_free(network_buffer_t *buf)
 static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32_t len)
 {
     network_connection_t *conn = (network_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
-    if(network_buffer_append(&conn->server_to_client, data, len) != NOXTLS_RETURN_SUCCESS)
-    {
+    if(network_buffer_append(&conn->server_to_client, data, len) != NOXTLS_RETURN_SUCCESS) {
         return -1;
     }
     
@@ -949,6 +1001,7 @@ static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32
 }
 
 /**
+ * @internal
  * @brief Server receive callback - receives data from client
  *
  * @param[in] user_data The user data to receive the data from
@@ -959,8 +1012,7 @@ static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32
 static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len)
 {
     network_connection_t *conn = (network_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
@@ -968,6 +1020,7 @@ static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len
 }
 
 /**
+ * @internal
  * @brief Client send callback - sends data to server
  *
  * @param[in] user_data The user data to send the data to
@@ -978,13 +1031,11 @@ static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len
 static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32_t len)
 {
     network_connection_t *conn = (network_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
-    if(network_buffer_append(&conn->client_to_server, data, len) != NOXTLS_RETURN_SUCCESS)
-    {
+    if(network_buffer_append(&conn->client_to_server, data, len) != NOXTLS_RETURN_SUCCESS) {
         return -1;
     }
     
@@ -992,6 +1043,7 @@ static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32
 }
 
 /**
+ * @internal
  * @brief Client receive callback - receives data from server
  *
  * @param[in] user_data The user data to receive the data from
@@ -1002,8 +1054,7 @@ static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32
 static int32_t client_recv_callback(void *user_data, uint8_t *data, uint32_t len)
 {
     network_connection_t *conn = (network_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
@@ -1011,6 +1062,7 @@ static int32_t client_recv_callback(void *user_data, uint8_t *data, uint32_t len
 }
 
 /**
+ * @internal
  * @brief Check if the cipher suite uses server key exchange
  *
  * @param[in] suite The cipher suite to check if it uses server key exchange from
@@ -1039,6 +1091,7 @@ static int tls_test_cipher_suite_uses_server_key_exchange(uint16_t suite)
 }
 
 /**
+ * @internal
  * @brief Load deterministic test certificate DER bytes from configured path list.
  * @param cert_data Output DER certificate buffer (caller owns/free with noxtls_free).
  * @param cert_len Output DER certificate length.
@@ -1081,6 +1134,7 @@ static noxtls_return_t tls_test_load_certificate(uint8_t **cert_data, uint32_t *
 }
 
 /**
+ * @internal
  * @brief Load deterministic RSA private key from configured PEM path list.
  * @param server_key Output RSA key used by TLS 1.2 server path.
  * @return NOXTLS_RETURN_SUCCESS on success, failure code otherwise.
@@ -1163,36 +1217,28 @@ int main(int argc, char **argv)
     }
 
 #if NOXTLS_CFG_ENABLE_NOXSIGHT
-    if(!tls_test_parse_cli(argc, argv, &opts))
-    {
+    if(!tls_test_parse_cli(argc, argv, &opts)) {
         tls_test_print_usage((argc > 0 && argv[0] != NULL) ? argv[0] : "tls_test");
         return 1;
     }
-    if(opts.show_help)
-    {
+    if(opts.show_help) {
         tls_test_print_usage((argc > 0 && argv[0] != NULL) ? argv[0] : "tls_test");
         return 0;
     }
-    if(opts.noxsight_enabled)
-    {
-        if(!tls_test_noxsight_init(&opts))
-        {
+    if(opts.noxsight_enabled) {
+        if(!tls_test_noxsight_init(&opts)) {
             return 1;
         }
         noxsight_started = 1;
-    }
-    else
+    } else
     {
         printf("[TLS_TEST] NoxSight disabled by command line\n");
     }
 #else
-    if(argc > 1 && argv != NULL)
-    {
+    if(argc > 1 && argv != NULL) {
         int i;
-        for(i = 1; i < argc; ++i)
-        {
-            if(noxtls_u8_strncmp(argv[i], "--noxsight", 10) == 0 || noxtls_u8_strncmp(argv[i], "--ns-", 5) == 0)
-            {
+        for(i = 1; i < argc; ++i) {
+            if(noxtls_u8_strncmp(argv[i], "--noxsight", 10) == 0 || noxtls_u8_strncmp(argv[i], "--ns-", 5) == 0) {
                 printf("[TLS_TEST] NoxSight options were provided, but this build has NOXTLS_CFG_ENABLE_NOXSIGHT=0\n");
                 break;
             }
@@ -1208,8 +1254,7 @@ int main(int argc, char **argv)
         /* Initialize server context */
         printf("[1/8] Initializing server context...\n");
         rc = noxtls_tls12_context_init(&server_ctx, TLS_ROLE_SERVER);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to initialize server context: %d\n", rc);
             break;
         }
@@ -1217,17 +1262,17 @@ int main(int argc, char **argv)
         /* Initialize client context */
         printf("[2/8] Initializing client context...\n");
         rc = noxtls_tls12_context_init(&client_ctx, TLS_ROLE_CLIENT);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to initialize client context: %d\n", rc);
             break;
         }
+        /* In-process self test with a fixed test certificate: no server name. */
+        noxtls_tls12_set_no_hostname_check(&client_ctx, 1);
         
         /* Generate or load RSA key for server */
         printf("[3/8] Setting up RSA key for server...\n");
         rc = tls_test_load_server_key(&server_key);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to load deterministic RSA key: %d\n", rc);
             break;
         }
@@ -1239,8 +1284,7 @@ int main(int argc, char **argv)
         /* Load deterministic test certificate */
         printf("[4/8] Loading deterministic test certificate...\n");
         rc = tls_test_load_certificate(&test_cert, &test_cert_len);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to load deterministic test certificate: %d\n", rc);
             break;
         }
@@ -1253,27 +1297,23 @@ int main(int argc, char **argv)
         noxtls_x509_certificate_init(&trust_anchor);
         trust_anchor_initialized = 1;
         rc = noxtls_x509_certificate_parse_der(&trust_anchor, test_cert, test_cert_len);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to parse test certificate for trust store: %d\n", rc);
             break;
         }
         rc = noxtls_x509_certificate_chain_init(&trust_chain);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to init trust chain: %d\n", rc);
             break;
         }
         trust_chain_initialized = 1;
         rc = noxtls_x509_certificate_chain_add(&trust_chain, &trust_anchor);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to add trust anchor: %d\n", rc);
             break;
         }
         rc = noxtls_x509_trust_store_set(&trust_chain);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to configure trust store: %d\n", rc);
             break;
         }
@@ -1312,30 +1352,26 @@ int main(int argc, char **argv)
         /* Perform handshake step by step */
         printf("  Step 1: Client Hello...\n");
         rc = noxtls_tls12_send_client_hello(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Client Hello: %d\n", rc);
             break;
         }
         
         rc = noxtls_tls12_recv_client_hello(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Client Hello: %d\n", rc);
             break;
         }
     
         printf("  Step 2: Server Hello...\n");
         rc = noxtls_tls12_send_server_hello(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Server Hello: %d\n", rc);
             break;
         }
         
         rc = noxtls_tls12_recv_server_hello(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Server Hello: %d\n", rc);
             break;
         }
@@ -1344,8 +1380,7 @@ int main(int argc, char **argv)
         printf("    Server: Sending certificate...\n");
         fflush(stdout);
         rc = noxtls_tls12_send_certificate(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Certificate: %d\n", rc);
             fflush(stdout);
             break;
@@ -1359,8 +1394,7 @@ int main(int argc, char **argv)
         fflush(stdout);
         rc = noxtls_tls12_recv_certificate(&client_ctx);
         noxtls_debug_printf((const uint8_t *)"    Debug: noxtls_tls12_recv_certificate returned: %d\n", rc);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             noxtls_debug_printf((const uint8_t *)"ERROR: Failed to receive Certificate: %d\n", rc);
             noxtls_debug_printf((const uint8_t *)"    Debug: server_to_client buffer length after recv: %u\n", network.server_to_client.len);
             fflush(stdout);
@@ -1391,15 +1425,13 @@ int main(int argc, char **argv)
         if(tls_test_cipher_suite_uses_server_key_exchange(client_ctx.cipher_suite)) {
             printf("  Step 4: Server Key Exchange...\n");
             rc = noxtls_tls12_send_server_key_exchange(&server_ctx);
-            if(rc != NOXTLS_RETURN_SUCCESS)
-            {
+            if(rc != NOXTLS_RETURN_SUCCESS) {
                 printf("ERROR: Failed to send Server Key Exchange: %d\n", rc);
                 break;
             }
             
             rc = noxtls_tls12_recv_server_key_exchange(&client_ctx);
-            if(rc != NOXTLS_RETURN_SUCCESS)
-            {
+            if(rc != NOXTLS_RETURN_SUCCESS) {
                 printf("ERROR: Failed to receive Server Key Exchange: %d\n", rc);
                 break;
             }
@@ -1409,57 +1441,49 @@ int main(int argc, char **argv)
         
         printf("  Step 5: Server Hello Done...\n");
         rc = noxtls_tls12_send_server_hello_done(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Server Hello Done: %d\n", rc);
             break;
         }
         
         rc = noxtls_tls12_recv_server_hello_done(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Server Hello Done: %d\n", rc);
             break;
         }
         
         printf("  Step 6: Client Key Exchange...\n");
         rc = noxtls_tls12_send_client_key_exchange(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Client Key Exchange: %d\n", rc);
             break;
         }
         
         rc = noxtls_tls12_recv_client_key_exchange(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Client Key Exchange: %d\n", rc);
             break;
         }
 
         /* Compute master secrets and derive keys for both client and server */
         rc = tls12_compute_master_secret(&client_ctx, client_ctx.premaster_secret, 48);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to compute client master secret: %d\n", rc);
             break;
         }
         rc = tls12_derive_keys(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to derive client keys: %d\n", rc);
             break;
         }
 
         rc = tls12_compute_master_secret(&server_ctx, server_ctx.premaster_secret, 48);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to compute server master secret: %d\n", rc);
             break;
         }
         rc = tls12_derive_keys(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to derive server keys: %d\n", rc);
             break;
         }
@@ -1497,23 +1521,20 @@ int main(int argc, char **argv)
         
         printf("  Step 7: Change Cipher Spec (Client -> Server)...\n");
         rc = noxtls_tls12_send_change_cipher_spec(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Change Cipher Spec: %d\n", rc);
             break;
         }
         
         rc = noxtls_tls12_recv_change_cipher_spec_client(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Change Cipher Spec: %d\n", rc);
             break;
         }
         
         printf("  Step 8: Finished (Client -> Server)...\n");
         rc = noxtls_tls12_send_finished(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Finished: %d\n", rc);
             break;
         }
@@ -1529,8 +1550,7 @@ int main(int argc, char **argv)
                server_ctx.server_write_iv[0], server_ctx.server_write_iv[1],
                server_ctx.server_write_iv[2], server_ctx.server_write_iv[3]);
         rc = noxtls_tls12_recv_finished_client(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Finished: %d\n", rc);
             fflush(stdout);
             break;
@@ -1540,8 +1560,7 @@ int main(int argc, char **argv)
         
         printf("  Step 9: Change Cipher Spec (Server -> Client)...\n");
         rc = noxtls_tls12_send_change_cipher_spec_server(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Change Cipher Spec: %d\n", rc);
             fflush(stdout);
             break;
@@ -1550,8 +1569,7 @@ int main(int argc, char **argv)
         fflush(stdout);
         
         rc = noxtls_tls12_recv_change_cipher_spec(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Change Cipher Spec: %d\n", rc);
             fflush(stdout);
             break;
@@ -1561,8 +1579,7 @@ int main(int argc, char **argv)
         
         printf("  Step 10: Finished (Server -> Client)...\n");
         rc = noxtls_tls12_send_finished_server(&server_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send Finished: %d\n", rc);
             fflush(stdout);
             break;
@@ -1571,8 +1588,7 @@ int main(int argc, char **argv)
         fflush(stdout);
         
         rc = noxtls_tls12_recv_finished(&client_ctx);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive Finished: %d\n", rc);
             fflush(stdout);
             break;
@@ -1594,8 +1610,7 @@ int main(int argc, char **argv)
         printf("  Client: Sending data: \"%s\"\n", client_data);
         hex_dump("  Client: Sending bytes", (const uint8_t*)client_data, (uint32_t)(sizeof(client_data) - 1));
         rc = noxtls_tls12_send(&client_ctx, client_data, sizeof(client_data) - 1);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send data from client: %d\n", rc);
             break;
         }
@@ -1603,8 +1618,7 @@ int main(int argc, char **argv)
         printf("  Server: Receiving data...\n");
         server_received_len = sizeof(server_received);
         rc = noxtls_tls12_recv(&server_ctx, server_received, &server_received_len);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive data on server: %d\n", rc);
             break;
         }
@@ -1616,8 +1630,7 @@ int main(int argc, char **argv)
         printf("  Server: Sending data: \"%s\"\n", server_data);
         hex_dump("  Server: Sending bytes", (const uint8_t*)server_data, (uint32_t)(sizeof(server_data) - 1));
         rc = noxtls_tls12_send(&server_ctx, server_data, sizeof(server_data) - 1);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to send data from server: %d\n", rc);
             break;
         }
@@ -1625,8 +1638,7 @@ int main(int argc, char **argv)
         printf("  Client: Receiving data...\n");
         client_received_len = sizeof(client_received);  /* in: buffer size; out: bytes received */
         rc = noxtls_tls12_recv(&client_ctx, client_received, &client_received_len);
-        if(rc != NOXTLS_RETURN_SUCCESS)
-        {
+        if(rc != NOXTLS_RETURN_SUCCESS) {
             printf("ERROR: Failed to receive data on client: %d\n", rc);
             break;
         }
@@ -1640,8 +1652,7 @@ int main(int argc, char **argv)
         int client_match = (memcmp(client_data, server_received, sizeof(client_data) - 1) == 0);
         int server_match = (memcmp(server_data, client_received, sizeof(server_data) - 1) == 0);
         
-        if(client_match && server_match)
-        {
+        if(client_match && server_match) {
             printf("\n========================================\n");
             printf("SUCCESS: All tests passed!\n");
             printf("========================================\n");
@@ -1650,20 +1661,17 @@ int main(int argc, char **argv)
             printf("OK: TLS encryption/decryption is working properly\n");
             printf("========================================\n");
             rc = NOXTLS_RETURN_SUCCESS;
-        }
-        else
+        } else
         {
             printf("\n========================================\n");
             printf("FAILURE: Data mismatch detected!\n");
             printf("========================================\n");
-            if(!client_match)
-            {
+            if(!client_match) {
                 printf("FAIL: Client data mismatch:\n");
                 printf("  Expected: \"%s\"\n", client_data);
                 printf("  Received: \"%s\"\n", server_received);
             }
-            if(!server_match)
-            {
+            if(!server_match) {
                 printf("FAIL: Server data mismatch:\n");
                 printf("  Expected: \"%s\"\n", server_data);
                 printf("  Received: \"%s\"\n", client_received);
@@ -1683,25 +1691,21 @@ int main(int argc, char **argv)
     fflush(stdout);
 
 #if NOXTLS_CFG_ENABLE_NOXSIGHT
-    if(noxsight_started)
-    {
+    if(noxsight_started) {
         noxsight_flush();
         tls_test_noxsight_shutdown();
     }
 #endif
     
     /* Cleanup */
-    if(test_cert)
-    {
+    if(test_cert) {
         noxtls_free(test_cert);
     }
     noxtls_x509_trust_store_clear();
-    if(trust_chain_initialized)
-    {
+    if(trust_chain_initialized) {
         noxtls_x509_certificate_chain_free(&trust_chain);
     }
-    if(trust_anchor_initialized)
-    {
+    if(trust_anchor_initialized) {
         noxtls_x509_certificate_free(&trust_anchor);
     }
     

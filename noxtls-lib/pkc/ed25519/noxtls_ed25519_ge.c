@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "common/noxtls_memory.h"
+#include "common/noxtls_threading.h"
 #include "noxtls_ed25519_ge.h"
 #include "noxtls_common.h"
 
@@ -38,6 +39,13 @@
 #if NOXTLS_FEATURE_ED25519
 
 /* p = 2^255 - 19, big-endian (RFC 8032). */
+/**
+ * @internal
+ * @brief Ed25519 group element shift right.
+ * @param value Value parameter.
+ * @param count Count parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t ge25519_shift_right(uint32_t value, uint32_t count)
 {
     uint32_t result = 0U;
@@ -96,6 +104,30 @@ static const uint8_t ed25519_p[NOXTLS_ED25519_FE25519_BYTES] = {
  * Const data: no .bss and no lazy first-use initialization (re-entrant).
  * ut/ed25519_readonly checks them against fe25519_native_from_be().
  */
+#if NOXTLS_ED25519_FE_USE_PACKED_ASM
+static const fe25519_native_t g_ed25519_d = {{
+    0x135978A3U, 0x75EB4DCAU, 0x4141D8ABU, 0x00700A4DU,
+    0x7779E898U, 0x8CC74079U, 0x2B6FFE73U, 0x52036CEEU }};
+static const fe25519_native_t g_ed25519_d2 = {{
+    0x26B2F159U, 0xEBD69B94U, 0x8283B156U, 0x00E0149AU,
+    0xEEF3D130U, 0x198E80F2U, 0x56DFFCE7U, 0x2406D9DCU }};
+static const fe25519_native_t g_ed25519_sqrtm1 = {{
+    0x4A0EA0B0U, 0xC4EE1B27U, 0xAD2FE478U, 0x2F431806U,
+    0x3DFBD7A7U, 0x2B4D0099U, 0x4FC1DF0BU, 0x2B832480U }};
+#elif NOXTLS_ED25519_USE_FE51
+static const fe25519_native_t g_ed25519_d = {{
+    UINT64_C(0x34DCA135978A3), UINT64_C(0x1A8283B156EBD),
+    UINT64_C(0x5E7A26001C029), UINT64_C(0x739C663A03CBB),
+    UINT64_C(0x52036CEE2B6FF) }};
+static const fe25519_native_t g_ed25519_d2 = {{
+    UINT64_C(0x69B9426B2F159), UINT64_C(0x35050762ADD7A),
+    UINT64_C(0x3CF44C0038052), UINT64_C(0x6738CC7407977),
+    UINT64_C(0x2406D9DC56DFF) }};
+static const fe25519_native_t g_ed25519_sqrtm1 = {{
+    UINT64_C(0x61B274A0EA0B0), UINT64_C(0x0D5A5FC8F189D),
+    UINT64_C(0x7EF5E9CBD0C60), UINT64_C(0x78595A6804C9E),
+    UINT64_C(0x2B8324804FC1D) }};
+#else
 static const fe25519_native_t g_ed25519_d = {{
     -10913610, 13857413, -15372611, 6949391, 114729,
     -8787816, -6275908, -3247719, -18696448, -12055116 }};
@@ -105,6 +137,7 @@ static const fe25519_native_t g_ed25519_d2 = {{
 static const fe25519_native_t g_ed25519_sqrtm1 = {{
     -32595792, -7943725, 9377950, 3500415, 12389472,
     -272473, -25146209, -2005654, 326686, 11406482 }};
+#endif
 
 #if !NOXTLS_ED25519_READONLY_TABLES
 /* Base point B encoding (32 bytes LE) used by mutable-table initialization. */
@@ -146,6 +179,76 @@ static void ge25519_p2_dbl_p1p1(ge25519_p1p1_t *r, const ge25519_p2_t *p);
  * @param[in] Y Projective Y.
  * @param[in] Z Projective Z.
  */
+/* Fast inline ref10 field ops inside the group TU to avoid cross-TU call overhead on 32-bit targets. */
+#if NOXTLS_ED25519_FE_IS_REF10
+/**
+ * @internal
+ * @brief Ge fe add.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ */
+static inline void ge_fe_add(fe25519_native_t *out, const fe25519_native_t *a, const fe25519_native_t *b)
+{
+    uint32_t i;
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        out->v[i] = a->v[i] + b->v[i];
+    }
+}
+/**
+ * @internal
+ * @brief Ge fe sub.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ */
+static inline void ge_fe_sub(fe25519_native_t *out, const fe25519_native_t *a, const fe25519_native_t *b)
+{
+    uint32_t i;
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        out->v[i] = a->v[i] - b->v[i];
+    }
+}
+/**
+ * @internal
+ * @brief Ge fe zero init.
+ * @param a A parameter.
+ */
+static inline void ge_fe_zero_init(fe25519_native_t *a)
+{
+    uint32_t i;
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        a->v[i] = 0;
+    }
+}
+/**
+ * @internal
+ * @brief Ge fe one init.
+ * @param a A parameter.
+ */
+static inline void ge_fe_one_init(fe25519_native_t *a)
+{
+    uint32_t i;
+    a->v[0] = 1;
+    for(i = 1U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        a->v[i] = 0;
+    }
+}
+#else
+#define ge_fe_add(out, a, b) fe25519_native_add((out), (a), (b))
+#define ge_fe_sub(out, a, b) fe25519_native_sub((out), (a), (b))
+#define ge_fe_zero_init(a)   fe25519_native_zero((a))
+#define ge_fe_one_init(a)    fe25519_native_one((a))
+#endif
+
+/**
+ * @internal
+ * @brief Ed25519 group element dbl xyz p1p1.
+ * @param r R parameter.
+ * @param X X input.
+ * @param Y Y input.
+ * @param Z Z input.
+ */
 static void ge25519_dbl_xyz_p1p1(ge25519_p1p1_t *r,
                                  const fe25519_native_t *X,
                                  const fe25519_native_t *Y,
@@ -156,12 +259,12 @@ static void ge25519_dbl_xyz_p1p1(ge25519_p1p1_t *r,
     fe25519_native_sq(&r->X, X);
     fe25519_native_sq(&r->Z, Y);
     fe25519_native_sq2(&r->T, Z);
-    fe25519_native_add(&r->Y, X, Y);
+    ge_fe_add(&r->Y, X, Y);
     fe25519_native_sq(&t0, &r->Y);
-    fe25519_native_add(&r->Y, &r->Z, &r->X);
-    fe25519_native_sub(&r->Z, &r->Z, &r->X);
-    fe25519_native_sub(&r->X, &t0, &r->Y);
-    fe25519_native_sub(&r->T, &r->T, &r->Z);
+    ge_fe_add(&r->Y, &r->Z, &r->X);
+    ge_fe_sub(&r->Z, &r->Z, &r->X);
+    ge_fe_sub(&r->X, &t0, &r->Y);
+    ge_fe_sub(&r->T, &r->T, &r->Z);
 }
 static void ge25519_p1p1_to_p2(ge25519_p2_t *r, const ge25519_p1p1_t *p);
 
@@ -171,7 +274,7 @@ typedef struct
     fe25519_native_t yplusx;
     fe25519_native_t yminusx;
     fe25519_native_t xy2d;
-} ge25519_precomp_t;
+} ge25519_precomp_native_t;
 
 /** Cached extended for variable-base add (ref10 ge_cached). */
 typedef struct
@@ -182,30 +285,66 @@ typedef struct
     fe25519_native_t T2d;
 } ge25519_cached_t;
 
+#if NOXTLS_ED25519_READONLY_TABLES && !NOXTLS_ED25519_FE_IS_REF10
+/* Read-only flash tables are stored in ref10 10-limb format; unpack only the
+ * selected entry to native limbs (FE51 or ARMv7E-M packed uint32_t[8]). */
+typedef struct
+{
+    int32_t v[NOXTLS_ED25519_FE_LIMBS];
+} fe25519_ref10_t;
+
+typedef struct
+{
+    fe25519_ref10_t yplusx;
+    fe25519_ref10_t yminusx;
+    fe25519_ref10_t xy2d;
+} ge25519_precomp_ref10_t;
+
+typedef struct
+{
+    fe25519_ref10_t X;
+    fe25519_ref10_t Y;
+    fe25519_ref10_t Z;
+    fe25519_ref10_t T;
+} ge25519_n_ref10_t;
+
+typedef ge25519_precomp_ref10_t ge25519_precomp_t;
+#else
+typedef ge25519_precomp_native_t ge25519_precomp_t;
+#endif
+
 #if defined(NOXTLS_ED25519_DUMP_BASE)
 /* Mutable tables filled then dumped by host tool (NOXTLS_ED25519_DUMP_BASE). */
-static ge25519_precomp_t g_base_bi[NOXTLS_ED25519_BASE_POS_COUNT][NOXTLS_ED25519_BASE_ODD_COUNT];
-static int g_base_bi_ready;
-static ge25519_precomp_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
-static int g_base_odd_ready;
-static ge25519_precomp_t g_base_comb[NOXTLS_ED25519_COMB_BLOCKS][NOXTLS_ED25519_COMB_POINTS];
-static int g_base_comb_ready;
+static ge25519_precomp_native_t g_base_bi[NOXTLS_ED25519_BASE_POS_COUNT][NOXTLS_ED25519_BASE_ODD_COUNT];
+static uint8_t g_base_bi_ready;
+static ge25519_precomp_native_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
+static uint8_t g_base_odd_ready;
+static ge25519_precomp_native_t g_base_comb[NOXTLS_ED25519_COMB_BLOCKS][NOXTLS_ED25519_COMB_POINTS];
+static uint8_t g_base_comb_ready;
 #elif NOXTLS_ED25519_READONLY_SMALL_BASE
+#if NOXTLS_ED25519_FE_IS_REF10
 #include "noxtls_ed25519_small_readonly.inc"
+#else
+#define ge25519_n_t ge25519_n_ref10_t
+#define g_base_table_small g_base_table_small_ref10
+#include "noxtls_ed25519_small_readonly.inc"
+#undef g_base_table_small
+#undef ge25519_n_t
+#endif
 #elif defined(NOXTLS_ED25519_SMALL_BASE)
 static ge25519_n_t g_base_table_small[NOXTLS_ED25519_SCALAR_TABLE_ENTRIES];
-static int g_base_table_small_ready;
-static ge25519_precomp_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
-static int g_base_odd_ready;
+static uint8_t g_base_table_small_ready;
+static ge25519_precomp_native_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
+static uint8_t g_base_odd_ready;
 #elif NOXTLS_ED25519_READONLY_COMB
 /* Default: const comb + verify odd-B tables generated offline (no .bss). */
 #include "noxtls_ed25519_comb_readonly.inc"
 #else
 /* Legacy NOXTLS_ED25519_READONLY_COMB=0: comb + verify odd-B tables in lazily built BSS. */
-static ge25519_precomp_t g_base_comb[NOXTLS_ED25519_COMB_BLOCKS][NOXTLS_ED25519_COMB_POINTS];
-static int g_base_comb_ready;
-static ge25519_precomp_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
-static int g_base_odd_ready;
+static ge25519_precomp_native_t g_base_comb[NOXTLS_ED25519_COMB_BLOCKS][NOXTLS_ED25519_COMB_POINTS];
+static uint8_t g_base_comb_ready;
+static ge25519_precomp_native_t g_base_odd[NOXTLS_ED25519_SLIDE_ODD_COUNT];
+static uint8_t g_base_odd_ready;
 #endif
 
 /**
@@ -282,8 +421,8 @@ static void ge25519_n_cmov(ge25519_n_t *t, const ge25519_n_t *u, unsigned int b)
  * @param[in] u Source.
  * @param[in] b Selector (0 or 1).
  */
-static NOXTLS_UNUSED_ATTR void ge25519_precomp_cmov(ge25519_precomp_t *t,
-                                 const ge25519_precomp_t *u,
+static NOXTLS_UNUSED_ATTR void ge25519_precomp_cmov(ge25519_precomp_native_t *t,
+                                 const ge25519_precomp_native_t *u,
                                  unsigned int b)
 {
     fe25519_native_cmov(&t->yplusx, &u->yplusx, b);
@@ -297,7 +436,7 @@ static NOXTLS_UNUSED_ATTR void ge25519_precomp_cmov(ge25519_precomp_t *t,
  *
  * @param[out] t Precomp to clear.
  */
-static NOXTLS_UNUSED_ATTR void ge25519_precomp_0(ge25519_precomp_t *t)
+static NOXTLS_UNUSED_ATTR void ge25519_precomp_0(ge25519_precomp_native_t *t)
 {
     fe25519_native_one(&t->yplusx);
     fe25519_native_one(&t->yminusx);
@@ -312,7 +451,13 @@ static NOXTLS_UNUSED_ATTR void ge25519_precomp_0(ge25519_precomp_t *t)
  * @param[in] p Extended point with Z preferably 1 (affine).
  */
 /* Table builders only (lazy RAM tables, offline generators, table tests). */
-static NOXTLS_UNUSED_ATTR void ge25519_n_to_precomp(ge25519_precomp_t *t, const ge25519_n_t *p)
+/**
+ * @internal
+ * @brief Ed25519 group element n to precomp.
+ * @param t T parameter.
+ * @param p P input.
+ */
+static NOXTLS_UNUSED_ATTR void ge25519_n_to_precomp(ge25519_precomp_native_t *t, const ge25519_n_t *p)
 {
     fe25519_native_t x;
     fe25519_native_t y;
@@ -336,9 +481,9 @@ static NOXTLS_UNUSED_ATTR void ge25519_n_to_precomp(ge25519_precomp_t *t, const 
  */
 static void ge25519_n_to_cached(ge25519_cached_t *r, const ge25519_n_t *p)
 {
-    fe25519_native_add(&r->YplusX, &p->Y, &p->X);
-    fe25519_native_sub(&r->YminusX, &p->Y, &p->X);
-    fe25519_native_copy(&r->Z, &p->Z);
+    ge_fe_add(&r->YplusX, &p->Y, &p->X);
+    ge_fe_sub(&r->YminusX, &p->Y, &p->X);
+    r->Z = p->Z;
     fe25519_native_mul(&r->T2d, &p->T, &g_ed25519_d2);
 }
 
@@ -379,9 +524,9 @@ static void ge25519_p1p1_to_p2(ge25519_p2_t *r, const ge25519_p1p1_t *p)
  */
 static void ge25519_p2_0(ge25519_p2_t *h)
 {
-    fe25519_native_zero(&h->X);
-    fe25519_native_one(&h->Y);
-    fe25519_native_one(&h->Z);
+    ge_fe_zero_init(&h->X);
+    ge_fe_one_init(&h->Y);
+    ge_fe_one_init(&h->Z);
 }
 
 /**
@@ -408,22 +553,22 @@ static void ge25519_p2_dbl_p1p1(ge25519_p1p1_t *r, const ge25519_p2_t *p)
  */
 static void ge25519_madd(ge25519_p1p1_t *r,
                          const ge25519_n_t *p,
-                         const ge25519_precomp_t *q)
+                         const ge25519_precomp_native_t *q)
 {
     fe25519_native_t t0;
     fe25519_native_t A;
     fe25519_native_t B;
 
-    fe25519_native_add(&A, &p->Y, &p->X);
-    fe25519_native_sub(&B, &p->Y, &p->X);
+    ge_fe_add(&A, &p->Y, &p->X);
+    ge_fe_sub(&B, &p->Y, &p->X);
     fe25519_native_mul(&r->Z, &A, &q->yplusx);
     fe25519_native_mul(&r->Y, &B, &q->yminusx);
     fe25519_native_mul(&r->T, &q->xy2d, &p->T);
-    fe25519_native_add(&t0, &p->Z, &p->Z);
-    fe25519_native_sub(&r->X, &r->Z, &r->Y);
-    fe25519_native_add(&r->Y, &r->Z, &r->Y);
-    fe25519_native_add(&r->Z, &t0, &r->T);
-    fe25519_native_sub(&r->T, &t0, &r->T);
+    ge_fe_add(&t0, &p->Z, &p->Z);
+    ge_fe_sub(&r->X, &r->Z, &r->Y);
+    ge_fe_add(&r->Y, &r->Z, &r->Y);
+    ge_fe_add(&r->Z, &t0, &r->T);
+    ge_fe_sub(&r->T, &t0, &r->T);
 }
 
 /**
@@ -436,22 +581,22 @@ static void ge25519_madd(ge25519_p1p1_t *r,
  */
 static NOXTLS_ED25519_NOINLINE void ge25519_msub(ge25519_p1p1_t *r,
                          const ge25519_n_t *p,
-                         const ge25519_precomp_t *q)
+                         const ge25519_precomp_native_t *q)
 {
     fe25519_native_t t0;
     fe25519_native_t A;
     fe25519_native_t B;
 
-    fe25519_native_add(&A, &p->Y, &p->X);
-    fe25519_native_sub(&B, &p->Y, &p->X);
+    ge_fe_add(&A, &p->Y, &p->X);
+    ge_fe_sub(&B, &p->Y, &p->X);
     fe25519_native_mul(&r->Z, &A, &q->yminusx);
     fe25519_native_mul(&r->Y, &B, &q->yplusx);
     fe25519_native_mul(&r->T, &q->xy2d, &p->T);
-    fe25519_native_add(&t0, &p->Z, &p->Z);
-    fe25519_native_sub(&r->X, &r->Z, &r->Y);
-    fe25519_native_add(&r->Y, &r->Z, &r->Y);
-    fe25519_native_sub(&r->Z, &t0, &r->T);
-    fe25519_native_add(&r->T, &t0, &r->T);
+    ge_fe_add(&t0, &p->Z, &p->Z);
+    ge_fe_sub(&r->X, &r->Z, &r->Y);
+    ge_fe_add(&r->Y, &r->Z, &r->Y);
+    ge_fe_sub(&r->Z, &t0, &r->T);
+    ge_fe_add(&r->T, &t0, &r->T);
 }
 
 /**
@@ -470,17 +615,17 @@ static void ge25519_add_cached(ge25519_p1p1_t *r,
     fe25519_native_t A;
     fe25519_native_t B;
 
-    fe25519_native_add(&A, &p->Y, &p->X);
-    fe25519_native_sub(&B, &p->Y, &p->X);
+    ge_fe_add(&A, &p->Y, &p->X);
+    ge_fe_sub(&B, &p->Y, &p->X);
     fe25519_native_mul(&r->Z, &A, &q->YplusX);
     fe25519_native_mul(&r->Y, &B, &q->YminusX);
     fe25519_native_mul(&r->T, &q->T2d, &p->T);
     fe25519_native_mul(&r->X, &p->Z, &q->Z);
-    fe25519_native_add(&t0, &r->X, &r->X);
-    fe25519_native_sub(&r->X, &r->Z, &r->Y);
-    fe25519_native_add(&r->Y, &r->Z, &r->Y);
-    fe25519_native_add(&r->Z, &t0, &r->T);
-    fe25519_native_sub(&r->T, &t0, &r->T);
+    ge_fe_add(&t0, &r->X, &r->X);
+    ge_fe_sub(&r->X, &r->Z, &r->Y);
+    ge_fe_add(&r->Y, &r->Z, &r->Y);
+    ge_fe_add(&r->Z, &t0, &r->T);
+    ge_fe_sub(&r->T, &t0, &r->T);
 }
 
 /**
@@ -499,17 +644,17 @@ static NOXTLS_ED25519_NOINLINE void ge25519_sub_cached(ge25519_p1p1_t *r,
     fe25519_native_t A;
     fe25519_native_t B;
 
-    fe25519_native_add(&A, &p->Y, &p->X);
-    fe25519_native_sub(&B, &p->Y, &p->X);
+    ge_fe_add(&A, &p->Y, &p->X);
+    ge_fe_sub(&B, &p->Y, &p->X);
     fe25519_native_mul(&r->Z, &A, &q->YminusX);
     fe25519_native_mul(&r->Y, &B, &q->YplusX);
     fe25519_native_mul(&r->T, &q->T2d, &p->T);
     fe25519_native_mul(&r->X, &p->Z, &q->Z);
-    fe25519_native_add(&t0, &r->X, &r->X);
-    fe25519_native_sub(&r->X, &r->Z, &r->Y);
-    fe25519_native_add(&r->Y, &r->Z, &r->Y);
-    fe25519_native_sub(&r->Z, &t0, &r->T);
-    fe25519_native_add(&r->T, &t0, &r->T);
+    ge_fe_add(&t0, &r->X, &r->X);
+    ge_fe_sub(&r->X, &r->Z, &r->Y);
+    ge_fe_add(&r->Y, &r->Z, &r->Y);
+    ge_fe_sub(&r->Z, &t0, &r->T);
+    ge_fe_add(&r->T, &t0, &r->T);
 }
 
 /**
@@ -527,6 +672,11 @@ static void ge25519_n_dbl_p1p1(ge25519_p1p1_t *r, const ge25519_n_t *p)
     ge25519_dbl_xyz_p1p1(r, &p->X, &p->Y, &p->Z);
 }
 
+/**
+ * @brief Ed25519 group element n from pt.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
+ */
 void ge25519_n_from_pt(ge25519_n_t *out, const ge25519_pt_t *in)
 {
     fe25519_native_from_be(&out->X, in->X);
@@ -535,6 +685,11 @@ void ge25519_n_from_pt(ge25519_n_t *out, const ge25519_pt_t *in)
     fe25519_native_from_be(&out->T, in->T);
 }
 
+/**
+ * @brief Ed25519 group element n to pt.
+ * @param out Output buffer or value.
+ * @param in Input buffer or value.
+ */
 void ge25519_n_to_pt(ge25519_pt_t *out, const ge25519_n_t *in)
 {
     fe25519_native_to_be(out->X, &in->X);
@@ -543,14 +698,23 @@ void ge25519_n_to_pt(ge25519_pt_t *out, const ge25519_n_t *in)
     fe25519_native_to_be(out->T, &in->T);
 }
 
+/**
+ * @brief Ed25519 group element n zero.
+ * @param p P parameter.
+ */
 void ge25519_n_zero(ge25519_n_t *p)
 {
-    fe25519_native_zero(&p->X);
-    fe25519_native_one(&p->Y);
-    fe25519_native_one(&p->Z);
-    fe25519_native_zero(&p->T);
+    ge_fe_zero_init(&p->X);
+    ge_fe_one_init(&p->Y);
+    ge_fe_one_init(&p->Z);
+    ge_fe_zero_init(&p->T);
 }
 
+/**
+ * @brief Ed25519 group element n neg.
+ * @param r R parameter.
+ * @param p P input.
+ */
 void ge25519_n_neg(ge25519_n_t *r, const ge25519_n_t *p)
 {
     fe25519_native_neg(&r->X, &p->X);
@@ -559,6 +723,12 @@ void ge25519_n_neg(ge25519_n_t *r, const ge25519_n_t *p)
     fe25519_native_neg(&r->T, &p->T);
 }
 
+/**
+ * @brief Ed25519 group element n add.
+ * @param r R parameter.
+ * @param p P input.
+ * @param q Q input.
+ */
 void ge25519_n_add(ge25519_n_t *r, const ge25519_n_t *p, const ge25519_n_t *q)
 {
     fe25519_native_t A;
@@ -594,6 +764,11 @@ void ge25519_n_add(ge25519_n_t *r, const ge25519_n_t *p, const ge25519_n_t *q)
     fe25519_native_mul(&r->Z, &A, &B);
 }
 
+/**
+ * @brief Ed25519 group element n dbl.
+ * @param r R parameter.
+ * @param p P input.
+ */
 void ge25519_n_dbl(ge25519_n_t *r, const ge25519_n_t *p)
 {
     ge25519_p1p1_t t;
@@ -604,6 +779,9 @@ void ge25519_n_dbl(ge25519_n_t *r, const ge25519_n_t *p)
 /**
  * @brief Constant-time table lookup for unsigned window digit.
  * @internal
+ * @param u U parameter.
+ * @param table Table input.
+ * @param digit Digit parameter.
  */
 static void ge25519_n_select(ge25519_n_t *u,
                              const ge25519_n_t *table,
@@ -619,6 +797,9 @@ static void ge25519_n_select(ge25519_n_t *u,
 /**
  * @brief Extract an unsigned window digit from a little-endian scalar.
  * @internal
+ * @param s_le S little-endian input.
+ * @param window_index Window index.
+ * @return Computed result or status value.
  */
 static uint32_t ge25519_scalar_window_digit(const uint8_t *s_le,
                                            uint32_t window_index)
@@ -637,6 +818,8 @@ static uint32_t ge25519_scalar_window_digit(const uint8_t *s_le,
 /**
  * @brief Build unsigned multiples {0P, P, 2P, ..., (RADIX-1)P}.
  * @internal
+ * @param table Table parameter.
+ * @param p P input.
  */
 static void ge25519_n_precompute_table(ge25519_n_t *table,
                                        const ge25519_n_t *p)
@@ -652,6 +835,9 @@ static void ge25519_n_precompute_table(ge25519_n_t *table,
 /**
  * @brief Windowed radix-16 scalar multiplication over native points.
  * @internal
+ * @param r R parameter.
+ * @param s_le S little-endian input.
+ * @param table Table input.
  */
 static void ge25519_n_scalarmult_windowed(ge25519_n_t *r,
                                          const uint8_t *s_le,
@@ -675,6 +861,118 @@ static void ge25519_n_scalarmult_windowed(ge25519_n_t *r,
     noxtls_secure_zero(&t, sizeof(t));
     noxtls_secure_zero(&selected, sizeof(selected));
 }
+
+#if NOXTLS_ED25519_READONLY_TABLES && !NOXTLS_ED25519_FE_IS_REF10
+/**
+ * @internal
+ * @brief Ed25519 group element precomp from ref10.
+ * @param dst Dst output buffer.
+ * @param src Src input.
+ */
+static void ge25519_precomp_from_ref10(ge25519_precomp_native_t *dst,
+                                       const ge25519_precomp_ref10_t *src)
+{
+    fe25519_native_from_ref10(&dst->yplusx, src->yplusx.v);
+    fe25519_native_from_ref10(&dst->yminusx, src->yminusx.v);
+    fe25519_native_from_ref10(&dst->xy2d, src->xy2d.v);
+}
+
+/**
+ * @internal
+ * @brief Ed25519 group element ref10 cmov.
+ * @param dst Dst output buffer.
+ * @param src Src input.
+ * @param b B parameter.
+ */
+static void ge25519_ref10_cmov(int32_t dst[NOXTLS_ED25519_FE_LIMBS],
+                               const int32_t src[NOXTLS_ED25519_FE_LIMBS],
+                               unsigned int b)
+{
+    uint32_t i;
+    uint32_t mask = 0U - (uint32_t)(b & 1U);
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        uint32_t d = (uint32_t)dst[i];
+        uint32_t s = (uint32_t)src[i];
+        uint32_t r = d ^ (mask & (d ^ s));
+        dst[i] = (int32_t)r;
+    }
+}
+
+#if NOXTLS_ED25519_READONLY_COMB
+/**
+ * @internal
+ * @brief Ed25519 group element comb select ref10.
+ * @param t T parameter.
+ * @param table Table input.
+ * @param abs_index Abs index.
+ */
+static void ge25519_comb_select_ref10(ge25519_precomp_native_t *t,
+                                      const ge25519_precomp_ref10_t table[NOXTLS_ED25519_COMB_POINTS],
+                                      unsigned int abs_index)
+{
+    ge25519_precomp_ref10_t sel;
+    uint32_t j;
+
+    noxtls_secure_zero(&sel, sizeof(sel));
+    for(j = 0U; j < NOXTLS_ED25519_COMB_POINTS; j += 1U) {
+        unsigned int eq = ge25519_ct_equal_u8((uint8_t)abs_index, (uint8_t)j);
+        ge25519_ref10_cmov(sel.yplusx.v, table[j].yplusx.v, eq);
+        ge25519_ref10_cmov(sel.yminusx.v, table[j].yminusx.v, eq);
+        ge25519_ref10_cmov(sel.xy2d.v, table[j].xy2d.v, eq);
+    }
+    ge25519_precomp_from_ref10(t, &sel);
+    noxtls_secure_zero(&sel, sizeof(sel));
+}
+#endif
+
+#if NOXTLS_ED25519_READONLY_SMALL_BASE
+/**
+ * @internal
+ * @brief Ed25519 group element n scalarmult windowed ref10.
+ * @param r R parameter.
+ * @param s_le S little-endian input.
+ * @param table Table input.
+ */
+static void ge25519_n_scalarmult_windowed_ref10(ge25519_n_t *r,
+                                                const uint8_t *s_le,
+                                                const ge25519_n_ref10_t *table)
+{
+    ge25519_n_t t;
+    ge25519_n_t selected;
+    ge25519_n_ref10_t sel10;
+    int32_t w;
+    uint32_t d;
+    uint32_t i;
+
+    ge25519_n_zero(r);
+    for(w = (int32_t)NOXTLS_ED25519_SCALAR_WINDOW_COUNT - 1; w >= 0; w--) {
+        uint32_t digit;
+        for(d = 0U; d < NOXTLS_ED25519_SCALAR_WINDOW_BITS; d++) {
+            ge25519_n_dbl(&t, r);
+            *r = t;
+        }
+        digit = ge25519_scalar_window_digit(s_le, (uint32_t)w);
+        noxtls_secure_zero(&sel10, sizeof(sel10));
+        for(i = 0U; i < NOXTLS_ED25519_SCALAR_TABLE_ENTRIES; i += 1U) {
+            unsigned int eq = ge25519_ct_eq_u32(i, digit);
+            ge25519_ref10_cmov(sel10.X.v, table[i].X.v, eq);
+            ge25519_ref10_cmov(sel10.Y.v, table[i].Y.v, eq);
+            ge25519_ref10_cmov(sel10.Z.v, table[i].Z.v, eq);
+            ge25519_ref10_cmov(sel10.T.v, table[i].T.v, eq);
+        }
+        fe25519_native_from_ref10(&selected.X, sel10.X.v);
+        fe25519_native_from_ref10(&selected.Y, sel10.Y.v);
+        fe25519_native_from_ref10(&selected.Z, sel10.Z.v);
+        fe25519_native_from_ref10(&selected.T, sel10.T.v);
+        ge25519_n_add(&t, r, &selected);
+        *r = t;
+    }
+    noxtls_secure_zero(&sel10, sizeof(sel10));
+    noxtls_secure_zero(&t, sizeof(t));
+    noxtls_secure_zero(&selected, sizeof(selected));
+}
+#endif
+#endif /* NOXTLS_ED25519_READONLY_TABLES && !NOXTLS_ED25519_FE_IS_REF10 */
 
 /**
  * @brief Convert little-endian scalar to signed radix-16 digits in [-8,8] (ref10).
@@ -711,11 +1009,11 @@ static void ge25519_to_signed_radix16(int8_t e[NOXTLS_ED25519_BASE_DIGIT_COUNT],
  * @param[in] table Eight odd multiples for one 16^i position.
  * @param[in] b Signed digit in [-8,8].
  */
-static void ge25519_base_select(ge25519_precomp_t *t,
-                                const ge25519_precomp_t table[NOXTLS_ED25519_BASE_ODD_COUNT],
+static void ge25519_base_select(ge25519_precomp_native_t *t,
+                                const ge25519_precomp_native_t table[NOXTLS_ED25519_BASE_ODD_COUNT],
                                 int8_t b)
 {
-    ge25519_precomp_t minust;
+    ge25519_precomp_native_t minust;
     uint8_t bnegative;
     uint8_t babs;
     uint32_t j;
@@ -743,6 +1041,11 @@ static void ge25519_base_select(ge25519_precomp_t *t,
  * @param[in,out] p Point to project to Z=1.
  */
 /* Table builders only (comb / odd-B / dump / offline generators / table tests). */
+/**
+ * @internal
+ * @brief Ed25519 group element n to affine.
+ * @param p P parameter.
+ */
 static NOXTLS_UNUSED_ATTR void ge25519_n_to_affine(ge25519_n_t *p)
 {
     fe25519_native_t zinv;
@@ -772,10 +1075,16 @@ static noxtls_return_t ge25519_base_odd_init(void)
     ge25519_n_t odd;
     uint32_t j;
 
-    if(g_base_odd_ready != 0) {
+    if(NOXTLS_ONCE_DONE(&g_base_odd_ready)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_INIT);
+    if(g_base_odd_ready != 0U) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_SUCCESS;
     }
     if(ge25519_decode(&B_pt, ed25519_B_encoded) != NOXTLS_RETURN_SUCCESS) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_FAILED;
     }
     ge25519_n_from_pt(&B, &B_pt);
@@ -791,7 +1100,8 @@ static noxtls_return_t ge25519_base_odd_init(void)
             ge25519_n_add(&odd, &odd, &B2);
         }
     }
-    g_base_odd_ready = 1;
+    NOXTLS_ONCE_SET(&g_base_odd_ready);
+    NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
     return NOXTLS_RETURN_SUCCESS;
 #endif
 }
@@ -814,7 +1124,7 @@ static noxtls_return_t ge25519_base_bi_init(void)
     uint32_t j;
     uint32_t k;
 
-    if(g_base_bi_ready != 0) {
+    if(g_base_bi_ready != 0U) {
         return NOXTLS_RETURN_SUCCESS;
     }
     if(ge25519_decode(&B_pt, ed25519_B_encoded) != NOXTLS_RETURN_SUCCESS) {
@@ -840,7 +1150,7 @@ static noxtls_return_t ge25519_base_bi_init(void)
         }
     }
 
-    g_base_bi_ready = 1;
+    g_base_bi_ready = 1U;
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_ED25519_DUMP_BASE */
@@ -855,6 +1165,9 @@ static const uint32_t g_ed25519_L_le[8] = {
 /**
  * @brief Read bit @p pos from a little-endian limb array.
  * @internal
+ * @param n N input.
+ * @param pos Pos parameter.
+ * @return Computed result or status value.
  */
 #if (NOXTLS_ED25519_COMB_TEETH * NOXTLS_ED25519_COMB_SPACING) != 32U
 static unsigned int ge25519_limb_bit(const uint32_t *n, unsigned int pos)
@@ -919,6 +1232,8 @@ static void ge25519_to_signed_digits_comb(uint32_t *n,
 /**
  * @brief Bit-permute for 32-bit comb packing (gather teeth within a limb).
  * @internal
+ * @param x X parameter.
+ * @return Computed result or status value.
  */
 #if (NOXTLS_ED25519_COMB_TEETH * NOXTLS_ED25519_COMB_SPACING) == 32U
 static uint32_t ge25519_shuffle2(uint32_t x)
@@ -938,6 +1253,7 @@ static uint32_t ge25519_shuffle2(uint32_t x)
 /**
  * @brief Group signed digits into comb teeth within each 32-bit block limb.
  * @internal
+ * @param n N parameter.
  */
 static void ge25519_group_comb_bits(uint32_t *n)
 {
@@ -959,8 +1275,24 @@ static void ge25519_group_comb_bits(uint32_t *n)
  * @param[in,out] t Entry to negate conditionally.
  * @param[in] neg Selector (0 or 1).
  */
-static void ge25519_precomp_cneg(ge25519_precomp_t *t, unsigned int neg)
+static NOXTLS_UNUSED_ATTR void ge25519_precomp_cneg(ge25519_precomp_native_t *t, unsigned int neg)
 {
+#if NOXTLS_ED25519_FE_IS_REF10
+    uint32_t mask = 0U - (uint32_t)(neg & 1U);
+    uint32_t i;
+
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        uint32_t yp = (uint32_t)t->yplusx.v[i];
+        uint32_t ym = (uint32_t)t->yminusx.v[i];
+        uint32_t diff = mask & (yp ^ ym);
+        uint32_t xy = (uint32_t)t->xy2d.v[i];
+        uint32_t nxy = (uint32_t)(-t->xy2d.v[i]);
+
+        t->yplusx.v[i] = (int32_t)(yp ^ diff);
+        t->yminusx.v[i] = (int32_t)(ym ^ diff);
+        t->xy2d.v[i] = (int32_t)(xy ^ (mask & (xy ^ nxy)));
+    }
+#else
     fe25519_native_t tmp;
 
     fe25519_native_copy(&tmp, &t->yplusx);
@@ -968,16 +1300,101 @@ static void ge25519_precomp_cneg(ge25519_precomp_t *t, unsigned int neg)
     fe25519_native_cmov(&t->yminusx, &tmp, neg);
     fe25519_native_neg(&tmp, &t->xy2d);
     fe25519_native_cmov(&t->xy2d, &tmp, neg);
+#endif
 }
+
+#if NOXTLS_ED25519_FE_IS_REF10 && (NOXTLS_ED25519_COMB_POINTS == 8U)
+/**
+ * @brief Fused single-pass constant-time comb select + conditional negation (ref10).
+ * @internal
+ * @param t T parameter.
+ * @param table Table input.
+ * @param abs_index Abs index.
+ * @param neg Neg parameter.
+ */
+static void ge25519_comb_select_cneg(ge25519_precomp_t *t,
+                                     const ge25519_precomp_t table[NOXTLS_ED25519_COMB_POINTS],
+                                     unsigned int abs_index,
+                                     unsigned int neg)
+{
+    uint32_t m0 = 0U - ge25519_ct_eq_u32(abs_index, 0U);
+    uint32_t m1 = 0U - ge25519_ct_eq_u32(abs_index, 1U);
+    uint32_t m2 = 0U - ge25519_ct_eq_u32(abs_index, 2U);
+    uint32_t m3 = 0U - ge25519_ct_eq_u32(abs_index, 3U);
+    uint32_t m4 = 0U - ge25519_ct_eq_u32(abs_index, 4U);
+    uint32_t m5 = 0U - ge25519_ct_eq_u32(abs_index, 5U);
+    uint32_t m6 = 0U - ge25519_ct_eq_u32(abs_index, 6U);
+    uint32_t m7 = 0U - ge25519_ct_eq_u32(abs_index, 7U);
+    uint32_t neg_bit = (uint32_t)(neg & 1U);
+    uint32_t neg_mask = 0U - neg_bit;
+    uint32_t i;
+
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        uint32_t yp =
+            (m0 & (uint32_t)table[0].yplusx.v[i]) | (m1 & (uint32_t)table[1].yplusx.v[i]) |
+            (m2 & (uint32_t)table[2].yplusx.v[i]) | (m3 & (uint32_t)table[3].yplusx.v[i]) |
+            (m4 & (uint32_t)table[4].yplusx.v[i]) | (m5 & (uint32_t)table[5].yplusx.v[i]) |
+            (m6 & (uint32_t)table[6].yplusx.v[i]) | (m7 & (uint32_t)table[7].yplusx.v[i]);
+        uint32_t ym =
+            (m0 & (uint32_t)table[0].yminusx.v[i]) | (m1 & (uint32_t)table[1].yminusx.v[i]) |
+            (m2 & (uint32_t)table[2].yminusx.v[i]) | (m3 & (uint32_t)table[3].yminusx.v[i]) |
+            (m4 & (uint32_t)table[4].yminusx.v[i]) | (m5 & (uint32_t)table[5].yminusx.v[i]) |
+            (m6 & (uint32_t)table[6].yminusx.v[i]) | (m7 & (uint32_t)table[7].yminusx.v[i]);
+        uint32_t xy =
+            (m0 & (uint32_t)table[0].xy2d.v[i]) | (m1 & (uint32_t)table[1].xy2d.v[i]) |
+            (m2 & (uint32_t)table[2].xy2d.v[i]) | (m3 & (uint32_t)table[3].xy2d.v[i]) |
+            (m4 & (uint32_t)table[4].xy2d.v[i]) | (m5 & (uint32_t)table[5].xy2d.v[i]) |
+            (m6 & (uint32_t)table[6].xy2d.v[i]) | (m7 & (uint32_t)table[7].xy2d.v[i]);
+        uint32_t diff = neg_mask & (yp ^ ym);
+
+        t->yplusx.v[i] = (int32_t)(yp ^ diff);
+        t->yminusx.v[i] = (int32_t)(ym ^ diff);
+        t->xy2d.v[i] = (int32_t)((xy ^ neg_mask) + neg_bit);
+    }
+}
+#endif
 
 /**
  * @brief Constant-time select comb table entry by absolute index.
  * @internal
+ * @param t T parameter.
+ * @param table Table input.
+ * @param abs_index Abs index.
  */
-static void ge25519_comb_select(ge25519_precomp_t *t,
-                                const ge25519_precomp_t table[NOXTLS_ED25519_COMB_POINTS],
+static NOXTLS_UNUSED_ATTR void ge25519_comb_select(ge25519_precomp_native_t *t,
+                                const ge25519_precomp_native_t table[NOXTLS_ED25519_COMB_POINTS],
                                 unsigned int abs_index)
 {
+#if NOXTLS_ED25519_FE_IS_REF10 && (NOXTLS_ED25519_COMB_POINTS == 8U)
+    uint32_t m0 = 0U - ge25519_ct_eq_u32(abs_index, 0U);
+    uint32_t m1 = 0U - ge25519_ct_eq_u32(abs_index, 1U);
+    uint32_t m2 = 0U - ge25519_ct_eq_u32(abs_index, 2U);
+    uint32_t m3 = 0U - ge25519_ct_eq_u32(abs_index, 3U);
+    uint32_t m4 = 0U - ge25519_ct_eq_u32(abs_index, 4U);
+    uint32_t m5 = 0U - ge25519_ct_eq_u32(abs_index, 5U);
+    uint32_t m6 = 0U - ge25519_ct_eq_u32(abs_index, 6U);
+    uint32_t m7 = 0U - ge25519_ct_eq_u32(abs_index, 7U);
+    uint32_t i;
+
+    /* Single-pass constant-time mask-OR across all 8 entries (30 stores vs 240). */
+    for(i = 0U; i < NOXTLS_ED25519_FE_LIMBS; i += 1U) {
+        t->yplusx.v[i] = (int32_t)(
+            (m0 & (uint32_t)table[0].yplusx.v[i]) | (m1 & (uint32_t)table[1].yplusx.v[i]) |
+            (m2 & (uint32_t)table[2].yplusx.v[i]) | (m3 & (uint32_t)table[3].yplusx.v[i]) |
+            (m4 & (uint32_t)table[4].yplusx.v[i]) | (m5 & (uint32_t)table[5].yplusx.v[i]) |
+            (m6 & (uint32_t)table[6].yplusx.v[i]) | (m7 & (uint32_t)table[7].yplusx.v[i]));
+        t->yminusx.v[i] = (int32_t)(
+            (m0 & (uint32_t)table[0].yminusx.v[i]) | (m1 & (uint32_t)table[1].yminusx.v[i]) |
+            (m2 & (uint32_t)table[2].yminusx.v[i]) | (m3 & (uint32_t)table[3].yminusx.v[i]) |
+            (m4 & (uint32_t)table[4].yminusx.v[i]) | (m5 & (uint32_t)table[5].yminusx.v[i]) |
+            (m6 & (uint32_t)table[6].yminusx.v[i]) | (m7 & (uint32_t)table[7].yminusx.v[i]));
+        t->xy2d.v[i] = (int32_t)(
+            (m0 & (uint32_t)table[0].xy2d.v[i]) | (m1 & (uint32_t)table[1].xy2d.v[i]) |
+            (m2 & (uint32_t)table[2].xy2d.v[i]) | (m3 & (uint32_t)table[3].xy2d.v[i]) |
+            (m4 & (uint32_t)table[4].xy2d.v[i]) | (m5 & (uint32_t)table[5].xy2d.v[i]) |
+            (m6 & (uint32_t)table[6].xy2d.v[i]) | (m7 & (uint32_t)table[7].xy2d.v[i]));
+    }
+#else
     uint32_t j;
 
     ge25519_precomp_0(t);
@@ -985,6 +1402,7 @@ static void ge25519_comb_select(ge25519_precomp_t *t,
         ge25519_precomp_cmov(t, &table[j],
                              ge25519_ct_equal_u8((uint8_t)abs_index, (uint8_t)j));
     }
+#endif
 }
 
 #if !NOXTLS_ED25519_READONLY_COMB
@@ -1012,11 +1430,17 @@ static noxtls_return_t ge25519_comb_init(void)
     uint32_t j;
     uint32_t idx;
 
-    if(g_base_comb_ready != 0) {
+    if(NOXTLS_ONCE_DONE(&g_base_comb_ready)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_INIT);
+    if(g_base_comb_ready != 0U) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_SUCCESS;
     }
 
     if(ge25519_decode(&B_pt, ed25519_B_encoded) != NOXTLS_RETURN_SUCCESS) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_FAILED;
     }
     ge25519_n_from_pt(&p, &B_pt);
@@ -1059,7 +1483,8 @@ static noxtls_return_t ge25519_comb_init(void)
         }
     }
 
-    g_base_comb_ready = 1;
+    NOXTLS_ONCE_SET(&g_base_comb_ready);
+    NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* !NOXTLS_ED25519_READONLY_COMB */
@@ -1078,7 +1503,7 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
                                            const uint8_t *s_le)
 {
     uint32_t n[9];
-    ge25519_precomp_t t;
+    ge25519_precomp_native_t t;
     ge25519_p1p1_t p1;
     uint32_t block;
     unsigned int sign;
@@ -1089,6 +1514,7 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
     {
         int32_t c_off;
         uint32_t w;
+        ge25519_p2_t p2;
 
         ge25519_group_comb_bits(n);
         ge25519_n_zero(r);
@@ -1096,23 +1522,36 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
         c_off = (int32_t)((NOXTLS_ED25519_COMB_SPACING - 1U) * NOXTLS_ED25519_COMB_TEETH);
         for(;;) {
             for(block = 0U; block < NOXTLS_ED25519_COMB_BLOCKS; block++) {
-                w = ge25519_shift_right(n[block], (uint32_t)c_off);
+                /* c_off is a public loop index (28, 24, ..., 0), not secret. */
+                w = n[block] >> (uint32_t)c_off;
                 sign = (w >> (NOXTLS_ED25519_COMB_TEETH - 1U)) & 1U;
                 abs_index = (w ^ (0U - sign)) & NOXTLS_ED25519_COMB_MASK;
 
+#if NOXTLS_ED25519_READONLY_COMB && !NOXTLS_ED25519_FE_IS_REF10
+                ge25519_comb_select_ref10(&t, g_base_comb[block], abs_index);
+                ge25519_precomp_cneg(&t, sign);
+#elif NOXTLS_ED25519_FE_IS_REF10 && (NOXTLS_ED25519_COMB_POINTS == 8U)
+                ge25519_comb_select_cneg(&t, g_base_comb[block], abs_index, sign);
+#else
                 ge25519_comb_select(&t, g_base_comb[block], abs_index);
                 ge25519_precomp_cneg(&t, sign);
+#endif
 
                 ge25519_madd(&p1, r, &t);
-                ge25519_p1p1_to_n(r, &p1);
+                if((block + 1U < NOXTLS_ED25519_COMB_BLOCKS) || (c_off == 0)) {
+                    ge25519_p1p1_to_n(r, &p1);
+                }
             }
 
             c_off -= (int32_t)NOXTLS_ED25519_COMB_TEETH;
             if(c_off < 0) {
                 break;
             }
-            ge25519_n_dbl(r, r);
+            ge25519_p1p1_to_p2(&p2, &p1);
+            ge25519_p2_dbl_p1p1(&p1, &p2);
+            ge25519_p1p1_to_n(r, &p1);
         }
+        noxtls_secure_zero(&p2, sizeof(p2));
     }
 #else
     {
@@ -1133,7 +1572,11 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
                 sign = (teeth >> (NOXTLS_ED25519_COMB_TEETH - 1U)) & 1U;
                 abs_index = (teeth ^ (0U - sign)) & NOXTLS_ED25519_COMB_MASK;
 
+#if NOXTLS_ED25519_READONLY_COMB && !NOXTLS_ED25519_FE_IS_REF10
+                ge25519_comb_select_ref10(&t, g_base_comb[block], abs_index);
+#else
                 ge25519_comb_select(&t, g_base_comb[block], abs_index);
+#endif
                 ge25519_precomp_cneg(&t, sign);
 
                 ge25519_madd(&p1, r, &t);
@@ -1152,6 +1595,11 @@ static void ge25519_n_scalarmult_base_comb(ge25519_n_t *r,
 #endif /* !SMALL_BASE */
 
 #if defined(NOXTLS_ED25519_SMALL_BASE)
+/**
+ * @internal
+ * @brief Ed25519 group element base table small init.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t ge25519_base_table_small_init(void)
 {
 #if NOXTLS_ED25519_READONLY_SMALL_BASE
@@ -1160,15 +1608,22 @@ static noxtls_return_t ge25519_base_table_small_init(void)
     ge25519_pt_t B_pt;
     ge25519_n_t B_n;
 
-    if(g_base_table_small_ready != 0) {
+    if(NOXTLS_ONCE_DONE(&g_base_table_small_ready)) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_INIT);
+    if(g_base_table_small_ready != 0U) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_SUCCESS;
     }
     if(ge25519_decode(&B_pt, ed25519_B_encoded) != NOXTLS_RETURN_SUCCESS) {
+        NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
         return NOXTLS_RETURN_FAILED;
     }
     ge25519_n_from_pt(&B_n, &B_pt);
     ge25519_n_precompute_table(g_base_table_small, &B_n);
-    g_base_table_small_ready = 1;
+    NOXTLS_ONCE_SET(&g_base_table_small_ready);
+    NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_INIT);
     return NOXTLS_RETURN_SUCCESS;
 #endif
 }
@@ -1225,6 +1680,13 @@ static void ge25519_slide(int8_t r[NOXTLS_ED25519_SCALAR_BIT_LENGTH],
     }
 }
 
+/**
+ * @brief Ed25519 group element scalar mult.
+ * @param R R parameter.
+ * @param s_le S little-endian input.
+ * @param P P input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t ge25519_scalar_mult(ge25519_pt_t *R,
                                     const uint8_t *s_le,
                                     const ge25519_pt_t *P)
@@ -1251,6 +1713,11 @@ noxtls_return_t ge25519_scalar_mult(ge25519_pt_t *R,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Ed25519 group element scalarmult base.
+ * @param R R parameter.
+ * @param s_le S little-endian input.
+ */
 void ge25519_scalarmult_base(ge25519_pt_t *R,
                              const uint8_t *s_le)
 {
@@ -1281,8 +1748,8 @@ static NOXTLS_ED25519_NOINLINE void ge25519_p1p1_to_cached(ge25519_cached_t *r,
     fe25519_native_mul(&y, &p->Y, &p->Z);
     fe25519_native_mul(&r->Z, &p->Z, &p->T);
     fe25519_native_mul(&t, &p->X, &p->Y);
-    fe25519_native_add(&r->YplusX, &y, &x);
-    fe25519_native_sub(&r->YminusX, &y, &x);
+    ge_fe_add(&r->YplusX, &y, &x);
+    ge_fe_sub(&r->YminusX, &y, &x);
     fe25519_native_mul(&r->T2d, &t, &g_ed25519_d2);
 }
 
@@ -1354,10 +1821,26 @@ void ge25519_double_scalarmult_n(ge25519_n_t *R,
 
         if(bslide[i] > 0) {
             ge25519_p1p1_to_n(&u, &t);
+#if NOXTLS_ED25519_READONLY_TABLES && !NOXTLS_ED25519_FE_IS_REF10
+            {
+                ge25519_precomp_native_t b_pre;
+                ge25519_precomp_from_ref10(&b_pre, &g_base_odd[bslide[i] / 2]);
+                ge25519_madd(&t, &u, &b_pre);
+            }
+#else
             ge25519_madd(&t, &u, &g_base_odd[bslide[i] / 2]);
+#endif
         } else if(bslide[i] < 0) {
             ge25519_p1p1_to_n(&u, &t);
+#if NOXTLS_ED25519_READONLY_TABLES && !NOXTLS_ED25519_FE_IS_REF10
+            {
+                ge25519_precomp_native_t b_pre;
+                ge25519_precomp_from_ref10(&b_pre, &g_base_odd[(-bslide[i]) / 2]);
+                ge25519_msub(&t, &u, &b_pre);
+            }
+#else
             ge25519_msub(&t, &u, &g_base_odd[(-bslide[i]) / 2]);
+#endif
         } else {
             /* A zero digit contributes no point. */
         }
@@ -1372,6 +1855,13 @@ void ge25519_double_scalarmult_n(ge25519_n_t *R,
     fe25519_native_mul(&R->T, &r.X, &r.Y);
 }
 
+/**
+ * @brief Ed25519 group element double scalarmult.
+ * @param R R parameter.
+ * @param a_le A little-endian input.
+ * @param P P input.
+ * @param b_le B little-endian input.
+ */
 void ge25519_double_scalarmult(ge25519_pt_t *R,
                                const uint8_t *a_le,
                                const ge25519_pt_t *P,
@@ -1392,6 +1882,12 @@ void ge25519_double_scalarmult(ge25519_pt_t *R,
     ge25519_n_to_pt(R, &r_n);
 }
 
+/**
+ * @brief Ed25519 group element decode n.
+ * @param p P parameter.
+ * @param enc Enc input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t ge25519_decode_n(ge25519_n_t *p, const uint8_t *enc)
 {
     /* RFC 8032 §5.1.3: recover x from compressed y and sign bit. */
@@ -1473,6 +1969,12 @@ noxtls_return_t ge25519_decode_n(ge25519_n_t *p, const uint8_t *enc)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Ed25519 group element decode.
+ * @param p P parameter.
+ * @param enc Enc input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t ge25519_decode(ge25519_pt_t *p, const uint8_t *enc)
 {
     ge25519_n_t pn;
@@ -1489,6 +1991,11 @@ noxtls_return_t ge25519_decode(ge25519_pt_t *p, const uint8_t *enc)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Ed25519 group element encode n.
+ * @param enc Enc parameter.
+ * @param p P input.
+ */
 void ge25519_encode_n(uint8_t *enc, const ge25519_n_t *p)
 {
     /* RFC 8032 §5.1.2: compress (x,y) with sign(x) in high bit of y encoding. */
@@ -1508,6 +2015,11 @@ void ge25519_encode_n(uint8_t *enc, const ge25519_n_t *p)
     noxtls_secure_zero(&y, sizeof(y));
 }
 
+/**
+ * @brief Ed25519 group element encode.
+ * @param enc Enc parameter.
+ * @param p P input.
+ */
 void ge25519_encode(uint8_t *enc, const ge25519_pt_t *p)
 {
     ge25519_n_t pn;
@@ -1516,6 +2028,11 @@ void ge25519_encode(uint8_t *enc, const ge25519_pt_t *p)
     ge25519_encode_n(enc, &pn);
 }
 
+/**
+ * @brief Ed25519 group element scalarmult base n.
+ * @param R R parameter.
+ * @param s_le S little-endian input.
+ */
 void ge25519_scalarmult_base_n(ge25519_n_t *R,
                                const uint8_t *s_le)
 {
@@ -1524,7 +2041,11 @@ void ge25519_scalarmult_base_n(ge25519_n_t *R,
         ge25519_n_zero(R);
         return;
     }
+#if NOXTLS_ED25519_READONLY_SMALL_BASE && !NOXTLS_ED25519_FE_IS_REF10
+    ge25519_n_scalarmult_windowed_ref10(R, s_le, g_base_table_small_ref10);
+#else
     ge25519_n_scalarmult_windowed(R, s_le, g_base_table_small);
+#endif
 #else
 #if !NOXTLS_ED25519_READONLY_COMB
     if(ge25519_comb_init() != NOXTLS_RETURN_SUCCESS) {
@@ -1542,6 +2063,8 @@ void ge25519_scalarmult_base_n(ge25519_n_t *R,
 /**
  * @brief Host-only helper: print one field element as a C initializer.
  * @internal
+ * @param out Output buffer or value.
+ * @param f F input.
  */
 static void ge25519_dump_fe(FILE *out, const fe25519_native_t *f)
 {
@@ -1559,8 +2082,10 @@ static void ge25519_dump_fe(FILE *out, const fe25519_native_t *f)
 /**
  * @brief Host-only helper: print one Duif precomp as a C initializer.
  * @internal
+ * @param out Output buffer or value.
+ * @param p P input.
  */
-static void ge25519_dump_precomp(FILE *out, const ge25519_precomp_t *p)
+static void ge25519_dump_precomp(FILE *out, const ge25519_precomp_native_t *p)
 {
     fputs("    {\n      ", out);
     ge25519_dump_fe(out, &p->yplusx);

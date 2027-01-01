@@ -14,6 +14,7 @@ set(_noxtls_sa_cases
     sa_cid_api_errors
     sa_newest_record
     sa_stateless_hrr_roundtrip
+    sa_cookie_helper
     sa_stateless_hrr_cid
     sa_stateless_hrr_group
     sa_stateless_hrr_errors

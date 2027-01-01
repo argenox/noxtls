@@ -66,6 +66,7 @@ set(WB_LIB_SOURCES
   ${_lib}/encryption/aes/noxtls_aes_xts.c
   ${_lib}/encryption/aes/noxtls_aes_ccm.c
   ${_lib}/encryption/aes/noxtls_aes_gcm.c
+  ${_lib}/encryption/aead/noxtls_ghash.c
   ${_lib}/encryption/aes/noxtls_aes_cmac.c
   ${_lib}/drbg/noxtls_drbg.c
   ${_lib}/common/noxtls_ct.c

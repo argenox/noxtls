@@ -1,10 +1,14 @@
 ---
 sidebar_position: 9
 title: SPAKE2+ and Matter PASE
-description: "SPAKE2+ (RFC 9383), the Matter draft-01 profile, Matter PASE helpers and PBKDF2."
+description: "NoxTLS documentation: SPAKE2+ (RFC 9383), the Matter draft-01 profile, Matter PASE helpers and PBKDF2."
 ---
 
 # SPAKE2+, Matter PASE and PBKDF2 in NoxTLS
+
+:::warning NSA CNSA 2.0 - Built on Quantum-Vulnerable P-256 & SHA-256
+SPAKE2+ and Matter PASE operate over **NIST P-256** and **SHA-256**, which the **NSA (CNSA 2.0)** classifies as **quantum-vulnerable / below post-quantum requirements**. While appropriate where mandated by the Matter specification for short-lived local device commissioning, system designers should move away from P-256 for long-term confidentiality or CNSA 2.0 compliance and use post-quantum key establishment (**[ML-KEM](/docs/api/mlkem)**) and **AES-256 / SHA-384+** for operational channels. See [Post Quantum Crypto (PQC)](/docs/quantum-crypto) and [CNSA 2.0 TLS Readiness](/docs/cnsa2-readiness).
+:::
 
 NoxTLS provides:
 
@@ -16,7 +20,7 @@ NoxTLS provides:
 
 The full list of declarations is in the [SPAKE2+ and Matter PASE API](./api/spake2p.md) reference.
 
-All of these are off by default.
+All of these are **off by default**.
 
 ## Configuration
 
@@ -59,7 +63,7 @@ They differ in the key schedule:
 | Verifier confirmation | confirmV = HMAC(K_confirmV, shareP) | cB = HMAC(KcB, X) |
 | Shared secret | K_shared = HKDF(nil, K_main, "SharedKey"), 32 bytes | Ke, 16 bytes |
 
-The profiles are therefore not interchangeable: the same inputs produce different confirmations and keys, and a peer using one profile fails key confirmation with a peer using the other. Use RFC 9383 for new protocols; select the Matter profile only to interoperate with Matter commissioners and devices.
+The profiles are therefore **not interchangeable**: the same inputs produce different confirmations and keys, and a peer using one profile fails key confirmation with a peer using the other. Use RFC 9383 for new protocols; select the Matter profile only to interoperate with Matter commissioners and devices.
 
 ## SPAKE2+ API (`pake/noxtls_spake2p.h`)
 
@@ -120,7 +124,7 @@ Pake1 carries pA (shareP), Pake2 carries pB (shareV) and cB, and Pake3 carries c
 - Confirmations are compared in constant time, and a mismatch is final (no retry).
 - Secret scalars are range checked and reduced mod n in constant time. w0, w1, L and the ephemeral scalar are erased as soon as the keys are derived.
 - Every scalar multiplication goes through `noxtls_ecc_point_multiply()`, so a bound platform P-256 accelerator port (for example the CC13xx PKA callbacks, `NOXTLS_CFG_FEATURE_CC13XX_P256_ACCEL` or the umbrella `NOXTLS_CFG_FEATURE_CC13XX_HW_ACCEL`) is used automatically. Accelerator errors other than "not supported" abort the exchange; a busy accelerator falls back to software. Scalar multiplication recodes every scalar to a fixed bit length and never takes an identity shortcut, so `w0*M`/`w0*N` runs the same operation sequence for every w0. The point addition `T = peer - w0*{M|N}` compares and negates coordinates in constant time; the underlying software P-256 field reduction is not constant-time.
-- Each HMAC context embeds its own hash state, so SPAKE2+ and PBKDF2 may run alongside other HMAC computations. `NOXTLS_HMAC_SHA256_SHARED_STATE` is deprecated and has no effect (see [Memory usage](./memory-usage.md#concurrent-crypto-scratch-storage)).
+- HMAC-SHA256 state is private per context by default (0.3.0), so SPAKE2+ and PBKDF2 may run alongside other HMAC computations. If you build with `NOXTLS_HMAC_SHA256_SHARED_STATE=1`, only one SHA-256 HMAC context can be live at a time: do not interleave SPAKE2+ or PBKDF2 calls with another HMAC-SHA256 computation, and serialize all access (see [Memory usage](./memory-usage.md#concurrent-crypto-scratch-storage)).
 
 ## Tests and vectors
 

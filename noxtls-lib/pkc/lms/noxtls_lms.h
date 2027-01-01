@@ -73,7 +73,10 @@ extern "C" {
  *     indices at once (fewer flash writes).  Reserved but unused indices are
  *     lost if the device resets: that is safe, never reuse.
  *  6. Exhausted keys return NOXTLS_RETURN_KEY_EXHAUSTED;
- *     noxtls_hss_key_remaining() reports the signatures left.
+ *     noxtls_hss_key_remaining() reports the signatures left.  The SEED is
+ *     wiped from the working key after the last signature (and when an
+ *     exhausted key is loaded), and the blob that reserves the last index is
+ *     written with an all-zero SEED field.
  *  7. Never restore an older copy of the private key blob (backup/rollback):
  *     that reuses one-time keys.  A reused workspace whose index is ahead of
  *     the blob counter is reported as a rollback (NOXTLS_RETURN_BAD_DATA).
@@ -157,8 +160,9 @@ extern "C" {
 
 /** noxtls_hss_key_load() flags. */
 #define NOXTLS_HSS_LOAD_REUSE_WORKSPACE 0x00000001U /**< Keep a valid workspace from an earlier session. */
-#define NOXTLS_HSS_KEY_FAULT_HARDENING  0x00000002U /**< Recompute new child roots twice before signing them. */
+#define NOXTLS_HSS_KEY_FAULT_HARDENING  0x00000002U /**< Recompute new child roots twice before signing them (default). */
 #define NOXTLS_HSS_KEY_NO_SELF_VERIFY   0x00000004U /**< Skip verifying each signature before release (not recommended). */
+#define NOXTLS_HSS_KEY_NO_FAULT_HARDENING 0x00000008U /**< Skip the child-root recomputation (not recommended). */
 
 /**
  * HSS / LMS parameter set.  levels = L (1..8); lms_type[i] / ots_type[i] are
@@ -254,19 +258,39 @@ typedef uint32_t noxtls_lms_param_t;
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_INVALID_PARAM.
  */
 noxtls_return_t noxtls_hss_params_check(const noxtls_hss_params_t *params, uint32_t for_signing);
-/** @return Public key length in bytes (24 + n, plus 4 for HSS), 0 if invalid. */
+/**
+ * @brief HSS public key len.
+ * @param params Algorithm parameter structure.
+ * @return Public key length in bytes (24 + n, plus 4 for HSS), 0 if invalid.
+ */
 uint32_t noxtls_hss_public_key_len(const noxtls_hss_params_t *params);
-/** @return Signature length in bytes, 0 if invalid. */
+/**
+ * @brief HSS signature len.
+ * @param params Algorithm parameter structure.
+ * @return Signature length in bytes, 0 if invalid.
+ */
 uint32_t noxtls_hss_signature_len(const noxtls_hss_params_t *params);
-/** @return Total number of signatures of a key (2^(h_0 + ... + h_{L-1})), 0 if invalid or > 2^63. */
+/**
+ * @brief HSS max signatures.
+ * @param params Algorithm parameter structure.
+ * @return Total number of signatures of a key (2^(h_0 + ... + h_{L-1})), 0 if invalid or > 2^63.
+ */
 uint64_t noxtls_hss_max_signatures(const noxtls_hss_params_t *params);
 /**
+ * @brief HSS workspace len.
+ * @param params Algorithm parameter structure.
+ * @param subtree_height Subtree height parameter.
  * @return Workspace bytes needed by noxtls_hss_key_load() for this parameter
  *         set and sublevel height (0 selects NOXTLS_HSS_DEFAULT_SUBTREE_HEIGHT),
  *         or 0 if invalid / larger than 4 GiB.
  */
 uint32_t noxtls_hss_workspace_len(const noxtls_hss_params_t *params, uint32_t subtree_height);
-/** @return Length of one LMS signature for an LMS / LM-OTS typecode pair, 0 if invalid. */
+/**
+ * @brief LMS type signature len.
+ * @param lms_type LMS type parameter.
+ * @param ots_type Ots type parameter.
+ * @return Length of one LMS signature for an LMS / LM-OTS typecode pair, 0 if invalid.
+ */
 uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type);
 
 /* ---- verification (stateless) ------------------------------------------- */
@@ -278,6 +302,13 @@ uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type);
  * the signature is untrusted and parsed strictly (exact length, typecodes
  * equal to the public key's, q < 2^h, Nspk = L - 1).
  *
+ * @param format Format parameter.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return NOXTLS_RETURN_SUCCESS if the signature is valid.
  * @return NOXTLS_RETURN_FAILED if the signature is invalid or malformed.
  * @return NOXTLS_RETURN_INVALID_PARAM for a malformed/unsupported public key.
@@ -291,12 +322,30 @@ noxtls_return_t noxtls_hss_verify(uint32_t format,
  * @brief Start a streaming verification: parses the signature and verifies
  *        all signed lower-level public keys; the message follows through
  *        noxtls_hss_verify_update().  Same return codes as noxtls_hss_verify().
+ * @param ctx Operation context.
+ * @param format Format parameter.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_hss_verify_init(noxtls_hss_verify_ctx_t *ctx, uint32_t format,
                                        const uint8_t *public_key, uint32_t public_key_len,
                                        const uint8_t *signature, uint32_t signature_len);
+/**
+ * @brief HSS verify update.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_verify_update(noxtls_hss_verify_ctx_t *ctx, const uint8_t *data, uint32_t len);
-/** @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED otherwise.  Wipes ctx. */
+/**
+ * @brief HSS verify final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED otherwise.  Wipes ctx.
+ */
 noxtls_return_t noxtls_hss_verify_final(noxtls_hss_verify_ctx_t *ctx);
 
 /* ---- key generation ---------------------------------------------------- */
@@ -311,6 +360,10 @@ noxtls_return_t noxtls_hss_verify_final(noxtls_hss_verify_ctx_t *ctx);
  * @param[out] private_key At least NOXTLS_HSS_PRIVATE_KEY_LEN bytes (counter 0).
  * Cost: 2^h_0 LM-OTS public key computations (e.g. H20/W8 about 9e9 hashes).
  * Stack about 2.1 KiB on Cortex-M4 (measured), no heap.
+ * @param params Algorithm parameter structure.
+ * @param public_key_len Public key len in bytes.
+ * @param private_key_len Private key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_hss_keygen(const noxtls_hss_params_t *params,
                                   const uint8_t *seed, const uint8_t *id,
@@ -321,6 +374,9 @@ noxtls_return_t noxtls_hss_keygen(const noxtls_hss_params_t *params,
  * @brief Read the parameters and the next unreserved index of a private key blob.
  * @param[out] params (may be NULL) @param[out] next_index (may be NULL)
  * @param[out] remaining (may be NULL) signatures left after next_index.
+ * @param private_key Private key buffer.
+ * @param private_key_len Private key len in bytes.
+ * @param next_index Next index.
  * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_BAD_DATA if corrupt.
  */
 noxtls_return_t noxtls_hss_private_key_info(const uint8_t *private_key, uint32_t private_key_len,
@@ -336,10 +392,21 @@ noxtls_return_t noxtls_hss_private_key_info(const uint8_t *private_key, uint32_t
  *            to allocate it with NOXTLS_MALLOC (freed by noxtls_hss_key_free).
  * @param[in] subtree_height Traversal sublevel height s (0 = default 5).
  * @param[in] flags NOXTLS_HSS_LOAD_REUSE_WORKSPACE, NOXTLS_HSS_KEY_FAULT_HARDENING,
- *            NOXTLS_HSS_KEY_NO_SELF_VERIFY.
+ *            NOXTLS_HSS_KEY_NO_SELF_VERIFY, NOXTLS_HSS_KEY_NO_FAULT_HARDENING.
+ * Child-root fault hardening is on by default: the root of every lower HSS tree
+ * is computed twice and compared before the parent signs it, so a fault cannot
+ * make one parent leaf sign two different roots.  It doubles the hashing cost
+ * of building lower trees (at load and at each rollover).  The top tree is
+ * always checked against the public key.  NOXTLS_HSS_KEY_NO_FAULT_HARDENING
+ * turns it off; setting both hardening flags is invalid.
  * @param[in] persist Mandatory persistence callback.
  * Unless a valid workspace is reused this rebuilds the traversal state
  * (about sum of 2^h_i leaf computations).
+ * @param key Cryptographic key structure.
+ * @param private_key Private key buffer.
+ * @param private_key_len Private key len in bytes.
+ * @param workspace_len Workspace len in bytes.
+ * @param persist_user Persist user parameter.
  * @return NOXTLS_RETURN_BAD_DATA for a corrupt key or a detected state
  *         rollback, NOXTLS_RETURN_NOT_ENOUGH_MEMORY for a short workspace.
  */
@@ -352,6 +419,10 @@ noxtls_return_t noxtls_hss_key_load(noxtls_hss_key_t *key,
  * @brief Sign a message with the next one-time key (persisting state first).
  * @param[out] signature Buffer of signature_cap >= noxtls_hss_signature_len() bytes.
  * @param[out] signature_len Set to the signature length on success, 0 otherwise.
+ * @param key Cryptographic key structure.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature_cap Signature cap in bytes.
  * @return NOXTLS_RETURN_KEY_EXHAUSTED when no signatures are left; the
  *         persistence callback's error code if persisting failed (nothing is
  *         signed); NOXTLS_RETURN_FAILED if the self-check failed (the index
@@ -365,30 +436,81 @@ noxtls_return_t noxtls_hss_sign(noxtls_hss_key_t *key,
                                 const uint8_t *message, uint32_t message_len,
                                 uint8_t *signature, uint32_t signature_cap,
                                 uint32_t *signature_len);
-/** @brief Persist a reservation of count more indices now (count >= 1).
- *  Returns NOXTLS_RETURN_FAILED while a sign or reserve on this key is in progress. */
+/**
+ * @brief Persist a reservation of count more indices now (count >= 1).
+ * Returns NOXTLS_RETURN_FAILED while a sign or reserve on this key is in progress.
+ * @param key Cryptographic key structure.
+ * @param count Count parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_reserve(noxtls_hss_key_t *key, uint32_t count);
-/** @brief Number of indices noxtls_hss_sign() reserves per persist (default 1). */
+/**
+ * @brief Number of indices noxtls_hss_sign() reserves per persist (default 1).
+ * @param key Cryptographic key structure.
+ * @param count Count parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_set_reserve(noxtls_hss_key_t *key, uint32_t count);
-/** @return Signatures left (0 if exhausted or key invalid). */
+/**
+ * @brief HSS key remaining.
+ * @param key Cryptographic key structure.
+ * @return Signatures left (0 if exhausted or key invalid).
+ */
 uint64_t noxtls_hss_key_remaining(const noxtls_hss_key_t *key);
-/** @brief Write the public key of a loaded key. */
+/**
+ * @brief Write the public key of a loaded key.
+ * @param key Cryptographic key structure.
+ * @param public_key Public key buffer.
+ * @param public_key_cap Public key cap in bytes.
+ * @param public_key_len Public key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_public_key(const noxtls_hss_key_t *key, uint8_t *public_key,
                                           uint32_t public_key_cap, uint32_t *public_key_len);
-/** @brief Wipe a working key and free a library-allocated workspace. */
+/**
+ * @brief Wipe a working key and free a library-allocated workspace.
+ * @param key Cryptographic key structure.
+ */
 void noxtls_hss_key_free(noxtls_hss_key_t *key);
 
 /* ---- legacy preset API ---------------------------------------------------- */
 
-/** @brief Map a preset to its parameter set. */
+/**
+ * @brief Map a preset to its parameter set.
+ * @param param Algorithm parameter set identifier.
+ * @param params Algorithm parameter structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_params_from_preset(noxtls_lms_param_t param, noxtls_hss_params_t *params);
 
+/**
+ * @brief LMS public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_public_key_len(noxtls_lms_param_t param);
-/** @return NOXTLS_HSS_PRIVATE_KEY_LEN for a valid preset. */
+/**
+ * @brief LMS secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return NOXTLS_HSS_PRIVATE_KEY_LEN for a valid preset.
+ */
 uint32_t noxtls_lms_secret_key_len(noxtls_lms_param_t param);
+/**
+ * @brief LMS signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_signature_len(noxtls_lms_param_t param);
 
-/** @brief Random key pair for a preset (noxtls_hss_keygen with DRBG seed and I). */
+/**
+ * @brief Random key pair for a preset (noxtls_hss_keygen with DRBG seed and I).
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_lms_keygen(noxtls_lms_param_t param,
                                   uint8_t *public_key,
                                   uint32_t public_key_len,
@@ -401,6 +523,13 @@ noxtls_return_t noxtls_lms_keygen(noxtls_lms_param_t param,
  * A const secret key cannot record that a one-time key was used, so signing
  * through this prototype would reuse LM-OTS keys.  It returns
  * NOXTLS_RETURN_NOT_SUPPORTED; use noxtls_hss_key_load() + noxtls_hss_sign().
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_lms_sign(noxtls_lms_param_t param,
                                 const uint8_t *secret_key,
@@ -413,6 +542,12 @@ noxtls_return_t noxtls_lms_sign(noxtls_lms_param_t param,
  * @brief Verify against a preset: the public key must be
  *        noxtls_lms_public_key_len(param) bytes and every level of the key and
  *        signature must use the preset's typecodes.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_FAILED if
  *         verification fails.
  */

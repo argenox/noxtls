@@ -25,6 +25,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define NOXTLS_FFDHE2048_P_BYTES 256U
 #define NOXTLS_FFDHE3072_P_BYTES 384U
 #define NOXTLS_FFDHE4096_P_BYTES 512U
@@ -53,5 +57,9 @@ extern const uint8_t noxtls_ffdhe_g_3072[NOXTLS_FFDHE3072_P_BYTES];
 extern const uint8_t noxtls_ffdhe_g_4096[NOXTLS_FFDHE4096_P_BYTES];
 extern const uint8_t noxtls_ffdhe_g_6144[NOXTLS_FFDHE6144_P_BYTES];
 extern const uint8_t noxtls_ffdhe_g_8192[NOXTLS_FFDHE8192_P_BYTES];
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_FFDHE_PARAMS_H_ */

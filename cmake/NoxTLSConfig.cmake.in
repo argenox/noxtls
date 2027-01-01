@@ -13,6 +13,7 @@ set(_NOXTLS_SUPPORTED_COMPONENTS
   encryption
   drbg
   pkc
+  pake
   certificates
   cert
   tls
@@ -62,6 +63,7 @@ set(_NOXTLS_INCLUDE_DIRS
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/lms"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pkc/xmss"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/drbg"
+  "${_NOXTLS_INCLUDEDIR}/noxtls-lib/pake"
   "${_NOXTLS_INCLUDEDIR}/noxtls-lib/tls"
 )
 
@@ -121,8 +123,16 @@ endif()
 if(TARGET NoxTLS::encryption AND TARGET NoxTLS::common)
   set_property(TARGET NoxTLS::encryption APPEND PROPERTY INTERFACE_LINK_LIBRARIES NoxTLS::common)
 endif()
-if(TARGET NoxTLS::drbg AND TARGET NoxTLS::encryption)
-  set_property(TARGET NoxTLS::drbg APPEND PROPERTY INTERFACE_LINK_LIBRARIES NoxTLS::encryption)
+if(TARGET NoxTLS::drbg)
+  set(_drbg_deps)
+  foreach(_dep IN ITEMS encryption mac hash common)
+    if(TARGET "NoxTLS::${_dep}")
+      list(APPEND _drbg_deps "NoxTLS::${_dep}")
+    endif()
+  endforeach()
+  if(_drbg_deps)
+    set_property(TARGET NoxTLS::drbg APPEND PROPERTY INTERFACE_LINK_LIBRARIES ${_drbg_deps})
+  endif()
   if(WIN32)
     set_property(TARGET NoxTLS::drbg APPEND PROPERTY INTERFACE_LINK_LIBRARIES advapi32)
   endif()
@@ -144,6 +154,17 @@ if(TARGET NoxTLS::pkc)
     set_property(TARGET NoxTLS::pkc APPEND PROPERTY INTERFACE_LINK_LIBRARIES m)
   endif()
 endif()
+if(TARGET NoxTLS::pake)
+  set(_pake_deps)
+  foreach(_dep IN ITEMS kdf mac pkc drbg hash common)
+    if(TARGET "NoxTLS::${_dep}")
+      list(APPEND _pake_deps "NoxTLS::${_dep}")
+    endif()
+  endforeach()
+  if(_pake_deps)
+    set_property(TARGET NoxTLS::pake APPEND PROPERTY INTERFACE_LINK_LIBRARIES ${_pake_deps})
+  endif()
+endif()
 if(TARGET NoxTLS::certificates AND TARGET NoxTLS::utility)
   set_property(TARGET NoxTLS::certificates APPEND PROPERTY INTERFACE_LINK_LIBRARIES NoxTLS::utility)
 endif()
@@ -160,7 +181,7 @@ if(TARGET NoxTLS::cert)
 endif()
 if(TARGET NoxTLS::tls)
   set(_tls_deps)
-  foreach(_dep IN ITEMS kdf mac pkc encryption hash common drbg cert)
+  foreach(_dep IN ITEMS pake kdf mac pkc encryption hash common drbg cert)
     if(TARGET "NoxTLS::${_dep}")
       list(APPEND _tls_deps "NoxTLS::${_dep}")
     endif()
@@ -174,7 +195,7 @@ if(NOT TARGET NoxTLS::noxtls)
   add_library(NoxTLS::noxtls INTERFACE IMPORTED)
   set(_agg_libs)
   # Prefer full TLS stack when present; otherwise link whatever was installed.
-  foreach(_comp IN ITEMS tls cert certificates pkc kdf mac drbg encryption sha3 hash utility common)
+  foreach(_comp IN ITEMS tls cert certificates pake pkc kdf drbg mac encryption sha3 hash utility common)
     if(TARGET "NoxTLS::${_comp}")
       list(APPEND _agg_libs "NoxTLS::${_comp}")
     endif()

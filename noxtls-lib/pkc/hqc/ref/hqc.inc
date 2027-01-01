@@ -24,7 +24,7 @@
  * @param[in]  seed    Pointer to the seed used to deterministically generate the key pair.
  *
  */
-static uint8_t hqc_pke_keygen(uint8_t *ek_pke, uint8_t *dk_pke, uint8_t *seed, uint64_t *mul_scratch) {
+static uint8_t hqc_pke_keygen(uint8_t *ek_pke, uint8_t *dk_pke, const uint8_t *seed, uint64_t *mul_scratch) {
     uint8_t keypair_seed[2 * SEED_BYTES] = {0};
     uint8_t *seed_dk = keypair_seed;
     uint8_t *seed_ek = keypair_seed + SEED_BYTES;

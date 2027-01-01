@@ -36,6 +36,45 @@ if(TARGET noxtls_hash)
     crypto_sym_add_test(crypto_sym_hash_test crypto_sym_hash_test 0 noxtls_hash)
 endif()
 
+if(TARGET noxtls_hash)
+    # SHA-2 and SHA-3 / SHAKE over every length 0..600 against Python hashlib values.
+    set(_cs_hash_paths_libs noxtls_hash)
+    if(TARGET noxtls_sha3)
+        list(APPEND _cs_hash_paths_libs noxtls_sha3)
+    endif()
+    crypto_sym_add_test(crypto_sym_hash_paths_test crypto_sym_hash_paths_test 0 ${_cs_hash_paths_libs})
+    # The same with the implementation selectors forced, so that a 64-bit host also runs the
+    # code written for 32-bit targets (and a 32-bit host the generic code): the library
+    # sources are compiled into the test and take precedence over the archive members.
+    foreach(_cs_words IN ITEMS 0 1)
+        set(_cs_name crypto_sym_hash_paths_words32_${_cs_words}_test)
+        crypto_sym_add_test(${_cs_name} crypto_sym_hash_paths_test 0 ${_cs_hash_paths_libs})
+        target_sources(${_cs_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest/sha512/noxtls_sha512.c")
+        if(NOXTLS_CFG_FEATURE_SHA3)
+            target_sources(${_cs_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest/sha3/noxtls_sha3.c")
+        endif()
+        target_include_directories(${_cs_name} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/common")
+        target_compile_definitions(${_cs_name} PRIVATE
+            NOXTLS_SHA3_KECCAK_32BIT=${_cs_words} NOXTLS_SHA512_WORDS32=${_cs_words})
+    endforeach()
+    if(NOXTLS_CFG_FEATURE_SHA256)
+        crypto_sym_add_test(crypto_sym_sha256_unroll0_test crypto_sym_hash_paths_test 0 ${_cs_hash_paths_libs})
+        target_sources(crypto_sym_sha256_unroll0_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest/sha256/noxtls_sha256.c")
+        target_include_directories(crypto_sym_sha256_unroll0_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/mdigest/sha256"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/common")
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(crypto_sym_sha256_unroll0_test PRIVATE -UNOXTLS_SHA256_UNROLL_8 -DNOXTLS_SHA256_UNROLL_8=0)
+        elseif(MSVC)
+            target_compile_options(crypto_sym_sha256_unroll0_test PRIVATE /UNOXTLS_SHA256_UNROLL_8 /DNOXTLS_SHA256_UNROLL_8=0)
+        endif()
+    endif()
+endif()
+
 if(TARGET noxtls_kdf AND TARGET noxtls_mac)
     crypto_sym_add_test(crypto_sym_hmac_kdf_test crypto_sym_hmac_kdf_test 0 noxtls_kdf noxtls_mac noxtls_hash)
 endif()
@@ -52,6 +91,28 @@ if(TARGET noxtls_encryption AND NOXTLS_CFG_FEATURE_AES)
     crypto_sym_add_test(crypto_sym_aes_test crypto_sym_aes_test 0 noxtls_encryption)
     # ECB/CBC/CTR/CFB/OFB with output == input (one-shot and streaming).
     crypto_sym_add_test(crypto_sym_aes_inplace_test crypto_sym_aes_test 1 noxtls_encryption)
+
+    # Compile-time AES table / constant-time variants (compiled directly into the test
+    # executable so they take precedence over libnoxtls_encryption.a).
+    set(_cs_aes_src "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aes/noxtls_aes.c")
+    foreach(_aes_var IN ITEMS compact ram_tables ram_compact ct)
+        set(_aes_tgt crypto_sym_aes_${_aes_var}_test)
+        crypto_sym_add_test(${_aes_tgt} crypto_sym_aes_test 0 noxtls_encryption)
+        target_sources(${_aes_tgt} PRIVATE "${_cs_aes_src}")
+        target_include_directories(${_aes_tgt} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aes"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/common")
+        if(_aes_var STREQUAL "compact")
+            target_compile_definitions(${_aes_tgt} PRIVATE NOXTLS_AES_COMPACT_TABLES=1)
+        elseif(_aes_var STREQUAL "ram_tables")
+            target_compile_definitions(${_aes_tgt} PRIVATE NOXTLS_AES_ROM_TABLES=0)
+        elseif(_aes_var STREQUAL "ram_compact")
+            target_compile_definitions(${_aes_tgt} PRIVATE NOXTLS_AES_ROM_TABLES=0 NOXTLS_AES_COMPACT_TABLES=1)
+        elseif(_aes_var STREQUAL "ct")
+            target_compile_definitions(${_aes_tgt} PRIVATE NOXTLS_AES_CONSTANT_TIME=1)
+        endif()
+    endforeach()
 endif()
 
 if(TARGET noxtls_encryption AND TARGET noxtls_mac)
@@ -59,9 +120,37 @@ if(TARGET noxtls_encryption AND TARGET noxtls_mac)
     crypto_sym_add_test(crypto_sym_aead_test crypto_sym_aead_test 0 noxtls_encryption noxtls_mac noxtls_hash)
     # TLS 1.2 AES-CBC + HMAC record decrypted in place.
     crypto_sym_add_test(crypto_sym_tls_cbc_inplace_test crypto_sym_aead_test 1 noxtls_encryption noxtls_mac noxtls_hash)
+
+    # Compile-time GHASH variants: 4-bit nibble-step, table-free CT, and self-check.
+    if(NOXTLS_CFG_FEATURE_AES_GCM)
+        set(_cs_ghash_srcs
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aead/noxtls_ghash.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aes/noxtls_aes_gcm.c")
+        foreach(_gh_var IN ITEMS nibble ct selfcheck)
+            set(_gh_tgt crypto_sym_ghash_${_gh_var}_test)
+            crypto_sym_add_test(${_gh_tgt} crypto_sym_aead_test 0 noxtls_encryption noxtls_mac noxtls_hash)
+            target_sources(${_gh_tgt} PRIVATE ${_cs_ghash_srcs})
+            target_include_directories(${_gh_tgt} PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aead"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/encryption/aes"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../noxtls-lib/common")
+            if(_gh_var STREQUAL "nibble")
+                target_compile_definitions(${_gh_tgt} PRIVATE NOXTLS_GCM_TABLE_BITS=4 NOXTLS_GCM_TABLE_BYTE_STEP=0)
+            elseif(_gh_var STREQUAL "ct")
+                target_compile_definitions(${_gh_tgt} PRIVATE NOXTLS_GCM_TABLE_BITS=0)
+            elseif(_gh_var STREQUAL "selfcheck")
+                target_compile_definitions(${_gh_tgt} PRIVATE NOXTLS_GCM_GHASH_SELFCHECK=1)
+            endif()
+        endforeach()
+    endif()
 endif()
 
-if(TARGET noxtls_drbg AND NOXTLS_CFG_FEATURE_AES)
+if(TARGET noxtls_encryption AND TARGET noxtls_drbg)
+    crypto_sym_add_test(crypto_sym_edge_test crypto_sym_edge_test 0 noxtls_encryption noxtls_drbg noxtls_mac noxtls_hash)
+endif()
+
+if(TARGET noxtls_drbg AND NOXTLS_CFG_FEATURE_AES AND NOXTLS_CFG_FEATURE_CTR_DRBG)
     crypto_sym_add_test(crypto_sym_drbg_test crypto_sym_drbg_test 0 noxtls_drbg noxtls_encryption)
     # Conformance with NIST SP 800-90A Rev.1 10.2.1 (CTR_DRBG with and without
     # derivation function, prediction resistance): NIST CAVP CTR_DRBG vectors

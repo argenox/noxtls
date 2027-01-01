@@ -62,15 +62,15 @@ typedef uint32_t noxtls_pkc_rng_slot_t;
 #endif
 
 /**
- * @brief Fill a buffer with random bits from the PKC CTR-DRBG.
+ * @brief Fill @p out with @p requested_bits bits from the PKC CTR-DRBG.
  *
- * @details The DRBG (SP 800-90A CTR_DRBG with derivation function; AES-256 when
+ * The DRBG (SP 800-90A CTR_DRBG with derivation function; AES-256 when
  * NOXTLS_FEATURE_AES_256, else AES-128) is instantiated on first use with
  * 3/2 x security strength bits from noxtls_drbg_get_entropy() and a
  * personalization string naming the PKC DRBG (and slot), reseeded from the
  * entropy source every NOXTLS_PKC_RNG_RESEED_INTERVAL requests, and (hosted
  * POSIX, NOXTLS_DRBG_FORK_DETECT) reseeded in a forked child before its first
- * output. When a call fails, out is wiped; if the DRBG state was
+ * output. When a call fails, @p out is wiped; if the DRBG state was
  * invalidated (AES failure) the next call re-instantiates from fresh entropy,
  * if only the entropy source failed the next call retries the reseed.
  *
@@ -82,14 +82,23 @@ typedef uint32_t noxtls_pkc_rng_slot_t;
  * serialize ALL PKC random generation (keygen, signing nonces, blinding, and
  * therefore concurrent TLS handshakes) across threads; with 0 only calls from
  * the same module must be serialized.
- * @param[in] slot Requesting module (NOXTLS_PKC_RNG_SLOT_ECC and so on).
- * @param[out] out Receives the random bits. Caller-allocated, at least
- *            (requested_bits + 7) / 8 bytes.
- * @param[in] requested_bits Number of bits, 1 to DRBG_MAX_BITS_PER_REQUEST.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if out is NULL.
- *         Otherwise the DRBG or entropy error.
+ *
+ * @param slot Requesting module (NOXTLS_PKC_RNG_SLOT_*)
+ * @param out Output buffer of at least (requested_bits + 7) / 8 bytes
+ * @param requested_bits Number of bits (1..DRBG_MAX_BITS_PER_REQUEST)
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or the DRBG/entropy error
  */
 noxtls_return_t noxtls_pkc_rng_generate(noxtls_pkc_rng_slot_t slot, uint8_t *out, uint32_t requested_bits);
+
+#if NOXTLS_FEATURE_KEYGEN_PCT
+/**
+ * @brief Number of noxtls_pkc_rng_generate() calls that failed since start-up.
+ *
+ * A change across an operation shows that it was short of random data.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_pkc_rng_failures(void);
+#endif
 
 #ifdef __cplusplus
 }

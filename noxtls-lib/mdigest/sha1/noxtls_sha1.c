@@ -71,9 +71,9 @@ void noxtls_sha1_set_debug(uint8_t lvl)
  */
 noxtls_return_t noxtls_sha1_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t algo)
 {
-	if (ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}
+    if (ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
     
     ctx->algo = algo;
     
@@ -84,8 +84,7 @@ noxtls_return_t noxtls_sha1_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t alg
         ctx->u.md32.h[2] = 0x98badcfeU;
         ctx->u.md32.h[3] = 0x10325476U;
         ctx->u.md32.h[4] = 0xc3d2e1f0U;        
-    }    
-    else
+    } else
     {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
@@ -109,14 +108,14 @@ noxtls_return_t noxtls_sha1_init(noxtls_sha_ctx_t * ctx, noxtls_hash_algos_t alg
  */
 noxtls_return_t noxtls_sha1_update(noxtls_sha_ctx_t * ctx, const uint8_t * data, uint32_t len)
 {
-	noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     uint32_t total = 0U;
     uint32_t offset = 0U;
 
-	if (ctx == NULL) {
+    if (ctx == NULL) {
         (void)noxtls_debug_printf((const uint8_t *)"ctx is NULL\n");
-		return NOXTLS_RETURN_NULL;
-	}
+        return NOXTLS_RETURN_NULL;
+    }
 
     if (data == NULL) {
         return NOXTLS_RETURN_NULL;
@@ -174,9 +173,9 @@ noxtls_return_t noxtls_sha1_update(noxtls_sha_ctx_t * ctx, const uint8_t * data,
  */
 static noxtls_return_t noxtls_sha1_round(noxtls_sha_ctx_t * ctx, const uint8_t * input)
 {
-	noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
-	uint32_t t = 0U;
-	uint32_t w[16]; /* 16-word message schedule ring */
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+    uint32_t t = 0U;
+    uint32_t w[16]; /* 16-word message schedule ring */
 
     uint32_t a = 0U;
     uint32_t b = 0U;
@@ -184,9 +183,9 @@ static noxtls_return_t noxtls_sha1_round(noxtls_sha_ctx_t * ctx, const uint8_t *
     uint32_t d = 0U;
     uint32_t e = 0U;
     
-	if (ctx == NULL) {
-		return NOXTLS_RETURN_NULL;
-	}    
+    if (ctx == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }    
     if (input == NULL) {
         return NOXTLS_RETURN_NULL;
     }
@@ -212,8 +211,7 @@ static noxtls_return_t noxtls_sha1_round(noxtls_sha_ctx_t * ctx, const uint8_t *
         (void)noxtls_debug_printf((const uint8_t *)"a\t\t\tb\t\t\tc\t\t\td\t\t\te\n");
     }
     
-    for (t = 0U; t < SHA1_ROUND_COUNT; t += 1U)
-    {
+    for (t = 0U; t < SHA1_ROUND_COUNT; t += 1U) {
         uint32_t ft = 0U;
         uint32_t sha1_k = 0U;
         uint32_t T = 0U;
@@ -230,16 +228,13 @@ static noxtls_return_t noxtls_sha1_round(noxtls_sha_ctx_t * ctx, const uint8_t *
         if (t <= 19U) {
             sha1_k = 0x5A827999U;
             ft = SHA_CH(b,c,d);
-        }
-        else if (t <= 39U) {
+        } else if (t <= 39U) {
             sha1_k = 0x6ED9EBA1U;
             ft = SHA_PARITY(b,c,d);
-        }
-        else if (t <= 59U) {
+        } else if (t <= 59U) {
             sha1_k = 0x8F1BBCDCU;
             ft = SHA_MAJ(b,c,d);
-        }
-        else {
+        } else {
             /* t in [60..79] */
             sha1_k = 0xCA62C1D6U;
             ft = SHA_PARITY(b,c,d);
@@ -342,7 +337,7 @@ static noxtls_return_t sha1_finish_one_block(noxtls_sha_ctx_t *ctx, uint32_t spa
 
 noxtls_return_t noxtls_sha1_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
 {
-	noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     uint64_t total_bits = 0U;
     uint32_t len = 0U;
     uint64_t total_length = 0U;
@@ -386,8 +381,7 @@ noxtls_return_t noxtls_sha1_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
         noxtls_secure_zero(ctx, sizeof(*ctx));
         return rc;
     }
-    for (i = 0U; i < alg_sz; i += 1U)
-    {
+    for (i = 0U; i < alg_sz; i += 1U) {
         size_t out_off = (size_t)i * 4U;
         hash[out_off]       = (uint8_t)((ctx->u.md32.h[i] &0xFF000000U) >>24U);
         hash[out_off + 1U] = (uint8_t)((ctx->u.md32.h[i] &0x00FF0000U) >>16U);
@@ -395,7 +389,7 @@ noxtls_return_t noxtls_sha1_finish(noxtls_sha_ctx_t * ctx, uint8_t * hash)
         hash[out_off + 3U] = (uint8_t)(ctx->u.md32.h[i] &0x000000FFU);
     }
 
-	return rc;
+    return rc;
 }
 
 /**

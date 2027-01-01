@@ -38,14 +38,13 @@
 /**
  * @brief Compute a noxtls_message digest for DSA signing or verification (FIPS 186-4 noxtls_message hashing).
  *
- * @internal Used by noxtls_dsa_sign() and noxtls_dsa_verify().
+ * @internal
+ * Used by noxtls_dsa_sign() and noxtls_dsa_verify().
  *
  * @param[out] hash Buffer for the digest; must be large enough for the selected algorithm (up to 64 bytes here).
- * @param[out] hash_len Set to the digest length in bytes on success (16, 20, 28, 32, 48, or 64).
- * @param[in] noxtls_message Message to hash.
- * @param[in] message_len Length of noxtls_message in bytes.
- * @param[in] hash_algo Digest: NOXTLS_HASH_MD5, SHA1, SHA_224, SHA_256, SHA_384, or SHA_512.
  *
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
  * @return NOXTLS_RETURN_SUCCESS with @p hash and @p hash_len populated.
  * @return NOXTLS_RETURN_NULL if hash, hash_len, or noxtls_message is NULL.
  * @return NOXTLS_RETURN_INVALID_ALGORITHM if @p hash_algo is not supported.
@@ -58,46 +57,107 @@ static noxtls_return_t dsa_hash_run_md5(uint8_t *hash, const uint8_t *msg, uint3
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_md5_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_md5_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_MD5 */
 
 #if NOXTLS_FEATURE_SHA1
+/**
+ * @internal
+ * @brief DSA hash run SHA-1.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t dsa_hash_run_sha1(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha1_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha1_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA1 */
 
 #if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
+/**
+ * @internal
+ * @brief DSA hash run SHA-256.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t dsa_hash_run_sha256(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha256_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha256_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256 */
 
 #if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
+/**
+ * @internal
+ * @brief DSA hash run SHA-512.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t dsa_hash_run_sha512(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha512_ctx_t ctx512;
-    if (noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha512_update(&ctx512, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha512_update(&ctx512, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512 */
 
+/**
+ * @internal
+ * @brief DSA hash message.
+ * @param hash Hash digest buffer.
+ * @param hash_len Hash digest length in bytes.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const uint8_t *noxtls_message, uint32_t message_len, noxtls_hash_algos_t hash_algo)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
@@ -113,7 +173,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_MD5:
 #if NOXTLS_FEATURE_MD5
         rc = dsa_hash_run_md5(hash, noxtls_message, message_len);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 16U;
         break;
 #else
@@ -122,7 +184,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_SHA1:
 #if NOXTLS_FEATURE_SHA1
         rc = dsa_hash_run_sha1(hash, noxtls_message, message_len, hash_algo);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 20U;
         break;
 #else
@@ -131,7 +195,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_SHA_224:
 #if NOXTLS_FEATURE_SHA224
         rc = dsa_hash_run_sha256(hash, noxtls_message, message_len, hash_algo);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 28U;
         break;
 #else
@@ -140,7 +206,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_SHA_256:
 #if NOXTLS_FEATURE_SHA256
         rc = dsa_hash_run_sha256(hash, noxtls_message, message_len, hash_algo);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 32U;
         break;
 #else
@@ -149,7 +217,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_SHA_384:
 #if NOXTLS_FEATURE_SHA384
         rc = dsa_hash_run_sha512(hash, noxtls_message, message_len, hash_algo);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 48U;
         break;
 #else
@@ -158,7 +228,9 @@ static noxtls_return_t dsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
     case NOXTLS_HASH_SHA_512:
 #if NOXTLS_FEATURE_SHA512
         rc = dsa_hash_run_sha512(hash, noxtls_message, message_len, hash_algo);
-        if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         *hash_len = 64U;
         break;
 #else
@@ -250,8 +322,29 @@ noxtls_return_t noxtls_dsa_key_set_private(dsa_key_t *key, const uint8_t *x)
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/** Extra random bytes drawn for a private key or a signing nonce (64 bits, FIPS 186-4 B.1.1 / B.2.1). */
+#define DSA_EXTRA_RANDOM_BYTES 8U
+
 /**
- * @brief Generate a random DSA private key x and public key y = g^x mod p (FIPS 186-4 style).
+ * @internal
+ * @brief value += 1 (big-endian); the callers' values are below q - 1, so no carry is lost.
+ * @param value Value parameter.
+ * @param len Length in bytes or elements.
+ */
+static void dsa_increment(uint8_t *value, uint32_t len)
+{
+    uint32_t carry = 1U;
+    uint32_t i;
+
+    for (i = len; i > 0U; i -= 1U) {
+        const uint32_t sum = (uint32_t)value[i - 1U] + carry;
+        value[i - 1U] = (uint8_t)(sum & 0xFFU);
+        carry = sum >> 8U;
+    }
+}
+
+/**
+ * @brief Generate a random DSA private key x in [1, q-1] (FIPS 186-4 B.1.1) and public key y = g^x mod p.
  *
  * Requires a key whose domain parameters and buffers were created with noxtls_dsa_key_init().
  *
@@ -259,7 +352,7 @@ noxtls_return_t noxtls_dsa_key_set_private(dsa_key_t *key, const uint8_t *x)
  *
  * @return NOXTLS_RETURN_SUCCESS when y and x are populated.
  * @return NOXTLS_RETURN_NULL if key or required internal pointers are NULL.
- * @return NOXTLS_RETURN_FAILED if memory allocation or DRBG generation fails.
+ * @return NOXTLS_RETURN_FAILED if q is not odd, or memory allocation or DRBG generation fails.
  * @return Other codes (e.g. NOXTLS_RETURN_NOT_ENOUGH_MEMORY) are propagated from the reduction or
  *         modular exponentiation; x and y are wiped on every failure.
  */
@@ -268,38 +361,44 @@ noxtls_return_t noxtls_dsa_key_generate(dsa_key_t *key)
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
     drbg_state_t drbg;
     uint8_t *x_buf = NULL;
+    uint8_t *q_minus_1 = NULL;
+    uint32_t c_len = 0U;
 
     if ((key == NULL) || (key->p == NULL) || (key->q == NULL) || (key->g == NULL) || (key->y == NULL) || (key->x == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    if (key->q_len > (uint32_t)(UINT32_MAX / 8U)) {
+    if ((key->q_len == 0U) || (key->q_len > DSA_MAX_Q_BYTES) || ((key->q[key->q_len - 1U] & 1U) == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
 
-    x_buf = (uint8_t *)NOXTLS_CALLOC(key->q_len, 1U);
-    if (x_buf == NULL) {
+    c_len = key->q_len + DSA_EXTRA_RANDOM_BYTES;
+    x_buf = (uint8_t *)NOXTLS_CALLOC(c_len, 1U);
+    q_minus_1 = (uint8_t *)NOXTLS_CALLOC(key->q_len, 1U);
+    if ((x_buf == NULL) || (q_minus_1 == NULL)) {
         rc = NOXTLS_RETURN_FAILED;
     } else {
+        /* q - 1 (q is odd: clear the low bit) */
+        noxtls_copy_u8(q_minus_1, (size_t)key->q_len, key->q, (size_t)key->q_len);
+        q_minus_1[key->q_len - 1U] &= 0xFEU;
         rc = drbg_instantiate(&drbg, DRBG_AES256, NULL, 0, NULL, 0, NULL, 0);
         if (rc == NOXTLS_RETURN_SUCCESS) {
-            if (drbg_generate(&drbg, x_buf, key->q_len * 8U, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
+            if (drbg_generate(&drbg, x_buf, c_len * 8U, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
                 rc = NOXTLS_RETURN_FAILED;
             } else {
-                /* Every bignum result is checked: a failed reduction must never leave a zeroed x
-                 * that is then "fixed up" to x = 1 (y = g) and reported as SUCCESS. */
-                rc = noxtls_bn_mod_ct(key->x, x_buf, key->q_len, key->q, key->q_len);
+                /* x = (c mod (q - 1)) + 1 with c of N + 64 bits (FIPS 186-4 B.1.1): uniform in
+                 * [1, q - 1] up to a 2^-64 bias. A failed reduction must not yield a key. */
+                rc = noxtls_bn_mod_ct(key->x, x_buf, c_len, q_minus_1, key->q_len);
             }
             if (rc == NOXTLS_RETURN_SUCCESS) {
-                if (noxtls_bn_is_zero(key->x, key->q_len) != 0) {
-                    key->x[key->q_len - 1U] = 1U;
-                }
+                dsa_increment(key->x, key->q_len);
                 /* y = g^x mod p */
                 rc = noxtls_bn_mod_exp(key->y, key->g, key->x, key->q_len, key->p, key->p_len);
             }
+            (void)noxtls_drbg_uninstantiate(&drbg);
         }
-        (void)noxtls_drbg_uninstantiate(&drbg);
-        NOXTLS_SECURE_FREE(x_buf, (size_t)key->q_len);
     }
+    NOXTLS_SECURE_FREE(x_buf, (size_t)c_len);
+    NOXTLS_SECURE_FREE(q_minus_1, (size_t)key->q_len);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(key->x, (size_t)key->q_len);
         noxtls_secure_zero(key->y, (size_t)key->p_len);
@@ -320,10 +419,22 @@ noxtls_return_t noxtls_dsa_key_free(dsa_key_t *key)
     if (key == NULL) {
         return NOXTLS_RETURN_NULL;
     }
-    if (key->p != NULL) { (void)noxtls_free(key->p); key->p = NULL; }
-    if (key->q != NULL) { (void)noxtls_free(key->q); key->q = NULL; }
-    if (key->g != NULL) { (void)noxtls_free(key->g); key->g = NULL; }
-    if (key->y != NULL) { (void)noxtls_free(key->y); key->y = NULL; }
+    if (key->p != NULL) {
+        (void)noxtls_free(key->p);
+        key->p = NULL;
+    }
+    if (key->q != NULL) {
+        (void)noxtls_free(key->q);
+        key->q = NULL;
+    }
+    if (key->g != NULL) {
+        (void)noxtls_free(key->g);
+        key->g = NULL;
+    }
+    if (key->y != NULL) {
+        (void)noxtls_free(key->y);
+        key->y = NULL;
+    }
     /* x is the private exponent: wipe before releasing (NOXTLS_SECURE_FREE also NULLs it). */
     NOXTLS_SECURE_FREE(key->x, (size_t)key->q_len);
     key->p_len = 0U;
@@ -371,6 +482,7 @@ noxtls_return_t noxtls_dsa_signature_free(dsa_signature_t *sig)
 }
 
 /**
+ * @internal
  * @brief Map a bignum failure to the DSA API contract.
  *
  * Allocation failures are reported as NOXTLS_RETURN_NOT_ENOUGH_MEMORY so callers can
@@ -392,8 +504,30 @@ static noxtls_return_t dsa_bn_error(noxtls_return_t rc)
     return mapped;
 }
 
-/** Extra random bytes drawn for a signing nonce (64 bits, FIPS 186-4 B.2.1). */
-#define DSA_NONCE_EXTRA_BYTES 8U
+/**
+ * @internal
+ * @brief Non-zero when the private key @p x is in [1, q - 1]; both are @p len bytes.
+ *
+ * Constant time in @p x.
+ * @param x X input.
+ * @param q Q input.
+ * @param len Length in bytes or elements.
+ * @return Computed result or status value.
+ */
+static int32_t dsa_private_key_valid(const uint8_t *x, const uint8_t *q, uint32_t len)
+{
+    uint32_t any = 0U;
+    uint32_t borrow = 0U;
+    uint32_t i;
+
+    for (i = len; i > 0U; i -= 1U) {
+        const uint32_t diff = (uint32_t)x[i - 1U] - (uint32_t)q[i - 1U] - borrow;
+
+        any |= (uint32_t)x[i - 1U];
+        borrow = diff >> 31U;
+    }
+    return ((any != 0U) && (borrow != 0U)) ? 1 : 0;
+}
 
 /**
  * @brief Create a DSA signature (r, s) on a noxtls_message using the private key (FIPS 186-4).
@@ -407,6 +541,7 @@ static noxtls_return_t dsa_bn_error(noxtls_return_t rc)
  *
  * @return NOXTLS_RETURN_SUCCESS on success.
  * @return NOXTLS_RETURN_NULL if key, key->x, noxtls_message, or signature is NULL.
+ * @return NOXTLS_RETURN_INVALID_PARAM if key->x is not in [1, q - 1].
  * @return NOXTLS_RETURN_FAILED if lengths are invalid, allocation of the working buffers fails, DRBG fails,
  *         a bignum operation fails, or a signature could not be produced.
  * @return NOXTLS_RETURN_NOT_ENOUGH_MEMORY if a bignum operation runs out of memory.
@@ -452,6 +587,9 @@ noxtls_return_t noxtls_dsa_sign(const dsa_key_t *key, const uint8_t *noxtls_mess
     if ((key->q == NULL) || ((key->q[q_len - 1U] & 1U) == 0U)) {
         return NOXTLS_RETURN_FAILED;
     }
+    if (dsa_private_key_valid(key->x, key->q, q_len) == 0) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
 
     hash = (uint8_t *)NOXTLS_CALLOC(64U, 1U);
     z = (uint8_t *)NOXTLS_CALLOC(q_len, 1U);
@@ -461,7 +599,7 @@ noxtls_return_t noxtls_dsa_sign(const dsa_key_t *key, const uint8_t *noxtls_mess
     rx = (uint8_t *)NOXTLS_CALLOC((size_t)q_len * 2U, 1U);
     z_rx = (uint8_t *)NOXTLS_CALLOC(q_len + 1U, 1U);
     zr_mod = (uint8_t *)NOXTLS_CALLOC(q_len, 1U);
-    random_bytes = (uint8_t *)NOXTLS_CALLOC((size_t)q_len + DSA_NONCE_EXTRA_BYTES, 1U);
+    random_bytes = (uint8_t *)NOXTLS_CALLOC((size_t)q_len + DSA_EXTRA_RANDOM_BYTES, 1U);
     q_minus_1 = (uint8_t *)NOXTLS_CALLOC(q_len, 1U);
     if ((hash == NULL) || (z == NULL) || (k == NULL) || (k_inv == NULL) || (g_k == NULL) || (rx == NULL) ||
         (z_rx == NULL) || (zr_mod == NULL) || (random_bytes == NULL) || (q_minus_1 == NULL)) {
@@ -474,8 +612,7 @@ noxtls_return_t noxtls_dsa_sign(const dsa_key_t *key, const uint8_t *noxtls_mess
         /* z = leftmost min(q_len, hash_len) bytes of hash; if hash_len < q_len, pad with zeros on left */
         if (hash_len >= q_len) {
             noxtls_copy_u8(z, (size_t)q_len, hash, (size_t)q_len);
-        }
-        else {
+        } else {
             noxtls_copy_u8(&z[q_len - hash_len], (size_t)hash_len, hash, (size_t)hash_len);
         }
         /* Reduce z mod q if z >= q (FIPS 186-4: z may be truncated to N bits; we use bytes) */
@@ -504,21 +641,14 @@ noxtls_return_t noxtls_dsa_sign(const dsa_key_t *key, const uint8_t *noxtls_mess
              * on k, k^-1, r*x or z + r*x (CVE-2018-0495 class timing). */
             /* k = (c mod (q - 1)) + 1 with c of N + 64 bits (FIPS 186-4 B.2.1): uniform in
              * [1, q - 1] up to a 2^-64 bias, and no secret-dependent compare or retry. */
-            if (drbg_generate(&drbg, random_bytes, (q_len + DSA_NONCE_EXTRA_BYTES) * 8U, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
+            if (drbg_generate(&drbg, random_bytes, (q_len + DSA_EXTRA_RANDOM_BYTES) * 8U, NULL, 0) != NOXTLS_RETURN_SUCCESS) {
                 step = NOXTLS_RETURN_FAILED;
             }
             if (step == NOXTLS_RETURN_SUCCESS) {
-                step = noxtls_bn_mod_ct(k, random_bytes, q_len + DSA_NONCE_EXTRA_BYTES, q_minus_1, q_len);
+                step = noxtls_bn_mod_ct(k, random_bytes, q_len + DSA_EXTRA_RANDOM_BYTES, q_minus_1, q_len);
             }
             if (step == NOXTLS_RETURN_SUCCESS) {
-                /* k += 1 (k < q - 1, so no carry leaves the buffer) */
-                uint32_t carry = 1U;
-                uint32_t i = 0U;
-                for (i = q_len; i > 0U; i -= 1U) {
-                    uint32_t sum = (uint32_t)k[i - 1U] + carry;
-                    k[i - 1U] = (uint8_t)(sum & 0xFFU);
-                    carry = sum >> 8U;
-                }
+                dsa_increment(k, q_len);
                 /* r = (g^k mod p) mod q; exp k is q-sized, modulus is p. */
                 step = noxtls_bn_mod_exp(g_k, key->g, k, q_len, key->p, p_len);
             }
@@ -603,7 +733,7 @@ noxtls_return_t noxtls_dsa_sign(const dsa_key_t *key, const uint8_t *noxtls_mess
     NOXTLS_SECURE_FREE(rx, (size_t)q_len * 2U);
     NOXTLS_SECURE_FREE(z_rx, (size_t)q_len + 1U);
     NOXTLS_SECURE_FREE(zr_mod, (size_t)q_len);
-    NOXTLS_SECURE_FREE(random_bytes, (size_t)q_len + DSA_NONCE_EXTRA_BYTES);
+    NOXTLS_SECURE_FREE(random_bytes, (size_t)q_len + DSA_EXTRA_RANDOM_BYTES);
     NOXTLS_SECURE_FREE(q_minus_1, (size_t)q_len);
     return rc;
 }
@@ -701,8 +831,7 @@ noxtls_return_t noxtls_dsa_verify(const dsa_key_t *key, const uint8_t *noxtls_me
     if (rc == NOXTLS_RETURN_SUCCESS) {
         if (hash_len >= q_len) {
             noxtls_copy_u8(z, (size_t)q_len, hash, (size_t)q_len);
-        }
-        else {
+        } else {
             noxtls_copy_u8(&z[q_len - hash_len], (size_t)hash_len, hash, (size_t)hash_len);
         }
         if (noxtls_bn_cmp(z, key->q, q_len) >= 0) {

@@ -117,21 +117,19 @@ int main(void)
 noxtls_return_t noxtls_aes_xts_encrypt(const uint8_t *data_key, const uint8_t *tweak_key, const uint8_t *data, uint32_t data_len, const uint8_t *tweak, uint8_t *output, noxtls_aes_type_t type);
 ```
 
-Encrypt one data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
-
-Lengths that are not a multiple of 16 use ciphertext stealing, so the output is always data_len bytes. A data unit is at least 16 bytes. IEEE 1619 limits it to 2^20 blocks; the function does not enforce that limit. The two keys must differ (SP 800-38E, FIPS 140-3 IG C.I): equal keys are rejected with a constant-time comparison.
+Encrypt a data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E). Lengths that are not a multiple of 16 use ciphertext stealing. A data unit must be at least 16 bytes; IEEE 1619 limits it to 2^20 blocks. NIST SP 800-38E requires `data_key` != `tweak_key`. `data` and `output` may be the same buffer.
 
 **Parameters:**
 
-- `data_key` (in): Key1, encrypts the data. One AES key of the size selected by type (16, 24 or 32 bytes). Not retained.
-- `tweak_key` (in): Key2, encrypts the tweak. Same size as data_key and different from it. Not retained.
-- `data` (in): Plaintext data unit, data_len bytes.
-- `data_len` (in): Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
-- `tweak` (in): 16-byte tweak: the data unit (sector) number, little-endian as in IEEE 1619. Must be unique per data unit under one key pair.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place).
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `data_key`: Key1 (encrypts the data), one AES key of size `type`.
+- `tweak_key`: Key2 (encrypts the tweak), one AES key of size `type`.
+- `data`: Input plaintext buffer.
+- `data_len`: Input length in bytes (&gt;= NOXTLS_AES_BLOCK_LENGTH).
+- `tweak`: 128-bit tweak (data unit sequence number, little-endian as in IEEE 1619).
+- `output`: Output ciphertext buffer of `data_len` bytes.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL or data_key equals tweak_key. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure output is zeroed.
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NULL for a NULL key/data/output; NOXTLS_RETURN_INVALID_PARAM for a NULL tweak; NOXTLS_RETURN_INVALID_BLOCK_SIZE when `data_len` &lt; 16; or a key-size / block cipher error (output is zeroed on failure).
 
 ### `noxtls_aes_xts_decrypt`
 
@@ -139,21 +137,7 @@ Lengths that are not a multiple of 16 use ciphertext stealing, so the output is 
 noxtls_return_t noxtls_aes_xts_decrypt(const uint8_t *data_key, const uint8_t *tweak_key, const uint8_t *data, uint32_t data_len, const uint8_t *tweak, uint8_t *output, noxtls_aes_type_t type);
 ```
 
-Decrypt one data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E).
-
-Lengths that are not a multiple of 16 use ciphertext stealing, so the output is always data_len bytes. A data unit is at least 16 bytes. IEEE 1619 limits it to 2^20 blocks; the function does not enforce that limit. The two keys must differ (SP 800-38E, FIPS 140-3 IG C.I): equal keys are rejected with a constant-time comparison. Inverse of noxtls_aes_xts_encrypt.
-
-**Parameters:**
-
-- `data_key` (in): Key1, encrypts the data. One AES key of the size selected by type (16, 24 or 32 bytes). Not retained.
-- `tweak_key` (in): Key2, encrypts the tweak. Same size as data_key and different from it. Not retained.
-- `data` (in): Ciphertext data unit, data_len bytes.
-- `data_len` (in): Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
-- `tweak` (in): 16-byte tweak: the data unit (sector) number, little-endian as in IEEE 1619. Must be unique per data unit under one key pair.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place).
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL or data_key equals tweak_key. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure output is zeroed.
+Decrypt a data unit with XTS-AES (IEEE Std 1619-2007, NIST SP 800-38E). Inverse of noxtls_aes_xts_encrypt(); same parameters and return codes, with `data` holding the ciphertext and `output` receiving the plaintext.
 
 ### `noxtls_aes_encrypt_xts`
 
@@ -161,20 +145,18 @@ Lengths that are not a multiple of 16 use ciphertext stealing, so the output is 
 noxtls_return_t noxtls_aes_encrypt_xts(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Encrypt one data unit with XTS-AES using a single key as both Key1 and Key2.
-
-Equivalent to noxtls_aes_xts_encrypt with the same key in both positions, without the distinct-key check. Reads exactly one AES key of the size selected by type; it does not split a double-length key. Kept for compatibility only: SP 800-38E requires distinct data and tweak keys, so new code should call noxtls_aes_xts_encrypt.
+Encrypt data with AES-XTS using one key as both Key1 and Key2. Equivalent to noxtls_aes_xts_encrypt(key, key, ...). Reads exactly one AES key of size `type`. Kept for compatibility: SP 800-38E (FIPS) requires distinct data and tweak keys, so new code should use noxtls_aes_xts_encrypt().
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Plaintext data unit, data_len bytes.
-- `data_len` (in): Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
-- `iv` (in): 16-byte tweak (data unit number, little-endian).
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place).
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size (used for data and tweak).
+- `data`: Input plaintext buffer.
+- `data_len`: Input length in bytes (at least one block).
+- `iv`: Tweak value of NOXTLS_AES_BLOCK_LENGTH bytes.
+- `output`: Output ciphertext buffer.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure output is zeroed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
 
 ### `noxtls_aes_decrypt_xts`
 
@@ -182,18 +164,16 @@ Equivalent to noxtls_aes_xts_encrypt with the same key in both positions, withou
 noxtls_return_t noxtls_aes_decrypt_xts(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Decrypt one data unit with XTS-AES using a single key as both Key1 and Key2.
-
-Equivalent to noxtls_aes_xts_decrypt with the same key in both positions, without the distinct-key check. Reads exactly one AES key of the size selected by type; it does not split a double-length key. Kept for compatibility only: SP 800-38E requires distinct data and tweak keys, so new code should call noxtls_aes_xts_decrypt.
+Decrypt data with AES-XTS using one key as both Key1 and Key2. Inverse of noxtls_aes_encrypt_xts(); equivalent to noxtls_aes_xts_decrypt(key, key, ...).
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Ciphertext data unit, data_len bytes.
-- `data_len` (in): Data unit length in bytes, at least NOXTLS_AES_BLOCK_LENGTH (16).
-- `iv` (in): 16-byte tweak (data unit number, little-endian).
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place).
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size (used for data and tweak).
+- `data`: Input ciphertext buffer.
+- `data_len`: Input length in bytes (at least one block).
+- `iv`: Tweak value of NOXTLS_AES_BLOCK_LENGTH bytes.
+- `output`: Output plaintext buffer.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if a key, data or output is NULL. NOXTLS_RETURN_INVALID_PARAM if the tweak is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is less than 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. On a block cipher failure output is zeroed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
 

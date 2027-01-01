@@ -43,6 +43,15 @@
 
 /* ---- full subtree pass with node capture ------------------------------- */
 
+/**
+ * @internal
+ * @brief XMSS capture.
+ * @param p P input.
+ * @param cap Cap input.
+ * @param level Level parameter.
+ * @param index Index parameter.
+ * @param node Node input.
+ */
 static void xmss_capture(const xmss_params_t *p, const xmss_capture_t *cap,
                          uint32_t level, uint32_t index, const uint8_t *node)
 {
@@ -58,26 +67,35 @@ static void xmss_capture(const xmss_params_t *p, const xmss_capture_t *cap,
     }
     if(cap->keep != NULL) {
         /* Keep[level] is live while s mod 2^(level+2) is in [2^level, 2^(level+1)). */
-        uint32_t m = s & ((1U << (level + 2U)) - 1U);
-        if((level < (th - 1U)) && (m >= (1U << level)) && (m < (1U << (level + 1U))) && (index == (s >> level))) {
+        uint32_t m = s & (((uint32_t)1U << (level + 2U)) - 1U);
+        if((level < (th - 1U)) && (m >= ((uint32_t)1U << level)) && (m < ((uint32_t)1U << (level + 1U))) && (index == (s >> level))) {
             xmss_copy(&cap->keep[(level >> 1U) * n], node, n);
         }
     }
     if((cap->th_node != NULL) && (level < (th - cap->k))) {
         /* TreeHash_level holds node (base >> level) + 3, base = s rounded down to 2^(level+1). */
-        uint32_t base = s & ~((1U << (level + 1U)) - 1U);
+        uint32_t base = s & ~(((uint32_t)1U << (level + 1U)) - 1U);
         if(index == ((base >> level) + 3U)) {
             xmss_copy(&cap->th_node[level * n], node, n);
         }
     }
     if((cap->retain != NULL) && (level >= (th - cap->k)) && (level <= (th - 2U)) && (th >= 2U)) {
         if(((index & 1U) == 1U) && (index >= 3U)) {
-            uint32_t off = (1U << (th - 1U - level)) - (th - level);
+            uint32_t off = ((uint32_t)1U << (th - 1U - level)) - (th - level);
             xmss_copy(&cap->retain[(off + ((index - 3U) >> 1U)) * n], node, n);
         }
     }
 }
 
+/**
+ * @brief XMSS tree pass.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param cap Cap input.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_tree_pass(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                const xmss_capture_t *cap, uint8_t *root)
 {
@@ -92,7 +110,7 @@ noxtls_return_t xmss_tree_pass(const xmss_hctx_t *hc, uint32_t layer, uint64_t t
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     xmss_adrs_init(adrs, layer, tree, XMSS_ADRS_TYPE_HASHTREE);
-    for(idx = 0U; (idx < (1U << th)) && (rc == NOXTLS_RETURN_SUCCESS); idx += 1U) {
+    for(idx = 0U; (idx < ((uint32_t)1U << th)) && (rc == NOXTLS_RETURN_SUCCESS); idx += 1U) {
         rc = xmss_gen_leaf(hc, layer, tree, idx, &stack[sp * n]);
         levels[sp] = 0U;
         sp += 1U;
@@ -151,11 +169,24 @@ typedef struct
     uint8_t *retain;
 } xmss_bds_tree_t;
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal retain nodes.
+ * @param k K parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_retain_nodes(uint32_t k)
 {
-    return (k == 0U) ? 0U : (((1U << k) - k) - 1U);
+    return (k == 0U) ? 0U : ((((uint32_t)1U << k) - k) - 1U);
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal tree len.
+ * @param p P input.
+ * @param k K parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_tree_len(const xmss_params_t *p, uint32_t k)
 {
     uint32_t th = (uint32_t)p->th;
@@ -165,11 +196,23 @@ static uint32_t xmss_bds_tree_len(const xmss_params_t *p, uint32_t k)
            (((th + 1U) + th + (th >> 1U) + (th - k) + xmss_bds_retain_nodes(k)) * n);
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal hdr len.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_hdr_len(const xmss_params_t *p)
 {
     return XMSS_BDS_HDR_FIXED + (2U * (uint32_t)p->d) + (((uint32_t)p->d - 1U) * (uint32_t)p->n);
 }
 
+/**
+ * @brief XMSS BDS traversal state len.
+ * @param p P input.
+ * @param k K parameter.
+ * @return Computed result or status value.
+ */
 uint32_t xmss_bds_state_len(const xmss_params_t *p, uint32_t k)
 {
     uint32_t th = (uint32_t)p->th;
@@ -180,11 +223,27 @@ uint32_t xmss_bds_state_len(const xmss_params_t *p, uint32_t k)
     return xmss_bds_hdr_len(p) + (((2U * (uint32_t)p->d) - 1U) * xmss_bds_tree_len(p, k));
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal roots.
+ * @param p P input.
+ * @param buf Buf parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static uint8_t *xmss_bds_roots(const xmss_params_t *p, uint8_t *buf)
 {
     return &buf[XMSS_BDS_HDR_FIXED + (2U * (uint32_t)p->d)];
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal view.
+ * @param p P input.
+ * @param k K parameter.
+ * @param buf Buf parameter.
+ * @param slot Slot parameter.
+ * @param v V parameter.
+ */
 static void xmss_bds_view(const xmss_params_t *p, uint32_t k, uint8_t *buf, uint32_t slot, xmss_bds_tree_t *v)
 {
     uint32_t th = (uint32_t)p->th;
@@ -202,28 +261,68 @@ static void xmss_bds_view(const xmss_params_t *p, uint32_t k, uint8_t *buf, uint
     v->retain = &v->th_node[(th - k) * n];
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal slot cur.
+ * @param p P input.
+ * @param buf Buf input.
+ * @param layer Layer parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_slot_cur(const xmss_params_t *p, const uint8_t *buf, uint32_t layer)
 {
     (void)p;
     return (uint32_t)buf[XMSS_BDS_HDR_FIXED + layer];
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal slot next.
+ * @param p P input.
+ * @param buf Buf input.
+ * @param layer Layer parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_slot_next(const xmss_params_t *p, const uint8_t *buf, uint32_t layer)
 {
     return (uint32_t)buf[XMSS_BDS_HDR_FIXED + (uint32_t)p->d + layer];
 }
 
 /* Treehash instance meta accessors. */
+/**
+ * @internal
+ * @brief XMSS BDS traversal th.
+ * @param v V input.
+ * @param j J parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static uint8_t *xmss_bds_th(const xmss_bds_tree_t *v, uint32_t j)
 {
     return &v->th_meta[j * XMSS_BDS_TH_META];
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal th next idx.
+ * @param v V input.
+ * @param j J parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_th_next_idx(const xmss_bds_tree_t *v, uint32_t j)
 {
     return (uint32_t)xmss_load_be(&xmss_bds_th(v, j)[3], 4U);
 }
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal th set.
+ * @param v V input.
+ * @param j J parameter.
+ * @param h H parameter.
+ * @param completed Completed parameter.
+ * @param stackusage Stackusage parameter.
+ * @param next_idx Next idx.
+ */
 static void xmss_bds_th_set(const xmss_bds_tree_t *v, uint32_t j, uint32_t h, uint32_t completed,
                             uint32_t stackusage, uint32_t next_idx)
 {
@@ -236,6 +335,13 @@ static void xmss_bds_th_set(const xmss_bds_tree_t *v, uint32_t j, uint32_t h, ui
 }
 
 /* Reset a tree state to "empty, all treehash instances completed". */
+/**
+ * @internal
+ * @brief XMSS BDS traversal tree reset.
+ * @param p P input.
+ * @param k K parameter.
+ * @param v V input.
+ */
 static void xmss_bds_tree_reset(const xmss_params_t *p, uint32_t k, const xmss_bds_tree_t *v)
 {
     uint32_t j = 0U;
@@ -249,6 +355,14 @@ static void xmss_bds_tree_reset(const xmss_params_t *p, uint32_t k, const xmss_b
 
 /* ---- BDS algorithm (ported from xmss_core_fast.c) ---------------------- */
 
+/**
+ * @internal
+ * @brief XMSS BDS traversal minheight.
+ * @param p P input.
+ * @param v V input.
+ * @param usage Usage parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_bds_minheight(const xmss_params_t *p, const xmss_bds_tree_t *v, uint32_t usage)
 {
     uint32_t r = (uint32_t)p->th;
@@ -264,6 +378,16 @@ static uint32_t xmss_bds_minheight(const xmss_params_t *p, const xmss_bds_tree_t
 }
 
 /* One leaf of treehash instance j (its nodes are on top of the shared stack). */
+/**
+ * @internal
+ * @brief XMSS BDS traversal th update.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param j J parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_th_update(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                           const xmss_bds_tree_t *v, uint32_t j)
 {
@@ -311,6 +435,17 @@ static noxtls_return_t xmss_bds_th_update(const xmss_hctx_t *hc, uint32_t layer,
 }
 
 /* Spend up to `updates` leaf computations on the neediest instances; returns the unused budget. */
+/**
+ * @internal
+ * @brief XMSS BDS traversal th updates.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @param updates Updates parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_th_updates(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                            const xmss_bds_tree_t *v, uint32_t k, uint32_t *updates)
 {
@@ -354,6 +489,17 @@ static noxtls_return_t xmss_bds_th_updates(const xmss_hctx_t *hc, uint32_t layer
 /*
  * Auth path for leaf_idx + 1 from the state for leaf_idx (BDS round,
  * Algorithm 4.6 of Buchmann/Dahmen/Szydlo with Keep compressed to th/2 slots).
+ */
+/**
+ * @internal
+ * @brief XMSS BDS traversal round.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @param leaf_idx Leaf idx.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t xmss_bds_round(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                       const xmss_bds_tree_t *v, uint32_t k, uint32_t leaf_idx)
@@ -399,14 +545,14 @@ static noxtls_return_t xmss_bds_round(const xmss_hctx_t *hc, uint32_t layer, uin
                     xmss_copy(&v->auth[i * n], &v->th_node[i * n], n);
                 }
             } else {
-                uint32_t off = (1U << (th - 1U - i)) - (th - i);
+                uint32_t off = ((uint32_t)1U << (th - 1U - i)) - (th - i);
                 uint32_t row = ((leaf_idx >> i) - 1U) >> 1U;
                 xmss_copy(&v->auth[i * n], &v->retain[(off + row) * n], n);
             }
         }
         for(i = 0U; (i < tau) && (i < (th - k)); i += 1U) {
-            uint32_t start = leaf_idx + 1U + (3U << i);
-            if(start < (1U << th)) {
+            uint32_t start = leaf_idx + 1U + ((uint32_t)3U << i);
+            if(start < ((uint32_t)1U << th)) {
                 xmss_bds_th_set(v, i, i, 0U, 0U, start);
             }
         }
@@ -415,6 +561,17 @@ static noxtls_return_t xmss_bds_round(const xmss_hctx_t *hc, uint32_t layer, uin
 }
 
 /* Add the next leaf of an incrementally built (next) tree; *done = 1 once complete. */
+/**
+ * @internal
+ * @brief XMSS BDS traversal build step.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @param done Done parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_build_step(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                            const xmss_bds_tree_t *v, uint32_t k, uint32_t *done)
 {
@@ -428,7 +585,7 @@ static noxtls_return_t xmss_bds_build_step(const xmss_hctx_t *hc, uint32_t layer
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     *done = 0U;
-    if(idx >= (1U << th)) {
+    if(idx >= ((uint32_t)1U << th)) {
         *done = 1U;
         return NOXTLS_RETURN_SUCCESS;
     }
@@ -463,13 +620,25 @@ static noxtls_return_t xmss_bds_build_step(const xmss_hctx_t *hc, uint32_t layer
     }
     v->meta[0] = (uint8_t)off;
     xmss_store_be(v->next_leaf, 4U, (uint64_t)idx + 1U);
-    if((idx + 1U) == (1U << th)) {
+    if((idx + 1U) == ((uint32_t)1U << th)) {
         *done = 1U;
     }
     return rc;
 }
 
 /* Canonical state of one tree ready to sign leaf s; returns its root. */
+/**
+ * @internal
+ * @brief XMSS BDS traversal tree init.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @param s S parameter.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_tree_init(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                           const xmss_bds_tree_t *v, uint32_t k, uint32_t s, uint8_t *root)
 {
@@ -486,6 +655,16 @@ static noxtls_return_t xmss_bds_tree_init(const xmss_hctx_t *hc, uint32_t layer,
 }
 
 /* Complete next tree (as if built leaf by leaf); its root is left in stack[0]. */
+/**
+ * @internal
+ * @brief XMSS BDS traversal next init.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_next_init(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                           const xmss_bds_tree_t *v, uint32_t k)
 {
@@ -499,6 +678,16 @@ static noxtls_return_t xmss_bds_next_init(const xmss_hctx_t *hc, uint32_t layer,
     return rc;
 }
 
+/**
+ * @brief XMSS BDS traversal init.
+ * @param hc Hc input.
+ * @param buf Buf parameter.
+ * @param buf_len Buf len in bytes.
+ * @param k K parameter.
+ * @param idx Idx parameter.
+ * @param top_root Top root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_bds_init(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t k, uint64_t idx,
                               uint8_t *top_root)
 {
@@ -506,7 +695,7 @@ noxtls_return_t xmss_bds_init(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_
     uint32_t th = (uint32_t)p->th;
     uint32_t d = (uint32_t)p->d;
     uint32_t n = (uint32_t)p->n;
-    uint32_t mask = (1U << th) - 1U;
+    uint32_t mask = ((uint32_t)1U << th) - 1U;
     uint8_t root[NOXTLS_XMSS_MAX_N];
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -562,6 +751,17 @@ noxtls_return_t xmss_bds_init(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_
 }
 
 /* Check that buf holds a valid state for this key, expected_k, buffer size, and index (NX-B25). */
+/**
+ * @internal
+ * @brief XMSS BDS traversal check.
+ * @param p P input.
+ * @param buf Buf input.
+ * @param buf_len Buf len in bytes.
+ * @param expected_k Expected k parameter.
+ * @param idx Idx parameter.
+ * @param k K parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_check(const xmss_params_t *p, const uint8_t *buf, uint32_t buf_len,
                                       uint32_t expected_k, uint64_t idx, uint32_t *k)
 {
@@ -591,6 +791,14 @@ static noxtls_return_t xmss_bds_check(const xmss_params_t *p, const uint8_t *buf
 }
 
 /* Bounds of every index-like field of every tree state (the buffer is caller memory). */
+/**
+ * @internal
+ * @brief XMSS BDS traversal check trees.
+ * @param p P input.
+ * @param buf Buf parameter.
+ * @param k K parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_check_trees(const xmss_params_t *p, uint8_t *buf, uint32_t k)
 {
     uint32_t th = (uint32_t)p->th;
@@ -611,7 +819,7 @@ static noxtls_return_t xmss_bds_check_trees(const xmss_params_t *p, uint8_t *buf
         for(j = 0U; j < (th - k); j += 1U) {
             const uint8_t *m = xmss_bds_th(&v, j);
             if(((uint32_t)m[0] != j) || ((uint32_t)m[1] > 1U) || ((uint32_t)m[2] > (uint32_t)v.meta[0]) ||
-               (xmss_bds_th_next_idx(&v, j) >= (1U << th))) {
+               (xmss_bds_th_next_idx(&v, j) >= ((uint32_t)1U << th))) {
                 return NOXTLS_RETURN_BAD_DATA;
             }
         }
@@ -619,6 +827,18 @@ static noxtls_return_t xmss_bds_check_trees(const xmss_params_t *p, uint8_t *buf
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS BDS traversal get.
+ * @param hc Hc input.
+ * @param buf Buf parameter.
+ * @param buf_len Buf len in bytes.
+ * @param expected_k Expected k parameter.
+ * @param layer Layer parameter.
+ * @param idx Idx parameter.
+ * @param auth Auth parameter.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
                              uint32_t layer, uint64_t idx, uint8_t *auth, uint8_t *root)
 {
@@ -642,6 +862,16 @@ noxtls_return_t xmss_bds_get(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_l
 }
 
 /* Finish the next tree of a layer synchronously (only if the schedule fell behind). */
+/**
+ * @internal
+ * @brief XMSS BDS traversal finish next.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param v V input.
+ * @param k K parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_bds_finish_next(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree,
                                             const xmss_bds_tree_t *v, uint32_t k)
 {
@@ -654,6 +884,15 @@ static noxtls_return_t xmss_bds_finish_next(const xmss_hctx_t *hc, uint32_t laye
     return rc;
 }
 
+/**
+ * @brief XMSS BDS traversal advance.
+ * @param hc Hc input.
+ * @param buf Buf parameter.
+ * @param buf_len Buf len in bytes.
+ * @param expected_k Expected k parameter.
+ * @param idx Idx parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_bds_advance(const xmss_hctx_t *hc, uint8_t *buf, uint32_t buf_len, uint32_t expected_k,
                                  uint64_t idx)
 {

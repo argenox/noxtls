@@ -62,6 +62,12 @@ static volatile uint8_t s_noxtls_stm32wb_held[NOXTLS_STM32WB_RES_COUNT];
 /** Lock counters. */
 static noxtls_stm32wb_lock_stats_t s_noxtls_stm32wb_lock_stats;
 
+/**
+ * @brief Stm32wb sw try claim.
+ * @internal
+ * @param res Parameter res.
+ * @return Operation result or status value.
+ */
 static uint8_t noxtls_stm32wb_sw_try_claim(noxtls_stm32wb_res_t res)
 {
 #if defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_8M_MAIN__)
@@ -88,6 +94,12 @@ static uint8_t noxtls_stm32wb_sw_try_claim(noxtls_stm32wb_res_t res)
 #endif
 }
 
+/**
+ * @brief Stm32wb sw release claim.
+ * @internal
+ * @param res Parameter res.
+ * @return Operation result or status value.
+ */
 static uint8_t noxtls_stm32wb_sw_release_claim(noxtls_stm32wb_res_t res)
 {
 #if defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_8M_MAIN__)
@@ -141,6 +153,11 @@ static uint32_t noxtls_stm32wb_hsem_try_take(uint32_t sem)
     return taken;
 }
 
+/**
+ * @brief Stm32wb lock.
+ * @param res Parameter res.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_lock(noxtls_stm32wb_res_t res)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -169,6 +186,10 @@ noxtls_return_t noxtls_stm32wb_lock(noxtls_stm32wb_res_t res)
     return rc;
 }
 
+/**
+ * @brief Stm32wb unlock.
+ * @param res Parameter res.
+ */
 void noxtls_stm32wb_unlock(noxtls_stm32wb_res_t res)
 {
     uint32_t sem;
@@ -190,6 +211,10 @@ void noxtls_stm32wb_unlock(noxtls_stm32wb_res_t res)
     }
 }
 
+/**
+ * @brief Stm32wb lock stats.
+ * @return Operation result or status value.
+ */
 const noxtls_stm32wb_lock_stats_t *noxtls_stm32wb_lock_stats(void)
 {
     return &s_noxtls_stm32wb_lock_stats;

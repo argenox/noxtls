@@ -109,6 +109,22 @@ noxtls_return_t noxtls_nrf54_aes_crypt_keyref(noxtls_nrf54_aes_mode_t mode, uint
                                               uint32_t len);
 
 /**
+ * @brief Compute one-shot AES-CMAC (RFC 4493 / NIST SP 800-38B) on CRACEN BA411.
+ *
+ * @param[in]  key     AES key.
+ * @param[in]  key_len 16, 24 or 32.
+ * @param[in]  msg     Message bytes (may be NULL when @p msg_len is 0).
+ * @param[in]  msg_len Message bytes.
+ * @param[out] mac     16-byte MAC output.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_KEY_SIZE,
+ *         NOXTLS_RETURN_NOT_SUPPORTED (use software), NOXTLS_RETURN_FAILED or
+ *         NOXTLS_RETURN_TIMEOUT.
+ */
+noxtls_return_t noxtls_nrf54_aes_cmac(const uint8_t *key, uint32_t key_len, const uint8_t *msg,
+                                      uint32_t msg_len, uint8_t *mac);
+
+/**
  * @brief Whether the engine supports a key size (after the first acquire; 1 before it).
  *
  * @param[in] key_len 16, 24 or 32.
