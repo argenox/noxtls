@@ -32,6 +32,8 @@ if(NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256)
         # EFR32xG2x Secure Engine: SHA-224/256 and SHA-384/512 block ports (added once below).
     elseif(NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL)
         # ESP32-S31 SHA engine: SHA-256 and SHA-512 block ports (added once below).
+    elseif(NOXTLS_CFG_FEATURE_CC31X_DMA_ACCEL)
+        # Nordic CryptoCell-310/312 bulk DMA: SHA-224/256 block port (added once below).
     else()
         if(NOXTLS_CFG_FEATURE_NOXV_HW_ACCEL)
             list(APPEND NOXTLS_HASH_SOURCES sha256/noxtls_sha256_accel_noxv_port.c)
@@ -54,7 +56,8 @@ if(NOXTLS_CFG_FEATURE_SHA384 OR NOXTLS_CFG_FEATURE_SHA512)
     endif()
 endif()
 if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL AND NOT ESP_PLATFORM AND
-   (NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256 OR NOXTLS_CFG_FEATURE_SHA384 OR NOXTLS_CFG_FEATURE_SHA512))
+   (NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256 OR NOXTLS_CFG_FEATURE_SHA384 OR
+    NOXTLS_CFG_FEATURE_SHA512 OR NOXTLS_CFG_FEATURE_SHA3))
     include(${NOXTLS_LIB_ROOT}/vendor/nordic/nrf54x/noxtls_nrf54_sources.cmake)
     list(APPEND NOXTLS_HASH_SOURCES ${NOXTLS_NRF54_PORT_HASH_SOURCES})
     set(_noxtls_hash_nrf54 ON)
@@ -71,6 +74,12 @@ if(NOXTLS_CFG_FEATURE_ESP32S31_HW_ACCEL AND NOT ESP_PLATFORM AND
     list(APPEND NOXTLS_HASH_SOURCES ${NOXTLS_ESP32S31_PORT_HASH_SOURCES})
     set(_noxtls_hash_esp32s31 ON)
 endif()
+if(NOXTLS_CFG_FEATURE_CC31X_DMA_ACCEL AND NOT ESP_PLATFORM AND
+   (NOXTLS_CFG_FEATURE_SHA224 OR NOXTLS_CFG_FEATURE_SHA256))
+    include(${NOXTLS_LIB_ROOT}/vendor/nordic/cc31x/noxtls_cc31x_sources.cmake)
+    list(APPEND NOXTLS_HASH_SOURCES ${NOXTLS_CC31X_PORT_HASH_SOURCES})
+    set(_noxtls_hash_cc31x ON)
+endif()
 if(NOXTLS_CFG_FEATURE_SHA3)
     list(APPEND NOXTLS_HASH_SOURCES sha3/noxtls_sha3.c)
 endif()
@@ -81,12 +90,22 @@ if(NOXTLS_CFG_FEATURE_BLAKE2)
     list(APPEND NOXTLS_HASH_SOURCES blake2/noxtls_blake2.c)
 endif()
 
+if(NOXTLS_CFG_FEATURE_SP800_185)
+    list(APPEND NOXTLS_HASH_SOURCES sha3/noxtls_sp800_185.c)
+endif()
+if(NOXTLS_CFG_FEATURE_SM3)
+    list(APPEND NOXTLS_HASH_SOURCES sm3/noxtls_sm3.c)
+endif()
+if(NOXTLS_CFG_FEATURE_BLAKE3)
+    list(APPEND NOXTLS_HASH_SOURCES blake3/noxtls_blake3.c)
+endif()
+
 list(APPEND NOXTLS_HASH_SOURCES noxtls_hash_api_refs.c)
 add_library(noxtls_hash STATIC ${NOXTLS_HASH_SOURCES})
 nox_noxtls_enable_sections("noxtls_hash")
 
 # Use CURRENT_SOURCE_DIR so this works when mdigest is built as a subdirectory (e.g. from ut/)
-target_include_directories(noxtls_hash PUBLIC
+target_include_directories(noxtls_hash BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/md4
@@ -97,6 +116,8 @@ target_include_directories(noxtls_hash PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/sha3
     ${CMAKE_CURRENT_SOURCE_DIR}/ripemd160
     ${CMAKE_CURRENT_SOURCE_DIR}/blake2
+    ${CMAKE_CURRENT_SOURCE_DIR}/blake3
+    ${CMAKE_CURRENT_SOURCE_DIR}/sm3
 )
 
 target_link_libraries(noxtls_hash
@@ -110,6 +131,9 @@ if(_noxtls_hash_efr32)
 endif()
 if(_noxtls_hash_esp32s31)
     target_include_directories(noxtls_hash PRIVATE ${NOXTLS_ESP32S31_DRIVER_INCLUDES})
+endif()
+if(_noxtls_hash_cc31x)
+    target_link_libraries(noxtls_hash noxtls_cc31x)
 endif()
 
 if(MSVC)

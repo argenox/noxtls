@@ -32,31 +32,15 @@ endif()
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${LIB_ROOT}
+    ${NOXTLS_LIB_ROOT}
+    ${NOXTLS_LIB_ROOT}/common
+    ${NOXTLS_LIB_ROOT}/pkc
+    ${NOXTLS_LIB_ROOT}/pkc/rsa
+    ${NOXTLS_LIB_ROOT}/drbg
+    ${NOXTLS_LIB_ROOT}/mdigest
+    ${NOXTLS_LIB_ROOT}/encryption
     ${LIB_ROOT}/utility
 )
-
-# If building standalone, build libraries inline
-if(BUILDING_STANDALONE)
-    # Common library
-    add_library(noxtls_common STATIC
-        ${NOXTLS_LIB_ROOT}/common/string_common.c
-    )
-    
-    # Utility library
-    add_library(noxtls_utility STATIC
-        ${LIB_ROOT}/utility/utility.c
-        ${LIB_ROOT}/utility/base64.c
-    )
-    
-    # Certificates library
-    add_library(noxtls_certificates STATIC
-        ${NOXTLS_LIB_ROOT}/certs/asn1.c
-        ${NOXTLS_LIB_ROOT}/certs/certificates.c
-        ${NOXTLS_LIB_ROOT}/certs/oids.c
-    )
-    
-    target_link_libraries(noxtls_certificates noxtls_utility)
-endif()
 
 # Prime application
 add_executable(prime
@@ -76,6 +60,22 @@ endif()
 
 target_link_libraries(prime
     noxtls_common
-    noxtls_utility
-    noxtls_certificates
 )
+if(TARGET noxtls_pkc)
+    target_link_libraries(prime noxtls_pkc)
+endif()
+if(TARGET noxtls_drbg)
+    target_link_libraries(prime noxtls_drbg)
+endif()
+if(TARGET noxtls_hash)
+    target_link_libraries(prime noxtls_hash)
+endif()
+if(TARGET noxtls_encryption)
+    target_link_libraries(prime noxtls_encryption)
+endif()
+if(TARGET noxtls_mac)
+    target_link_libraries(prime noxtls_mac)
+endif()
+if(TARGET noxtls_utility)
+    target_link_libraries(prime noxtls_utility)
+endif()

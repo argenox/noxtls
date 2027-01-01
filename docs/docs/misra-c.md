@@ -1,6 +1,7 @@
 ---
+sidebar_position: 2
 title: MISRA C:2025
-description: "NoxTLS and MISRA C:2025: target standard, recorded analysis status, coding conventions, how to verify your own configuration, and integration guidance for safety-related projects."
+description: "NoxTLS and MISRA C:2025: target standard, 0.5.50 CodeNox / Cppcheck / Clang-Tidy analysis status, coding conventions, Dir 4.3 deviations, and integration guidance for safety-related, automotive, and industrial projects."
 keywords:
   - noxtls
   - misra c
@@ -14,28 +15,64 @@ keywords:
 
 # MISRA C:2025
 
-:::info Introduced in NoxTLS 0.3.0
-NoxTLS 0.3.0 was the first release built against MISRA C:2025, and later releases including 0.4.0 keep the same conventions. The MISRA work fixed Mandatory and Required findings in the code itself, with no suppressions or blanket exemptions. It changed types, bounded copies, control flow, and how the library uses the C standard library. This page covers what was done, what the recorded analysis shows, what changes for you, and how to check the result in your own configuration.
+:::info MISRA C:2025 & Static Analysis in NoxTLS 0.5.50
+NoxTLS has been checked against **MISRA C:2025** since 0.3.0 and continuously gated with **CodeNox 0.2.1** since 0.3.15. In **NoxTLS 0.5.50** (155 Arm Cortex-M4 translation units, all post-quantum features enabled), the CodeNox gate passes with **exit 0**, **0 conclusive Mandatory findings**, and only **17 conclusive Required findings** in the default host-capable build (down from 224 in 0.5.0 - **207 fewer, −92.4%**), consisting solely of 11 host file-I/O calls behind `NOXTLS_HAVE_FILE_IO` and 3 heap-allocator wrappers (`malloc`/`realloc`/`free`). All 153 other translation units have **0 conclusive Mandatory and 0 conclusive Required findings**, and heap-free, stdio-free embedded builds (`-DNOXTLS_CONFIG_STATIC_MEMORY=1 -DNOXTLS_HAVE_FILE_IO=0`) reach **0** across all 155 TUs.
 :::
 
 ## At a glance
 
-| Topic | 0.3.0 |
+| Topic | 0.5.50 Status |
 |---|---|
 | Target guideline set | MISRA C:2025 |
-| How findings were resolved | Code changes. The MISRA clean-up used no exemptions. |
-| Mandatory findings | 0 in every recorded library scan (see [Analysis status](#analysis-status)) |
-| Required findings | 0 after the MISRA clean-up. After the upstream 0.2.72 integration, 24 remain with draft technical dispositions awaiting project sign-off. |
-| Advisory findings | Not claimed. 2174 were reported in the most recent recorded scan. |
+| Automated analyzer | CodeNox `0.2.1` (`scripts/misra/run_codenox.py`), Arm Cortex-M4 (`arm-gnu` 14.2, `-std=gnu99`, all PQ enabled, **155 TUs**) |
+| Gate status | **PASS (exit 0)** - 0 conclusive Mandatory or Required regressions vs `misra/misra-baseline.json` |
+| Mandatory findings | **0 conclusive** (59 inconclusive - all manually reviewed in `misra/analysis-notes.md`) |
+| Required findings | **17 conclusive** in default host-capable M4 build (down from 224 in 0.5.0 - **207 fewer / −92.4%**; **0** with `NOXTLS_CONFIG_STATIC_MEMORY=1` & `NOXTLS_HAVE_FILE_IO=0`; 1,081 inconclusive) |
+| Advisory findings | Not claimed (4,929 reported: 2,249 conclusive, 2,680 inconclusive) |
+| Dir 4.3 ASM deviations | Documented deviation records in `misra/analysis-notes.md` for all Thumb-2 / DSP assembly kernels and CT barriers |
+| General static analysis | Cppcheck (`--check-level=exhaustive --error-exitcode=1`): **exit 0** across all 3 matrices (0 new suppressions); Clang-Tidy: **0 `clang-analyzer-*`**, **0 errors** |
 | Certification | None. NoxTLS is not certified or qualified under ISO 26262, IEC 61508, or any other functional-safety standard. |
-| Library allocator rule | Raw `malloc`/`calloc`/`realloc`/`free` are allowed only in the allocator implementation. A test enforces this. |
+| Library allocator rule | Raw `malloc`/`calloc`/`realloc`/`free` are allowed only in the allocator implementation (`scripts/check_allocator_policy.py` PASS). |
 | Host stdio | Optional. `NOXTLS_HAVE_FILE_IO=0` compiles out the library's file I/O (`fopen`/`fread`/`fwrite` helpers). Debug printing compiles to a no-op unless you opt in. |
 
 ## Analysis status
 
+### 0.5.50 (CodeNox 0.2.1, Cppcheck exhaustive, Clang-Tidy)
+
+`scripts/misra/run_codenox.py` scans every library source in an Arm Cortex-M4 build (`arm-gnu` 14.2, `-std=gnu99`, all post-quantum features enabled, **155 translation units**). Each commercial release package includes the resulting report (`misra-report.md`, `misra-summary.json`, and `misra/analysis-notes.md`).
+
+| Category | 0.5.0 Baseline (CodeNox 0.2.1) | 0.5.50 Final (155 TUs, CodeNox 0.2.1) | Conclusive (0.5.50) | Inconclusive (0.5.50) | Gate Delta (Conclusive) |
+|---|---:|---:|---:|---:|---|
+| **Mandatory** | 34 (0 conclusive) | **59** | **0** | 59 | **0 regressions** |
+| **Required** | 969 (224 conclusive) | **1,098** | **17** | 1,081 | **−207 (−92.4%, 0 regressions)** |
+| **Advisory** | 4,349 | **4,929** | 2,249 | 2,680 | Not gated |
+| **Total** | 5,352 | **6,086** | 2,266 | 3,820 | **PASS (exit 0)** |
+
+How to read the 0.5.50 results:
+
+- **Mandatory (0 conclusive, 59 inconclusive):** All 59 findings are *inconclusive* (34 baselined + 25 net new Rule 21.18 size-check findings from word-wise `memcpy()` and in-place `memset()` optimizations). Every finding has a manual review entry in `misra/analysis-notes.md`; none is a defect.
+- **Required (17 conclusive, 1,081 inconclusive):** Conclusive Required findings dropped by **207** from 0.5.0 (`224 to 17`, **−92.4%**). All 153 cryptography, TLS, DTLS, X.509, CMS, PKCS#12, PKC, PQC (including iterative Falcon sampling), DRBG, and utility-logic translation units report **0 conclusive Required findings**. The only 17 remaining entries in the default host-capable M4 profile are:
+  - `utility/utility.c`: **11× Rule 21.6** (the host file-I/O calls `fopen`/`fseek`/`ftell`/`fread`/`fwrite`/`fflush`/`ferror`/`fclose`, strictly gated behind `#if NOXTLS_HAVE_FILE_IO` - **0** when `-DNOXTLS_HAVE_FILE_IO=0`).
+  - `noxtls-lib/common/noxtls_memory.c`: **3× Rule 21.3 + 3× Dir 4.12** (three single-call wrappers for `malloc`/`realloc`/`free` in the default heap allocator - **0** when `-DNOXTLS_CONFIG_STATIC_MEMORY=1` or `-DNOXTLS_USE_STATIC_BUFFERS=1`).
+  - Inconclusive Required entries are primarily array-parameter (Rule 17.5) and shift-range (Rule 12.2) checks in the dedicated P-256/P-384 and PQC fast paths, plus encapsulated Dir 4.3 assembly documented below.
+- **Dir 4.3 assembly deviation records (`misra/analysis-notes.md`):** All Thumb-2 / DSP inline and naked assembly kernels are isolated in dedicated functions with complete portable C fallbacks beside them and carry formal Dir 4.3 deviation records:
+  - `DEV-DIR4.3-FALCON-01`: Empty CT value barriers (`falcon_ct_barrier_u64`/`u32`)
+  - `DEV-DIR4.3-P384-01`: Thumb-2 carry-chain and UMAAL Montgomery kernels in `noxtls_ecc_p384_fast.h`
+  - `DEV-DIR4.3-P256-01`: Thumb-2 carry-chain and UMAAL Montgomery kernels in `noxtls_ecc_p256_fast.h`
+  - `DEV-DIR4.3-BN-01`: UMAAL and 4-row block Montgomery kernels in `noxtls_bignum.c`
+  - `DEV-DIR4.3-MLDSA-01`: CT barriers and Thumb-2 NTT / SMLAL dot-product kernels in ML-DSA
+  - `DEV-DIR4.3-MLKEM-01`: Register-opacity helper and Thumb-2 DSP packed 2×16-bit NTT / basemul kernels in ML-KEM
+  - `DEV-DIR4.3-CHACHA-POLY-01`: Thumb-2 delayed-rotate ChaCha20 and UMAAL Poly1305 cores
+  - `DEV-DIR4.3-THUMB2-01`: Generated Thumb-2 cores for AES, SHA-256, SHA-512, and SHA-3 (Keccak)
+  - `DEV-DIR4.3-CURVE25519-01`: ARMv7E-M packed field arithmetic assembly in X25519 and Ed25519
+- **General static analysis (0.5.50):**
+  - **Cppcheck** (`--check-level=exhaustive --error-exitcode=1`, 0 new suppressions): **exit 0** across all three configurations - default (`136/136` files), full PQ + PSA + AES-NI (`170/170` files), and ESP32-S31 HW accelerator port (`3/3` files).
+  - **Clang-Tidy**: **0 `clang-analyzer-*` findings**, **0 errors**.
+- **Not a compliance claim:** Automated scans and deviation records are evidence for a project MISRA assessment, not a standalone compliance certificate.
+
 ### 0.3.15 (CodeNox scan)
 
-From 0.3.15 on, MISRA C:2025 analysis is part of the regular checks. `scripts/misra/run_codenox.py` runs the CodeNox analyzer over every library source in an Arm Cortex-M4 build (arm-gnu 14.2, `-std=gnu99`, all post-quantum features enabled, 119 translation units). Each `noxtls-oem` release package includes the resulting report. See `misra/README.md` in the repository.
+From 0.3.15 on, MISRA C:2025 analysis is part of the regular checks. `scripts/misra/run_codenox.py` runs the CodeNox analyzer over every library source in an Arm Cortex-M4 build (arm-gnu 14.2, `-std=gnu99`, all post-quantum features enabled, 119 translation units). Each commercial release package includes the resulting report. See `misra/README.md` in the repository.
 
 | Category | Findings | Of which inconclusive |
 |---|---:|---:|
@@ -157,7 +194,7 @@ On GCC and Clang they use `__attribute__((used))` and `__typeof__`. Other compil
 You will see these patterns in the source. Behavior is unchanged.
 
 - Explicit comparisons (`!= 0U`) instead of implicit truth tests.
-- A final `else` on `if ... else if` chains (Rule 15.7).
+- A final `else` on `if … else if` chains (Rule 15.7).
 - Shift counts bounded by construction (Rule 12.2).
 - An iterative ASN.1 TLV walk instead of recursion (Rule 17.2).
 - String literals replaced by explicit `uint8_t` arrays where the bytes are used as data (Rule 7.4).
@@ -194,7 +231,7 @@ cmake --build build-misra
 
 With CodeNox installed, `python scripts/misra/run_codenox.py --out-dir build/misra` does all of this for the Cortex-M4 reference configuration. Pass `--cmake-arg -D<option>=<value>` to analyze your own feature set.
 
-Add your own feature knobs (see the [Configuration guide](./configuration-guide.md)) and, for static-pool builds, `NOXTLS_USE_STATIC_BUFFERS=1` in your configuration header. Run the analysis on both the private-state default and `NOXTLS_ECC_SHARED_SCRATCH` if you enable it.
+Add your own feature knobs (see the [Configuration guide](./configuration-guide.md)) and, for static-pool builds, `NOXTLS_USE_STATIC_BUFFERS=1` in your configuration header. Run the analysis on both the private-state default and any shared-state options you enable (`NOXTLS_HMAC_SHA256_SHARED_STATE`, `NOXTLS_ECC_SHARED_SCRATCH`).
 
 ### 3. Functional regression
 
@@ -216,7 +253,7 @@ The repository also runs general static analysis in CI (`.github/workflows/stati
   - `NOXTLS_HAVE_FILE_IO=0` and `NOXTLS_DEBUG_PRINTF_STDIO=OFF`
   - `NOXTLS_USE_STATIC_BUFFERS=1` with a sized pool (see [Memory usage](./memory-usage.md))
   - a `balanced` or `constant_time_strict` [side-channel profile](./configuration-guide.md#side-channel-profiles)
-- **Keep per-context crypto state** (the default). Turn on `NOXTLS_ECC_SHARED_SCRATCH` only if you serialize all access, including from interrupts. `NOXTLS_HMAC_SHA256_SHARED_STATE` is deprecated and has no effect. See [Concurrent crypto scratch storage](./memory-usage.md#concurrent-crypto-scratch-storage).
+- **Keep per-context crypto state** (the default). Turn on `NOXTLS_HMAC_SHA256_SHARED_STATE` or `NOXTLS_ECC_SHARED_SCRATCH` only if you serialize all access, including from interrupts. See [Concurrent crypto scratch storage](./memory-usage.md#concurrent-crypto-scratch-storage).
 - **Review hardware backends separately.** Ports under `noxtls-lib/vendor/` and the accelerator callback ports interface with vendor registers and SDKs. Where they need inline assembly, the source records it as a Dir 4.3 deviation (for example the nRF54 CRACEN backend). Vendor SDK code is outside NoxTLS's scope.
 - **Check your own call sites.** Calling the `uint8_t` text APIs with string literals needs a cast. Handle it under your project's MISRA policy (or keep identifiers in `uint8_t` arrays), and record any deviations in your own deviation log.
 - **Plan for the formal compliance statement.** A MISRA compliance claim for your product also needs a guideline enforcement plan, a guideline re-categorization plan, and deviation records (see *MISRA Compliance:2020*). NoxTLS supplies the library-side input to these, not the finished claim.
@@ -231,4 +268,4 @@ The repository also runs general static analysis in CI (`.github/workflows/stati
 | `noxtls_debug_printf()` is a no-op by default | Configure with `-DNOXTLS_DEBUG_PRINTF_STDIO=ON` for host debugging. |
 | File helpers can be compiled out | With `NOXTLS_HAVE_FILE_IO=0`, load certificates and keys from memory. |
 
-See the [0.3.0 release notes](./release-notes.md) for the full list of changes in this release.
+See the [Release Notes](./release-notes.md) for the full list of changes in the current release.

@@ -163,6 +163,12 @@ typedef struct
 /* Byte helpers                                                             */
 /* ======================================================================== */
 
+/**
+ * @internal
+ * @brief LMS put32.
+ * @param p P parameter.
+ * @param v V parameter.
+ */
 static void lms_put32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v >> 24U);
@@ -171,23 +177,47 @@ static void lms_put32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
+/**
+ * @internal
+ * @brief LMS put16.
+ * @param p P parameter.
+ * @param v V parameter.
+ */
 static void lms_put16(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v >> 8U);
     p[1] = (uint8_t)v;
 }
 
+/**
+ * @internal
+ * @brief LMS get32.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_get32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) | ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
 }
 
+/**
+ * @internal
+ * @brief LMS put64.
+ * @param p P parameter.
+ * @param v V parameter.
+ */
 static void lms_put64(uint8_t *p, uint64_t v)
 {
     lms_put32(p, (uint32_t)(v >> 32U));
     lms_put32(&p[4], (uint32_t)v);
 }
 
+/**
+ * @internal
+ * @brief LMS get64.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint64_t lms_get64(const uint8_t *p)
 {
     return ((uint64_t)lms_get32(p) << 32U) | (uint64_t)lms_get32(&p[4]);
@@ -198,7 +228,10 @@ static uint64_t lms_get64(const uint8_t *p)
 /* ======================================================================== */
 
 /**
+ * @internal
  * @brief Resolve an LMS typecode (RFC 8554 Table 2, SP 800-208 Table 3).
+ * @param type Type parameter.
+ * @param out Output buffer or value.
  * @return 1 if supported, 0 otherwise.
  */
 static uint32_t lms_tree_param(uint32_t type, lms_tree_param_t *out)
@@ -223,7 +256,10 @@ static uint32_t lms_tree_param(uint32_t type, lms_tree_param_t *out)
 }
 
 /**
+ * @internal
  * @brief Resolve an LM-OTS typecode (RFC 8554 Table 1, SP 800-208 Table 2).
+ * @param type Type parameter.
+ * @param out Output buffer or value.
  * @return 1 if supported, 0 otherwise.
  */
 static uint32_t lms_ots_param(uint32_t type, lms_ots_param_t *out)
@@ -243,7 +279,7 @@ static uint32_t lms_ots_param(uint32_t type, lms_ots_param_t *out)
     family = idx / 4U;
     wi = idx % 4U;
     out->hash = (family < 2U) ? LMS_HASH_SHA256 : LMS_HASH_SHAKE;
-    out->w = 1U << wi;
+    out->w = (uint32_t)1U << wi;
     if((family & 1U) == 0U) {
         out->n = 32U;
         out->p = (uint32_t)p_n32[wi];
@@ -262,13 +298,21 @@ static uint32_t lms_ots_param(uint32_t type, lms_ots_param_t *out)
 }
 
 /**
+ * @internal
  * @brief Resolve an LMS / LM-OTS typecode pair; both must use the same hash
  *        function and output length (SP 800-208).
+ * @param lms_type LMS type parameter.
+ * @param ots_type Ots type parameter.
+ * @param tp Tp parameter.
+ * @param op Op parameter.
  * @return 1 if valid and supported, 0 otherwise.
  */
 static uint32_t lms_pair_param(uint32_t lms_type, uint32_t ots_type, lms_tree_param_t *tp, lms_ots_param_t *op)
 {
-    if((lms_tree_param(lms_type, tp) == 0U) || (lms_ots_param(ots_type, op) == 0U)) {
+    if(lms_tree_param(lms_type, tp) == 0U) {
+        return 0U;
+    }
+    if(lms_ots_param(ots_type, op) == 0U) {
         return 0U;
     }
     if((tp->hash != op->hash) || (tp->n != op->n)) {
@@ -277,16 +321,35 @@ static uint32_t lms_pair_param(uint32_t lms_type, uint32_t ots_type, lms_tree_pa
     return 1U;
 }
 
+/**
+ * @internal
+ * @brief LMS ots sig len.
+ * @param op Op input.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_ots_sig_len(const lms_ots_param_t *op)
 {
     return 4U + (op->n * (op->p + 1U));
 }
 
+/**
+ * @internal
+ * @brief LMS sig len p.
+ * @param tp Tp input.
+ * @param op Op input.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_sig_len_p(const lms_tree_param_t *tp, const lms_ots_param_t *op)
 {
     return 4U + lms_ots_sig_len(op) + 4U + (tp->n * tp->h);
 }
 
+/**
+ * @brief LMS type signature len.
+ * @param lms_type LMS type parameter.
+ * @param ots_type Ots type parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type)
 {
     lms_tree_param_t tp;
@@ -298,6 +361,12 @@ uint32_t noxtls_lms_type_signature_len(uint32_t lms_type, uint32_t ots_type)
     return lms_sig_len_p(&tp, &op);
 }
 
+/**
+ * @brief HSS params check.
+ * @param params Algorithm parameter structure.
+ * @param for_signing For signing parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_params_check(const noxtls_hss_params_t *params, uint32_t for_signing)
 {
     lms_tree_param_t tp;
@@ -342,6 +411,11 @@ noxtls_return_t noxtls_hss_params_check(const noxtls_hss_params_t *params, uint3
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS public key len.
+ * @param params Algorithm parameter structure.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hss_public_key_len(const noxtls_hss_params_t *params)
 {
     lms_tree_param_t tp;
@@ -350,9 +424,14 @@ uint32_t noxtls_hss_public_key_len(const noxtls_hss_params_t *params)
         return 0U;
     }
     (void)lms_tree_param(params->lms_type[0], &tp);
-    return ((params->format == NOXTLS_LMS_FORMAT_HSS) ? 4U : 0U) + 24U + tp.n;
+    return ((params->format == NOXTLS_LMS_FORMAT_HSS) ? (uint32_t)4U : (uint32_t)0U) + (uint32_t)24U + tp.n;
 }
 
+/**
+ * @brief HSS signature len.
+ * @param params Algorithm parameter structure.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hss_signature_len(const noxtls_hss_params_t *params)
 {
     lms_tree_param_t tp;
@@ -376,6 +455,11 @@ uint32_t noxtls_hss_signature_len(const noxtls_hss_params_t *params)
     return len;
 }
 
+/**
+ * @brief HSS max signatures.
+ * @param params Algorithm parameter structure.
+ * @return Computed result or status value.
+ */
 uint64_t noxtls_hss_max_signatures(const noxtls_hss_params_t *params)
 {
     lms_tree_param_t tp;
@@ -399,6 +483,14 @@ uint64_t noxtls_hss_max_signatures(const noxtls_hss_params_t *params)
 /* Hash function H (SHA-256, SHA-256/192, SHAKE256/256, SHAKE256/192)      */
 /* ======================================================================== */
 
+/**
+ * @internal
+ * @brief LMS h init.
+ * @param h H parameter.
+ * @param alg Alg parameter.
+ * @param n N parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_h_init(noxtls_lms_hash_t *h, uint32_t alg, uint32_t n)
 {
     h->alg = alg;
@@ -414,6 +506,14 @@ static noxtls_return_t lms_h_init(noxtls_lms_hash_t *h, uint32_t alg, uint32_t n
     return NOXTLS_RETURN_INVALID_ALGORITHM;
 }
 
+/**
+ * @internal
+ * @brief LMS h update.
+ * @param h H parameter.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_h_update(noxtls_lms_hash_t *h, const uint8_t *data, uint32_t len)
 {
     if(len == 0U) {
@@ -428,6 +528,13 @@ static noxtls_return_t lms_h_update(noxtls_lms_hash_t *h, const uint8_t *data, u
 }
 
 /* Writes h->n bytes. */
+/**
+ * @internal
+ * @brief LMS h final.
+ * @param h H parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_h_final(noxtls_lms_hash_t *h, uint8_t *out)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -453,6 +560,17 @@ static noxtls_return_t lms_h_final(noxtls_lms_hash_t *h, uint8_t *out)
     return rc;
 }
 
+/**
+ * @internal
+ * @brief LMS h oneshot.
+ * @param h H parameter.
+ * @param alg Alg parameter.
+ * @param n N parameter.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_h_oneshot(noxtls_lms_hash_t *h, uint32_t alg, uint32_t n,
                                      const uint8_t *data, uint32_t len, uint8_t *out)
 {
@@ -468,6 +586,15 @@ static noxtls_return_t lms_h_oneshot(noxtls_lms_hash_t *h, uint32_t alg, uint32_
 }
 
 /* Fill buf with I || u32str(q) || u16str(i) || u8str(j). */
+/**
+ * @internal
+ * @brief LMS prefix.
+ * @param buf Buf parameter.
+ * @param id Id input.
+ * @param q Q parameter.
+ * @param i I parameter.
+ * @param j J parameter.
+ */
 static void lms_prefix(uint8_t *buf, const uint8_t *id, uint32_t q, uint32_t i, uint32_t j)
 {
     noxtls_copy_u8(buf, (size_t)LMS_ID_LEN, id, (size_t)LMS_ID_LEN);
@@ -477,7 +604,12 @@ static void lms_prefix(uint8_t *buf, const uint8_t *id, uint32_t q, uint32_t i, 
 }
 
 /**
+ * @internal
  * @brief Coefficient i of S for Winternitz parameter w (RFC 8554 section 3.1.3).
+ * @param s S input.
+ * @param i I parameter.
+ * @param w W parameter.
+ * @return Computed result or status value.
  */
 static uint32_t lms_coef(const uint8_t *s, uint32_t i, uint32_t w)
 {
@@ -485,15 +617,21 @@ static uint32_t lms_coef(const uint8_t *s, uint32_t i, uint32_t w)
     uint32_t byte = (uint32_t)s[(i * w) / 8U];
     uint32_t shift = 8U - ((w * (i % per_byte)) + w);
 
-    return (byte >> shift) & ((1U << w) - 1U);
+    return (byte >> shift) & (((uint32_t)1U << w) - 1U);
 }
 
 /* Append the 16-bit checksum of Q (n bytes) at q_cksm[n]. */
+/**
+ * @internal
+ * @brief LMS cksm.
+ * @param q_cksm Q cksm parameter.
+ * @param op Op input.
+ */
 static void lms_cksm(uint8_t *q_cksm, const lms_ots_param_t *op)
 {
     uint32_t i = 0U;
     uint32_t sum = 0U;
-    uint32_t maxc = (1U << op->w) - 1U;
+    uint32_t maxc = ((uint32_t)1U << op->w) - 1U;
     uint32_t count = (op->n * 8U) / op->w;
 
     for(i = 0U; i < count; i += 1U) {
@@ -504,8 +642,19 @@ static void lms_cksm(uint8_t *q_cksm, const lms_ots_param_t *op)
 }
 
 /**
+ * @internal
  * @brief Interior or leaf node hash:
  *        H(I || u32str(r) || u16str(D) || left [|| right]).
+ * @param h H parameter.
+ * @param alg Alg parameter.
+ * @param n N parameter.
+ * @param id Id input.
+ * @param r R parameter.
+ * @param d D parameter.
+ * @param left Left input.
+ * @param right Right input.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_node_hash(noxtls_lms_hash_t *h, uint32_t alg, uint32_t n, const uint8_t *id,
                                      uint32_t r, uint32_t d, const uint8_t *left, const uint8_t *right,
@@ -538,8 +687,14 @@ static noxtls_return_t lms_node_hash(noxtls_lms_hash_t *h, uint32_t alg, uint32_
 /* ======================================================================== */
 
 /**
+ * @internal
  * @brief Parse an LMS public key (24 + m bytes): types must be supported and
  *        consistent.  @return 1 if valid.
+ * @param pk Pk input.
+ * @param pk_len Pk len in bytes.
+ * @param tp Tp parameter.
+ * @param op Op parameter.
+ * @return Computed result or status value.
  */
 static uint32_t lms_pk_parse(const uint8_t *pk, uint32_t pk_len, lms_tree_param_t *tp, lms_ots_param_t *op)
 {
@@ -553,8 +708,15 @@ static uint32_t lms_pk_parse(const uint8_t *pk, uint32_t pk_len, lms_tree_param_
 }
 
 /**
+ * @internal
  * @brief Structural checks of an LMS signature against its public key
  *        (Algorithm 6a step 2): exact length, typecodes, q < 2^h.
+ * @param tp Tp input.
+ * @param op Op input.
+ * @param pk Pk input.
+ * @param sig Signature buffer or structure.
+ * @param sig_len Signature length in bytes.
+ * @return Computed result or status value.
  */
 static uint32_t lms_sig_check(const lms_tree_param_t *tp, const lms_ots_param_t *op, const uint8_t *pk,
                               const uint8_t *sig, uint32_t sig_len)
@@ -577,6 +739,15 @@ static uint32_t lms_sig_check(const lms_tree_param_t *tp, const lms_ots_param_t 
 }
 
 /* Start Q = H(I || u32str(q) || u16str(D_MESG) || C || message). */
+/**
+ * @internal
+ * @brief LMS msg hash begin.
+ * @param h H parameter.
+ * @param op Op input.
+ * @param pk Pk input.
+ * @param sig Signature buffer or structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_msg_hash_begin(noxtls_lms_hash_t *h, const lms_ots_param_t *op, const uint8_t *pk,
                                           const uint8_t *sig)
 {
@@ -596,10 +767,17 @@ static noxtls_return_t lms_msg_hash_begin(noxtls_lms_hash_t *h, const lms_ots_pa
 }
 
 /**
+ * @internal
  * @brief Finish an LMS verification: q_cksm[0..n) holds Q.  Computes the
  *        LM-OTS candidate Kc (Algorithm 4b) and the root candidate Tc
  *        (Algorithm 6a) and compares it with T[1].
  * @param ha,hb Two hash contexts (ha may be the one that produced Q).
+ * @param hb Hb parameter.
+ * @param tp Tp input.
+ * @param op Op input.
+ * @param pk Pk input.
+ * @param sig Signature buffer or structure.
+ * @param q_cksm Q cksm parameter.
  * @return NOXTLS_RETURN_SUCCESS if valid, NOXTLS_RETURN_FAILED if not.
  */
 static noxtls_return_t lms_verify_finish(noxtls_lms_hash_t *ha, noxtls_lms_hash_t *hb,
@@ -612,7 +790,7 @@ static noxtls_return_t lms_verify_finish(noxtls_lms_hash_t *ha, noxtls_lms_hash_
     const uint8_t *y = &sig[8U + op->n];
     const uint8_t *path = &sig[4U + lms_ots_sig_len(op) + 4U];
     uint32_t q = lms_get32(sig);
-    uint32_t maxc = (1U << op->w) - 1U;
+    uint32_t maxc = ((uint32_t)1U << op->w) - 1U;
     uint32_t i = 0U;
     uint32_t j = 0U;
     uint32_t a = 0U;
@@ -665,6 +843,17 @@ static noxtls_return_t lms_verify_finish(noxtls_lms_hash_t *ha, noxtls_lms_hash_
 }
 
 /* Verify one LMS signature over an in-memory message. */
+/**
+ * @internal
+ * @brief LMS verify one.
+ * @param ha Ha parameter.
+ * @param hb Hb parameter.
+ * @param pk Pk input.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param sig Signature buffer or structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_verify_one(noxtls_lms_hash_t *ha, noxtls_lms_hash_t *hb, const uint8_t *pk,
                                       const uint8_t *msg, uint32_t msg_len, const uint8_t *sig)
 {
@@ -689,6 +878,16 @@ static noxtls_return_t lms_verify_one(noxtls_lms_hash_t *ha, noxtls_lms_hash_t *
     return rc;
 }
 
+/**
+ * @brief HSS verify init.
+ * @param ctx Operation context.
+ * @param format Format parameter.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_verify_init(noxtls_hss_verify_ctx_t *ctx, uint32_t format,
                                        const uint8_t *public_key, uint32_t public_key_len,
                                        const uint8_t *signature, uint32_t signature_len)
@@ -730,6 +929,7 @@ noxtls_return_t noxtls_hss_verify_init(noxtls_hss_verify_ctx_t *ctx, uint32_t fo
         cur_pk = public_key;
         len = public_key_len;
     } else {
+        /* MISRA 15.7: reject unknown LMS/HSS format. */
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if(lms_pk_parse(cur_pk, len, &tp, &op) == 0U) {
@@ -803,6 +1003,13 @@ noxtls_return_t noxtls_hss_verify_init(noxtls_hss_verify_ctx_t *ctx, uint32_t fo
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS verify update.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_verify_update(noxtls_hss_verify_ctx_t *ctx, const uint8_t *data, uint32_t len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -824,6 +1031,11 @@ noxtls_return_t noxtls_hss_verify_update(noxtls_hss_verify_ctx_t *ctx, const uin
     return rc;
 }
 
+/**
+ * @brief HSS verify final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_verify_final(noxtls_hss_verify_ctx_t *ctx)
 {
     noxtls_lms_hash_t hb;
@@ -851,6 +1063,17 @@ noxtls_return_t noxtls_hss_verify_final(noxtls_hss_verify_ctx_t *ctx)
     return rc;
 }
 
+/**
+ * @brief HSS verify.
+ * @param format Format parameter.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_verify(uint32_t format,
                                   const uint8_t *public_key, uint32_t public_key_len,
                                   const uint8_t *message, uint32_t message_len,
@@ -878,9 +1101,18 @@ noxtls_return_t noxtls_hss_verify(uint32_t format,
 /* ======================================================================== */
 
 /**
+ * @internal
  * @brief buf[23..23+n) = H(I || u32str(q) || u16str(i) || u8str(0xFF) || SEED)
  *        (RFC 8554 Appendix A).  With i = 0xFFFD/0xFFFE/0xFFFF the same
  *        construction derives C and the child SEED / I.
+ * @param w W parameter.
+ * @param alg Alg parameter.
+ * @param n N parameter.
+ * @param id Id input.
+ * @param seed Seed buffer.
+ * @param q Q parameter.
+ * @param i I parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_prg(lms_work_t *w, uint32_t alg, uint32_t n, const uint8_t *id, const uint8_t *seed,
                                uint32_t q, uint32_t i)
@@ -891,6 +1123,15 @@ static noxtls_return_t lms_prg(lms_work_t *w, uint32_t alg, uint32_t n, const ui
 }
 
 /* Iterate the chain of element i from step `from` to `to` (exclusive), value in buf tail. */
+/**
+ * @internal
+ * @brief LMS chain.
+ * @param w W parameter.
+ * @param op Op input.
+ * @param from From parameter.
+ * @param to To parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_chain(lms_work_t *w, const lms_ots_param_t *op, uint32_t from, uint32_t to)
 {
     uint32_t j = 0U;
@@ -904,13 +1145,19 @@ static noxtls_return_t lms_chain(lms_work_t *w, const lms_ots_param_t *op, uint3
 }
 
 /**
+ * @internal
  * @brief Leaf node of leaf q: H(I || u32str(2^h + q) || D_LEAF || K) with K
  *        the LM-OTS public key (Algorithm 1 + section 5.3).
+ * @param w W parameter.
+ * @param t T input.
+ * @param q Q parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_leaf(lms_work_t *w, const lms_tree_t *t, uint32_t q, uint8_t *out)
 {
     uint8_t pfx[22];
-    uint32_t maxc = (1U << t->op.w) - 1U;
+    uint32_t maxc = ((uint32_t)1U << t->op.w) - 1U;
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
@@ -940,8 +1187,16 @@ static noxtls_return_t lms_leaf(lms_work_t *w, const lms_tree_t *t, uint32_t q, 
 }
 
 /**
+ * @internal
  * @brief LM-OTS signature of leaf q (Algorithm 3) written to out:
  *        u32str(otstype) || C || y[0] || ... || y[p-1].
+ * @param w W parameter.
+ * @param t T input.
+ * @param q Q parameter.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_ots_sign(lms_work_t *w, const lms_tree_t *t, uint32_t q, const uint8_t *msg,
                                     uint32_t msg_len, uint8_t *out)
@@ -993,17 +1248,40 @@ static noxtls_return_t lms_ots_sign(lms_work_t *w, const lms_tree_t *t, uint32_t
 /* Tree traversal (sublevel / fractal cache, see noxtls_lms.h)              */
 /* ======================================================================== */
 
+/**
+ * @internal
+ * @brief LMS min 32-bit unsigned.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_min_u32(uint32_t a, uint32_t b)
 {
     return (a < b) ? a : b;
 }
 
+/**
+ * @internal
+ * @brief LMS nsub.
+ * @param h H parameter.
+ * @param s S parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_nsub(uint32_t h, uint32_t s)
 {
     return (h + s - 1U) / s;
 }
 
 /* Base height b and top height t of sublevel l. */
+/**
+ * @internal
+ * @brief LMS sub geom.
+ * @param h H parameter.
+ * @param s S parameter.
+ * @param l L parameter.
+ * @param b B parameter.
+ * @param top Top parameter.
+ */
 static void lms_sub_geom(uint32_t h, uint32_t s, uint32_t l, uint32_t *b, uint32_t *top)
 {
     *b = l * s;
@@ -1011,6 +1289,14 @@ static void lms_sub_geom(uint32_t h, uint32_t s, uint32_t l, uint32_t *b, uint32
 }
 
 /* Bytes of the node region of one tree (all sublevels), 64-bit to detect overflow. */
+/**
+ * @internal
+ * @brief LMS tree nodes len.
+ * @param h H parameter.
+ * @param n N parameter.
+ * @param s S parameter.
+ * @return Computed result or status value.
+ */
 static uint64_t lms_tree_nodes_len(uint32_t h, uint32_t n, uint32_t s)
 {
     uint32_t nsub = lms_nsub(h, s);
@@ -1033,6 +1319,14 @@ static uint64_t lms_tree_nodes_len(uint32_t h, uint32_t n, uint32_t s)
 }
 
 /* Offset of sublevel l's buffer `sel` (0 = A, 1 = B, 2 = pending slots). */
+/**
+ * @internal
+ * @brief LMS sub ptr.
+ * @param t T input.
+ * @param l L parameter.
+ * @param sel Sel parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static uint8_t *lms_sub_ptr(const lms_tree_t *t, uint32_t l, uint32_t sel)
 {
     uint32_t i = 0U;
@@ -1053,6 +1347,16 @@ static uint8_t *lms_sub_ptr(const lms_tree_t *t, uint32_t l, uint32_t sel)
 }
 
 /* Node (relative height r, relative index j) of a subtree buffer of height sh. */
+/**
+ * @internal
+ * @brief LMS buf node.
+ * @param buf Buf parameter.
+ * @param sh Sh parameter.
+ * @param n N parameter.
+ * @param r R parameter.
+ * @param j J parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static uint8_t *lms_buf_node(uint8_t *buf, uint32_t sh, uint32_t n, uint32_t r, uint32_t j)
 {
     uint32_t idx = (LMS_BIT((sh + 1U)) - LMS_BIT((sh - r) + 1U)) + j;
@@ -1060,12 +1364,28 @@ static uint8_t *lms_buf_node(uint8_t *buf, uint32_t sh, uint32_t n, uint32_t r, 
     return &buf[idx * n];
 }
 
+/**
+ * @internal
+ * @brief LMS active sel.
+ * @param t T input.
+ * @param l L parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_active_sel(const lms_tree_t *t, uint32_t l)
 {
     return (t->meta->swap >> l) & 1U;
 }
 
 /* Store node (k, idx) produced by a full pass prepared for leaf x. */
+/**
+ * @internal
+ * @brief LMS capture.
+ * @param t T input.
+ * @param x X parameter.
+ * @param k K parameter.
+ * @param idx Idx parameter.
+ * @param node Node input.
+ */
 static void lms_capture(const lms_tree_t *t, uint32_t x, uint32_t k, uint32_t idx, const uint8_t *node)
 {
     uint32_t l = 0U;
@@ -1088,6 +1408,7 @@ static void lms_capture(const lms_tree_t *t, uint32_t x, uint32_t k, uint32_t id
         } else if(((l + 1U) < t->nsub) && (anc == (a + 1U))) {
             sel = 1U;
         } else {
+            /* MISRA 15.7: node does not belong to active or next subtree. */
             continue;
         }
         noxtls_copy_u8(lms_buf_node(lms_sub_ptr(t, l, sel), top - b, n, k - b, idx - (anc << (top - k))),
@@ -1096,9 +1417,16 @@ static void lms_capture(const lms_tree_t *t, uint32_t x, uint32_t k, uint32_t id
 }
 
 /**
+ * @internal
  * @brief Treehash over all 2^h leaves (one pending node per height in
  *        t->scratch).  With capture != 0 the traversal state is prepared for
  *        leaf x (active and next subtrees of every sublevel).
+ * @param w W parameter.
+ * @param t T input.
+ * @param x X parameter.
+ * @param capture Capture parameter.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_tree_build(lms_work_t *w, const lms_tree_t *t, uint32_t x, uint32_t capture,
                                       uint8_t *root)
@@ -1149,6 +1477,15 @@ static noxtls_return_t lms_tree_build(lms_work_t *w, const lms_tree_t *t, uint32
 }
 
 /* One leaf of incremental work on sublevel l's next subtree (index nidx). */
+/**
+ * @internal
+ * @brief LMS tree step.
+ * @param w W parameter.
+ * @param t T input.
+ * @param l L parameter.
+ * @param nidx Nidx parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_tree_step(lms_work_t *w, const lms_tree_t *t, uint32_t l, uint32_t nidx)
 {
     uint32_t h = t->tp.h;
@@ -1197,9 +1534,13 @@ static noxtls_return_t lms_tree_step(lms_work_t *w, const lms_tree_t *t, uint32_
 }
 
 /**
+ * @internal
  * @brief Move the traversal from leaf x = next_leaf to x + 1: one step on
  *        every unfinished next subtree, then switch sublevels whose active
  *        subtree ends.
+ * @param w W parameter.
+ * @param t T input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_tree_advance(lms_work_t *w, const lms_tree_t *t)
 {
@@ -1242,9 +1583,16 @@ static noxtls_return_t lms_tree_advance(lms_work_t *w, const lms_tree_t *t)
 }
 
 /**
+ * @internal
  * @brief LMS signature (Algorithm 5) with leaf next_leaf:
  *        u32str(q) || LM-OTS signature || u32str(type) || path[0..h-1].
  *        The caller advances the traversal afterwards.
+ * @param w W parameter.
+ * @param t T input.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_tree_sign(lms_work_t *w, const lms_tree_t *t, const uint8_t *msg, uint32_t msg_len,
                                      uint8_t *out)
@@ -1288,6 +1636,14 @@ static noxtls_return_t lms_tree_sign(lms_work_t *w, const lms_tree_t *t, const u
 /* Private key blob                                                         */
 /* ======================================================================== */
 
+/**
+ * @internal
+ * @brief LMS SHA-256.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_sha256(const uint8_t *data, uint32_t len, uint8_t out[32])
 {
     noxtls_sha_ctx_t ctx;
@@ -1303,6 +1659,18 @@ static noxtls_return_t lms_sha256(const uint8_t *data, uint32_t len, uint8_t out
     return rc;
 }
 
+/**
+ * @internal
+ * @brief LMS blob write.
+ * @param p P input.
+ * @param counter Counter parameter.
+ * @param id Id input.
+ * @param seed Seed buffer.
+ * @param root Root input.
+ * @param n N parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_blob_write(const noxtls_hss_params_t *p, uint64_t counter, const uint8_t *id,
                                       const uint8_t *seed, const uint8_t *root, uint32_t n, uint8_t *out)
 {
@@ -1332,6 +1700,15 @@ static noxtls_return_t lms_blob_write(const noxtls_hss_params_t *p, uint64_t cou
 }
 
 /* Parse and validate a blob; params is fully initialized on success. */
+/**
+ * @internal
+ * @brief LMS blob parse.
+ * @param blob Blob input.
+ * @param len Length in bytes or elements.
+ * @param p P parameter.
+ * @param counter Counter parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_blob_parse(const uint8_t *blob, uint32_t len, noxtls_hss_params_t *p, uint64_t *counter)
 {
     uint8_t digest[32];
@@ -1374,6 +1751,15 @@ static noxtls_return_t lms_blob_parse(const uint8_t *blob, uint32_t len, noxtls_
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS private key info.
+ * @param private_key Private key buffer.
+ * @param private_key_len Private key len in bytes.
+ * @param params Algorithm parameter structure.
+ * @param next_index Next index.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_private_key_info(const uint8_t *private_key, uint32_t private_key_len,
                                             noxtls_hss_params_t *params, uint64_t *next_index,
                                             uint64_t *remaining)
@@ -1397,6 +1783,13 @@ noxtls_return_t noxtls_hss_private_key_info(const uint8_t *private_key, uint32_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief LMS random.
+ * @param out Output buffer or value.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_random(uint8_t *out, uint32_t len)
 {
     drbg_state_t drbg;
@@ -1410,6 +1803,16 @@ static noxtls_return_t lms_random(uint8_t *out, uint32_t len)
 }
 
 /* Encode an LMS public key type || otstype || I || T (24 + n bytes). */
+/**
+ * @internal
+ * @brief LMS pub write.
+ * @param out Output buffer or value.
+ * @param lms_type LMS type parameter.
+ * @param ots_type Ots type parameter.
+ * @param id Id input.
+ * @param root Root input.
+ * @param n N parameter.
+ */
 static void lms_pub_write(uint8_t *out, uint32_t lms_type, uint32_t ots_type, const uint8_t *id,
                           const uint8_t *root, uint32_t n)
 {
@@ -1419,6 +1822,17 @@ static void lms_pub_write(uint8_t *out, uint32_t lms_type, uint32_t ots_type, co
     noxtls_copy_u8(&out[24], (size_t)n, root, (size_t)n);
 }
 
+/**
+ * @brief HSS keygen.
+ * @param params Algorithm parameter structure.
+ * @param seed Seed buffer.
+ * @param id Id input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param private_key Private key buffer.
+ * @param private_key_len Private key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_keygen(const noxtls_hss_params_t *params,
                                   const uint8_t *seed, const uint8_t *id,
                                   uint8_t *public_key, uint32_t public_key_len,
@@ -1493,16 +1907,36 @@ noxtls_return_t noxtls_hss_keygen(const noxtls_hss_params_t *params,
 /* Working key: workspace layout and HSS state machine                      */
 /* ======================================================================== */
 
+/**
+ * @internal
+ * @brief LMS align4.
+ * @param v V parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_align4(uint32_t v)
 {
     return (v + 3U) & ~3U;
 }
 
+/**
+ * @internal
+ * @brief LMS eff s.
+ * @param subtree_height Subtree height parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_eff_s(uint32_t subtree_height)
 {
     return (subtree_height == 0U) ? NOXTLS_HSS_DEFAULT_SUBTREE_HEIGHT : subtree_height;
 }
 
+/**
+ * @internal
+ * @brief LMS ws layout.
+ * @param p P input.
+ * @param subtree_height Subtree height parameter.
+ * @param lay Lay parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_ws_layout(const noxtls_hss_params_t *p, uint32_t subtree_height, lms_ws_layout_t *lay)
 {
     lms_tree_param_t tp;
@@ -1550,6 +1984,12 @@ static noxtls_return_t lms_ws_layout(const noxtls_hss_params_t *p, uint32_t subt
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS workspace len.
+ * @param params Algorithm parameter structure.
+ * @param subtree_height Subtree height parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hss_workspace_len(const noxtls_hss_params_t *params, uint32_t subtree_height)
 {
     lms_ws_layout_t lay;
@@ -1560,12 +2000,26 @@ uint32_t noxtls_hss_workspace_len(const noxtls_hss_params_t *params, uint32_t su
     return lay.total;
 }
 
+/**
+ * @internal
+ * @brief LMS ws hdr.
+ * @param key Cryptographic key structure.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static lms_ws_hdr_t *lms_ws_hdr(const noxtls_hss_key_t *key)
 {
     return (lms_ws_hdr_t *)(void *)key->ws;
 }
 
 /* Fill a tree view for level i of a working key. */
+/**
+ * @internal
+ * @brief LMS key tree.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param i I parameter.
+ * @param t T parameter.
+ */
 static void lms_key_tree(const noxtls_hss_key_t *key, const lms_ws_layout_t *lay, uint32_t i, lms_tree_t *t)
 {
     (void)lms_pair_param(key->params.lms_type[i], key->params.ots_type[i], &t->tp, &t->op);
@@ -1581,6 +2035,13 @@ static void lms_key_tree(const noxtls_hss_key_t *key, const lms_ws_layout_t *lay
 }
 
 /* Bits of the global index below level i. */
+/**
+ * @internal
+ * @brief LMS below.
+ * @param p P input.
+ * @param i I parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_below(const noxtls_hss_params_t *p, uint32_t i)
 {
     lms_tree_param_t tp;
@@ -1595,6 +2056,14 @@ static uint32_t lms_below(const noxtls_hss_params_t *p, uint32_t i)
 }
 
 /* Leaf index of level i for global index g. */
+/**
+ * @internal
+ * @brief LMS level q.
+ * @param p P input.
+ * @param i I parameter.
+ * @param g G parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t lms_level_q(const noxtls_hss_params_t *p, uint32_t i, uint64_t g)
 {
     lms_tree_param_t tp;
@@ -1604,6 +2073,15 @@ static uint32_t lms_level_q(const noxtls_hss_params_t *p, uint32_t i, uint64_t g
 }
 
 /* Derive I / SEED of level i + 1 from level i and its leaf q. */
+/**
+ * @internal
+ * @brief LMS derive child.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param i I parameter.
+ * @param q Q parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_derive_child(lms_work_t *w, noxtls_hss_key_t *key, uint32_t i, uint32_t q)
 {
     lms_tree_param_t tp;
@@ -1622,8 +2100,15 @@ static noxtls_return_t lms_derive_child(lms_work_t *w, noxtls_hss_key_t *key, ui
 }
 
 /**
+ * @internal
  * @brief Build level i's tree prepared for leaf x (capturing the traversal
  *        state).  With fault hardening the root is computed a second time.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param i I parameter.
+ * @param x X parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_level_build(lms_work_t *w, const noxtls_hss_key_t *key, const lms_ws_layout_t *lay,
                                        uint32_t i, uint32_t x)
@@ -1634,10 +2119,13 @@ static noxtls_return_t lms_level_build(lms_work_t *w, const noxtls_hss_key_t *ke
 
     lms_key_tree(key, lay, i, &t);
     rc = lms_tree_build(w, &t, x, 1U, t.meta->root);
-    if((rc == NOXTLS_RETURN_SUCCESS) && ((key->flags & NOXTLS_HSS_KEY_FAULT_HARDENING) != 0U)) {
+    /* Child trees only: the top root is compared with the public key instead. */
+    if((rc == NOXTLS_RETURN_SUCCESS) && (i > 0U) && ((key->flags & NOXTLS_HSS_KEY_FAULT_HARDENING) != 0U)) {
         rc = lms_tree_build(w, &t, x, 0U, check);
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(check, t.meta->root, (size_t)t.tp.n) != 0)) {
-            rc = NOXTLS_RETURN_FAILED;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_memcmp(check, t.meta->root, (size_t)t.tp.n) != 0) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
         }
     }
     noxtls_secure_zero(check, sizeof(check));
@@ -1645,8 +2133,15 @@ static noxtls_return_t lms_level_build(lms_work_t *w, const noxtls_hss_key_t *ke
 }
 
 /**
+ * @internal
  * @brief Level i - 1 signs the public key of level i (signed_pub_key[i - 1])
  *        with its next leaf, which must be leaf q, then advances.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param i I parameter.
+ * @param q Q parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_level_sign_child(lms_work_t *w, const noxtls_hss_key_t *key, const lms_ws_layout_t *lay,
                                             uint32_t i, uint32_t q)
@@ -1672,6 +2167,15 @@ static noxtls_return_t lms_level_sign_child(lms_work_t *w, const noxtls_hss_key_
 }
 
 /* Full rebuild of the workspace for global index g. */
+/**
+ * @internal
+ * @brief LMS rebuild.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param g G parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_rebuild(lms_work_t *w, noxtls_hss_key_t *key, const lms_ws_layout_t *lay, uint64_t g)
 {
     lms_ws_hdr_t *hdr = lms_ws_hdr(key);
@@ -1708,8 +2212,14 @@ static noxtls_return_t lms_rebuild(lms_work_t *w, noxtls_hss_key_t *key, const l
 }
 
 /**
+ * @internal
  * @brief After the bottom tree is exhausted at global index g (< max):
  *        replace every exhausted lower tree and sign the new public keys.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param g G parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_rollover(lms_work_t *w, noxtls_hss_key_t *key, const lms_ws_layout_t *lay, uint64_t g)
 {
@@ -1747,6 +2257,14 @@ static noxtls_return_t lms_rollover(lms_work_t *w, noxtls_hss_key_t *key, const 
 }
 
 /* Advance the workspace from global index g to g + 1 (bottom leaf g is done). */
+/**
+ * @internal
+ * @brief LMS advance one.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_advance_one(lms_work_t *w, noxtls_hss_key_t *key, const lms_ws_layout_t *lay)
 {
     lms_ws_hdr_t *hdr = lms_ws_hdr(key);
@@ -1770,6 +2288,15 @@ static noxtls_return_t lms_advance_one(lms_work_t *w, noxtls_hss_key_t *key, con
 }
 
 /* Bring the workspace to global index g (rebuild, or advance skipped indices). */
+/**
+ * @internal
+ * @brief LMS prepare.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param g G parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_prepare(lms_work_t *w, noxtls_hss_key_t *key, const lms_ws_layout_t *lay, uint64_t g)
 {
     lms_ws_hdr_t *hdr = lms_ws_hdr(key);
@@ -1807,6 +2334,14 @@ static noxtls_return_t lms_prepare(lms_work_t *w, noxtls_hss_key_t *key, const l
 }
 
 /* Binding of a workspace to a key: SHA-256 over blob header fields, I, T and s. */
+/**
+ * @internal
+ * @brief LMS ws binding.
+ * @param key Cryptographic key structure.
+ * @param total Total parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_ws_binding(const noxtls_hss_key_t *key, uint32_t total, uint8_t out[32])
 {
     uint8_t buf[LMS_SK_OFF_TYPES + 64U + LMS_ID_LEN + LMS_N_MAX + 8U];
@@ -1832,8 +2367,12 @@ static noxtls_return_t lms_ws_binding(const noxtls_hss_key_t *key, uint32_t tota
 }
 
 /**
+ * @internal
  * @brief Accept a workspace from an earlier session if it belongs to this key
  *        and its traversal state is consistent with its index.
+ * @param w W parameter.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
  * @return SUCCESS (usable), FAILED (rebuild), BAD_DATA (rollback detected).
  */
 static noxtls_return_t lms_ws_check(lms_work_t *w, noxtls_hss_key_t *key, const lms_ws_layout_t *lay)
@@ -1854,7 +2393,10 @@ static noxtls_return_t lms_ws_check(lms_work_t *w, noxtls_hss_key_t *key, const 
         return NOXTLS_RETURN_FAILED;
     }
     rc = lms_ws_binding(key, lay->total, binding);
-    if((rc != NOXTLS_RETURN_SUCCESS) || (noxtls_ct_memcmp(binding, hdr->binding, sizeof(binding)) != 0)) {
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_ct_memcmp(binding, hdr->binding, sizeof(binding)) != 0) {
         return NOXTLS_RETURN_FAILED;
     }
     g = ((uint64_t)hdr->g_hi << 32U) | (uint64_t)hdr->g_lo;
@@ -1886,6 +2428,10 @@ static noxtls_return_t lms_ws_check(lms_work_t *w, noxtls_hss_key_t *key, const 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS key free.
+ * @param key Cryptographic key structure.
+ */
 void noxtls_hss_key_free(noxtls_hss_key_t *key)
 {
     if(key == NULL) {
@@ -1898,6 +2444,32 @@ void noxtls_hss_key_free(noxtls_hss_key_t *key)
     noxtls_secure_zero(key, sizeof(*key));
 }
 
+/* No index is left: nothing will be derived from the SEEDs again. */
+/**
+ * @internal
+ * @brief LMS wipe if exhausted.
+ * @param key Cryptographic key structure.
+ */
+static void lms_wipe_if_exhausted(noxtls_hss_key_t *key)
+{
+    if(key->next_index >= key->max_index) {
+        noxtls_secure_zero(key->seed, sizeof(key->seed));
+    }
+}
+
+/**
+ * @brief HSS key load.
+ * @param key Cryptographic key structure.
+ * @param private_key Private key buffer.
+ * @param private_key_len Private key len in bytes.
+ * @param workspace Scratch workspace buffer.
+ * @param workspace_len Workspace len in bytes.
+ * @param subtree_height Subtree height parameter.
+ * @param flags Flags parameter.
+ * @param persist Persist parameter.
+ * @param persist_user Persist user parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_load(noxtls_hss_key_t *key,
                                     const uint8_t *private_key, uint32_t private_key_len,
                                     uint8_t *workspace, uint32_t workspace_len,
@@ -1920,7 +2492,10 @@ noxtls_return_t noxtls_hss_key_load(noxtls_hss_key_t *key,
         return NOXTLS_RETURN_NULL;
     }
     if((flags & ~(NOXTLS_HSS_LOAD_REUSE_WORKSPACE | NOXTLS_HSS_KEY_FAULT_HARDENING |
-                  NOXTLS_HSS_KEY_NO_SELF_VERIFY)) != 0U) {
+                  NOXTLS_HSS_KEY_NO_SELF_VERIFY | NOXTLS_HSS_KEY_NO_FAULT_HARDENING)) != 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(((flags & NOXTLS_HSS_KEY_FAULT_HARDENING) != 0U) && ((flags & NOXTLS_HSS_KEY_NO_FAULT_HARDENING) != 0U)) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if((subtree_height > LMS_H_MAX) || ((workspace != NULL) && ((((uintptr_t)workspace) & 3U) != 0U))) {
@@ -1962,7 +2537,10 @@ noxtls_return_t noxtls_hss_key_load(noxtls_hss_key_t *key,
     key->reserved_index = counter;
     key->max_index = noxtls_hss_max_signatures(&key->params);
     key->reserve = 1U;
-    key->flags = flags & (NOXTLS_HSS_KEY_FAULT_HARDENING | NOXTLS_HSS_KEY_NO_SELF_VERIFY);
+    key->flags = flags & NOXTLS_HSS_KEY_NO_SELF_VERIFY;
+    if((flags & NOXTLS_HSS_KEY_NO_FAULT_HARDENING) == 0U) {
+        key->flags |= NOXTLS_HSS_KEY_FAULT_HARDENING;
+    }
     key->persist = persist;
     key->persist_user = persist_user;
 
@@ -1992,11 +2570,21 @@ noxtls_return_t noxtls_hss_key_load(noxtls_hss_key_t *key,
         noxtls_hss_key_free(key);
         return rc;
     }
+    lms_wipe_if_exhausted(key);
     key->state = LMS_KEY_STATE_READY;
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /* Persist counter = min(next_index + count, max) if it extends the reservation. */
+static const uint8_t lms_no_seed[LMS_N_MAX] = {0U};
+
+/**
+ * @internal
+ * @brief LMS persist.
+ * @param key Cryptographic key structure.
+ * @param count Count parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t lms_persist(noxtls_hss_key_t *key, uint32_t count)
 {
     uint8_t blob[NOXTLS_HSS_PRIVATE_KEY_LEN];
@@ -2011,7 +2599,10 @@ static noxtls_return_t lms_persist(noxtls_hss_key_t *key, uint32_t count)
         return NOXTLS_RETURN_SUCCESS;
     }
     (void)lms_tree_param(key->params.lms_type[0], &tp);
-    rc = lms_blob_write(&key->params, target, key->id[0], key->seed[0], key->root, tp.n, blob);
+    /* The blob that reserves the last index can never sign after a reload, so
+     * it does not carry the SEED (the RAM copy serves the reserved indices). */
+    rc = lms_blob_write(&key->params, target, key->id[0],
+                        (target < key->max_index) ? key->seed[0] : lms_no_seed, key->root, tp.n, blob);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = key->persist(key->persist_user, blob, NOXTLS_HSS_PRIVATE_KEY_LEN);
         if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -2023,6 +2614,12 @@ static noxtls_return_t lms_persist(noxtls_hss_key_t *key, uint32_t count)
     return rc;
 }
 
+/**
+ * @brief HSS key reserve.
+ * @param key Cryptographic key structure.
+ * @param count Count parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_reserve(noxtls_hss_key_t *key, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -2048,6 +2645,12 @@ noxtls_return_t noxtls_hss_key_reserve(noxtls_hss_key_t *key, uint32_t count)
     return rc;
 }
 
+/**
+ * @brief HSS key set reserve.
+ * @param key Cryptographic key structure.
+ * @param count Count parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_set_reserve(noxtls_hss_key_t *key, uint32_t count)
 {
     if(key == NULL) {
@@ -2063,6 +2666,11 @@ noxtls_return_t noxtls_hss_key_set_reserve(noxtls_hss_key_t *key, uint32_t count
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS key remaining.
+ * @param key Cryptographic key structure.
+ * @return Computed result or status value.
+ */
 uint64_t noxtls_hss_key_remaining(const noxtls_hss_key_t *key)
 {
     if((key == NULL) || (key->state != LMS_KEY_STATE_READY) || (key->next_index >= key->max_index)) {
@@ -2071,6 +2679,14 @@ uint64_t noxtls_hss_key_remaining(const noxtls_hss_key_t *key)
     return key->max_index - key->next_index;
 }
 
+/**
+ * @brief HSS key public key.
+ * @param key Cryptographic key structure.
+ * @param public_key Public key buffer.
+ * @param public_key_cap Public key cap in bytes.
+ * @param public_key_len Public key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_key_public_key(const noxtls_hss_key_t *key, uint8_t *public_key,
                                           uint32_t public_key_cap, uint32_t *public_key_len)
 {
@@ -2104,6 +2720,17 @@ noxtls_return_t noxtls_hss_key_public_key(const noxtls_hss_key_t *key, uint8_t *
  * verification and the traversal update), so the peak stack is the largest
  * of them rather than their sum.
  */
+/**
+ * @internal
+ * @brief LMS sign core.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @param g G parameter.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static LMS_NOINLINE noxtls_return_t lms_sign_core(noxtls_hss_key_t *key, const lms_ws_layout_t *lay, uint64_t g,
                                                   const uint8_t *message, uint32_t message_len, uint8_t *signature)
 {
@@ -2135,6 +2762,16 @@ static LMS_NOINLINE noxtls_return_t lms_sign_core(noxtls_hss_key_t *key, const l
     return rc;
 }
 
+/**
+ * @internal
+ * @brief LMS sign selfcheck.
+ * @param key Cryptographic key structure.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static LMS_NOINLINE noxtls_return_t lms_sign_selfcheck(const noxtls_hss_key_t *key, const uint8_t *message,
                                                        uint32_t message_len, const uint8_t *signature,
                                                        uint32_t signature_len)
@@ -2149,6 +2786,13 @@ static LMS_NOINLINE noxtls_return_t lms_sign_selfcheck(const noxtls_hss_key_t *k
     return (rc == NOXTLS_RETURN_SUCCESS) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
 }
 
+/**
+ * @internal
+ * @brief LMS sign advance.
+ * @param key Cryptographic key structure.
+ * @param lay Lay input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static LMS_NOINLINE noxtls_return_t lms_sign_advance(noxtls_hss_key_t *key, const lms_ws_layout_t *lay)
 {
     lms_work_t w;
@@ -2161,6 +2805,17 @@ static LMS_NOINLINE noxtls_return_t lms_sign_advance(noxtls_hss_key_t *key, cons
 /*
  * Body of noxtls_hss_sign(); runs with key->busy set so that a re-entrant
  * sign (e.g. from the persist callback) cannot reuse an index.
+ */
+/**
+ * @internal
+ * @brief LMS HSS sign locked.
+ * @param key Cryptographic key structure.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_cap Signature cap in bytes.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t lms_hss_sign_locked(noxtls_hss_key_t *key,
                                            const uint8_t *message, uint32_t message_len,
@@ -2205,16 +2860,28 @@ static noxtls_return_t lms_hss_sign_locked(noxtls_hss_key_t *key,
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(signature, (size_t)signature_cap);
         lms_ws_hdr(key)->valid = 0U;
+        lms_wipe_if_exhausted(key);
         return rc;
     }
     /* 4. Prepare the traversal for the next index (failures only force a rebuild). */
     if(lms_sign_advance(key, &lay) != NOXTLS_RETURN_SUCCESS) {
         lms_ws_hdr(key)->valid = 0U;
     }
+    lms_wipe_if_exhausted(key);
     *signature_len = need;
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HSS sign.
+ * @param key Cryptographic key structure.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_cap Signature cap in bytes.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_sign(noxtls_hss_key_t *key,
                                 const uint8_t *message, uint32_t message_len,
                                 uint8_t *signature, uint32_t signature_cap,
@@ -2247,6 +2914,12 @@ noxtls_return_t noxtls_hss_sign(noxtls_hss_key_t *key,
 /* Legacy preset API                                                        */
 /* ======================================================================== */
 
+/**
+ * @brief HSS params from preset.
+ * @param param Algorithm parameter set identifier.
+ * @param params Algorithm parameter structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hss_params_from_preset(noxtls_lms_param_t param, noxtls_hss_params_t *params)
 {
     uint32_t lms_type = 0U;
@@ -2287,6 +2960,11 @@ noxtls_return_t noxtls_hss_params_from_preset(noxtls_lms_param_t param, noxtls_h
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief LMS public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_public_key_len(noxtls_lms_param_t param)
 {
     noxtls_hss_params_t p;
@@ -2297,6 +2975,11 @@ uint32_t noxtls_lms_public_key_len(noxtls_lms_param_t param)
     return noxtls_hss_public_key_len(&p);
 }
 
+/**
+ * @brief LMS secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_secret_key_len(noxtls_lms_param_t param)
 {
     noxtls_hss_params_t p;
@@ -2307,6 +2990,11 @@ uint32_t noxtls_lms_secret_key_len(noxtls_lms_param_t param)
     return NOXTLS_HSS_PRIVATE_KEY_LEN;
 }
 
+/**
+ * @brief LMS signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_lms_signature_len(noxtls_lms_param_t param)
 {
     noxtls_hss_params_t p;
@@ -2317,6 +3005,15 @@ uint32_t noxtls_lms_signature_len(noxtls_lms_param_t param)
     return noxtls_hss_signature_len(&p);
 }
 
+/**
+ * @brief LMS keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_lms_keygen(noxtls_lms_param_t param,
                                   uint8_t *public_key,
                                   uint32_t public_key_len,
@@ -2338,6 +3035,16 @@ noxtls_return_t noxtls_lms_keygen(noxtls_lms_param_t param,
     return noxtls_hss_keygen(&p, NULL, NULL, public_key, public_key_len, secret_key, secret_key_len);
 }
 
+/**
+ * @brief LMS sign.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_lms_sign(noxtls_lms_param_t param,
                                 const uint8_t *secret_key,
                                 const uint8_t *message,
@@ -2356,6 +3063,16 @@ noxtls_return_t noxtls_lms_sign(noxtls_lms_param_t param,
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief LMS verify.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_lms_verify(noxtls_lms_param_t param,
                                   const uint8_t *public_key,
                                   const uint8_t *message,

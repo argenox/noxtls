@@ -1,5 +1,3 @@
-> Superseded for 0.4.0 by the published guide [Certificate verification](docs/guides/certificate-verification.md) (`docs/docs/guides/certificate-verification.md`), which uses the current function names. This file is kept as source material.
-
 # Embedded Certificate Chain Memory
 
 Repository: `argenox/noxtls`, PR #52, version 0.3.10.

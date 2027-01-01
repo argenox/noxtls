@@ -10,8 +10,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 else()
     # Building as part of main project
     set(BUILDING_STANDALONE FALSE)
-    set(LIB_ROOT "${CMAKE_SOURCE_DIR}")
-    set(NOXTLS_LIB_ROOT "${CMAKE_SOURCE_DIR}/noxtls-lib")
+    set(LIB_ROOT "${NOXTLS_PROJECT_ROOT}")
+    set(NOXTLS_LIB_ROOT "${NOXTLS_PROJECT_ROOT}/noxtls-lib")
 endif()
 
 # Set C standard

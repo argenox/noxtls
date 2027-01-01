@@ -407,8 +407,80 @@ static void dsa_round_trip(const char *name, const uint8_t *p, uint32_t p_len, c
     (void)noxtls_dsa_key_free(&key);
 }
 
+/* The signer accepts a private key in [1, q - 1] only (issue 257). */
+static void test_dsa_private_range(const uint8_t *p, uint32_t p_len, const uint8_t *q, uint32_t q_len,
+                                   const uint8_t *g)
+{
+    static const char *const names[5] = { "x = 0", "x = q", "x = 2^N - 1", "x = 1", "x = q - 1" };
+    dsa_key_t key;
+    dsa_signature_t sig;
+    uint8_t x[32];
+    uint8_t msg[32] = { 0x42U };
+    char what[64];
+    int i;
+
+    if(!check((q_len <= sizeof(x)) &&
+              (noxtls_dsa_key_init(&key, p, p_len, q, q_len, g, p_len) == NOXTLS_RETURN_SUCCESS), "dsa_key_init")) {
+        return;
+    }
+    for(i = 0; i < 5; i += 1) {
+        const noxtls_return_t expected = (i < 3) ? NOXTLS_RETURN_INVALID_PARAM : NOXTLS_RETURN_SUCCESS;
+
+        (void)memset(x, (i == 2) ? 0xFF : 0, q_len);
+        if((i == 1) || (i == 4)) {
+            (void)memcpy(x, q, q_len);
+        }
+        if(i == 3) {
+            x[q_len - 1U] = 1U;
+        } else if(i == 4) {
+            x[q_len - 1U] &= 0xFEU; /* q is odd */
+        } else {
+            /* 0, q and all ones are complete */
+        }
+        (void)noxtls_dsa_key_set_private(&key, x);
+        (void)noxtls_dsa_signature_init(&sig, q_len);
+        (void)snprintf(what, sizeof(what), "DSA sign with %s", names[i]);
+        (void)check(noxtls_dsa_sign(&key, msg, sizeof(msg), &sig, NOXTLS_HASH_SHA_256) == expected, what);
+    }
+    (void)noxtls_dsa_key_free(&key);
+}
+
+/*
+ * Generated private keys are uniform in [1, q - 1] (issue 285). With q = 3 (p = 7, g = 2) a
+ * reduction mod q that turns 0 into 1 gives x = 1 in two thirds of the keys instead of half.
+ * 1150 of 2000 is more than six standard deviations from either.
+ */
+static void test_dsa_private_distribution(void)
+{
+    static const uint8_t p[1] = { 7U };
+    static const uint8_t q[1] = { 3U };
+    static const uint8_t g[1] = { 2U };
+    dsa_key_t key;
+    uint32_t count[3] = { 0U, 0U, 0U };
+    uint32_t bad = 0U;
+    uint32_t i;
+
+    if(!check(noxtls_dsa_key_init(&key, p, 1U, q, 1U, g, 1U) == NOXTLS_RETURN_SUCCESS, "dsa_key_init q = 3")) {
+        return;
+    }
+    for(i = 0U; i < 2000U; i += 1U) {
+        if((noxtls_dsa_key_generate(&key) != NOXTLS_RETURN_SUCCESS) || (key.x[0] < 1U) || (key.x[0] > 2U) ||
+           (key.y[0] != ((key.x[0] == 1U) ? 2U : 4U))) {
+            bad += 1U;
+        } else {
+            count[key.x[0]] += 1U;
+        }
+    }
+    (void)check(bad == 0U, "DSA generated x in [1, q - 1] with y = g^x");
+    (void)check((count[1] < 1150U) && (count[2] < 1150U), "DSA generated x is not biased");
+    (void)noxtls_dsa_key_free(&key);
+}
+
 static void test_dsa(void)
 {
+    test_dsa_private_distribution();
+    test_dsa_private_range(s_d1024_p, 128U, s_d1024_q, 20U, s_d1024_g);
+    test_dsa_private_range(s_d2048_p, 256U, s_d2048_q, 32U, s_d2048_g);
     dsa_round_trip("1024/160", s_d1024_p, 128U, s_d1024_q, 20U, s_d1024_g, s_d1024_x, s_d1024_y);
     dsa_round_trip("2048/256", s_d2048_p, 256U, s_d2048_q, 32U, s_d2048_g, s_d2048_x, s_d2048_y);
     test_mod_exp_no_trim(s_d1024_p, 128U);

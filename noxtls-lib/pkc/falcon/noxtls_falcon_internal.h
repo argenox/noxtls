@@ -99,6 +99,11 @@ noxtls_return_t noxtls_falcon_internal_get_param_spec(noxtls_falcon_param_t para
 
 /**
  * @brief Encode a public key `h` (14 bits per coefficient, header `0x00 | logn`).
+ * @param spec Parameter specification.
+ * @param h H input.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_encode_public_key(const noxtls_falcon_param_spec_t *spec,
                                                 const uint16_t *h,
@@ -107,6 +112,11 @@ noxtls_return_t noxtls_falcon_encode_public_key(const noxtls_falcon_param_spec_t
 
 /**
  * @brief Decode and range-check a public key; every coefficient must be `< q`.
+ * @param spec Parameter specification.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param h H parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_decode_public_key(const noxtls_falcon_param_spec_t *spec,
                                                 const uint8_t *encoded,
@@ -115,6 +125,13 @@ noxtls_return_t noxtls_falcon_decode_public_key(const noxtls_falcon_param_spec_t
 
 /**
  * @brief Encode a secret key `(f, g, F)` (header `0x50 | logn`).
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_encode_private_key(const noxtls_falcon_param_spec_t *spec,
                                                  const int8_t *f,
@@ -125,6 +142,13 @@ noxtls_return_t noxtls_falcon_encode_private_key(const noxtls_falcon_param_spec_
 
 /**
  * @brief Decode a secret key `(f, g, F)`; rejects the forbidden value `-2^(bits-1)`.
+ * @param spec Parameter specification.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param f F parameter.
+ * @param g G parameter.
+ * @param F F parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_decode_private_key(const noxtls_falcon_param_spec_t *spec,
                                                  const uint8_t *encoded,
@@ -137,6 +161,10 @@ noxtls_return_t noxtls_falcon_decode_private_key(const noxtls_falcon_param_spec_
  * @brief Compress `s2` (sign, 7 low bits, unary high part) into `encoded`.
  *
  * @param[out] used_len Number of bytes actually used (the rest of `encoded` is zeroed).
+ * @param s2 S2 input.
+ * @param coeff_count Coeff count.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
  * @return `NOXTLS_RETURN_INVALID_BLOCK_SIZE` when the encoding does not fit,
  *         `NOXTLS_RETURN_INVALID_PARAM` when a coefficient is out of range.
  */
@@ -148,6 +176,11 @@ noxtls_return_t noxtls_falcon_comp_encode(const int16_t *s2,
 
 /**
  * @brief Decompress `s2`; rejects `-0`, values above 2047 and non-zero trailing bits.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param s2 S2 parameter.
+ * @param coeff_count Coeff count.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_comp_decode(const uint8_t *encoded,
                                           uint32_t encoded_len,
@@ -156,6 +189,12 @@ noxtls_return_t noxtls_falcon_comp_decode(const uint8_t *encoded,
 
 /**
  * @brief Hash `salt || message` to a point of Z_q[x]/(x^n + 1) (SHAKE-256, rejection on 61445).
+ * @param salt Salt buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param c C parameter.
+ * @param n N parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_hash_to_point(const uint8_t *salt,
                                             const uint8_t *message,
@@ -163,11 +202,23 @@ noxtls_return_t noxtls_falcon_hash_to_point(const uint8_t *salt,
                                             uint16_t *c,
                                             uint32_t n);
 
-/** @return Bytes of workspace required by noxtls_falcon_internal_keygen() for `logn`. */
+/**
+ * @brief Falcon internal keygen ws len.
+ * @param logn Logn parameter.
+ * @return Bytes of workspace required by noxtls_falcon_internal_keygen() for `logn`.
+ */
 uint32_t noxtls_falcon_internal_keygen_ws_len(uint8_t logn);
-/** @return Bytes of workspace required by the signing core for `logn`. */
+/**
+ * @brief Falcon internal sign ws len.
+ * @param logn Logn parameter.
+ * @return Bytes of workspace required by the signing core for `logn`.
+ */
 uint32_t noxtls_falcon_internal_sign_ws_len(uint8_t logn);
-/** @return Bytes of workspace required by noxtls_falcon_internal_verify() for `logn`. */
+/**
+ * @brief Falcon internal verify ws len.
+ * @param logn Logn parameter.
+ * @return Bytes of workspace required by noxtls_falcon_internal_verify() for `logn`.
+ */
 uint32_t noxtls_falcon_internal_verify_ws_len(uint8_t logn);
 
 /**
@@ -178,6 +229,10 @@ uint32_t noxtls_falcon_internal_verify_ws_len(uint8_t logn);
  * @param[out] f,g,F,G Secret polynomials (n entries each).
  * @param[out] h Public polynomial `g/f mod q`.
  * @param[in] ws Workspace (8-byte aligned) of noxtls_falcon_internal_keygen_ws_len() bytes.
+ * @param g G parameter.
+ * @param F F parameter.
+ * @param G G parameter.
+ * @param ws_len Workspace buffer length in bytes.
  * @return `NOXTLS_RETURN_SUCCESS`, or `NOXTLS_RETURN_FAILED` when this candidate is rejected
  *         (the caller samples again), or another error code.
  */
@@ -195,6 +250,12 @@ noxtls_return_t noxtls_falcon_internal_keygen(const noxtls_falcon_param_spec_t *
  * @brief Recompute `G = g*F/f mod q` (centered) and reject keys with `|G| > 127`.
  *
  * @param[in] tmp Scratch of `4*n` bytes (2-byte aligned).
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_internal_complete_private(const noxtls_falcon_param_spec_t *spec,
                                                         const int8_t *f,
@@ -207,6 +268,11 @@ noxtls_return_t noxtls_falcon_internal_complete_private(const noxtls_falcon_para
  * @brief Compute the public key `h = g/f mod q`; fails if `f` is not invertible.
  *
  * @param[in] tmp Scratch of `2*n` bytes.
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param h H parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_internal_compute_public(const noxtls_falcon_param_spec_t *spec,
                                                       const int8_t *f,
@@ -223,6 +289,15 @@ noxtls_return_t noxtls_falcon_internal_compute_public(const noxtls_falcon_param_
  *
  * @param[in] ws Workspace of noxtls_falcon_internal_sign_ws_len() bytes (8-byte aligned);
  *               the first `72*n` bytes are used as floating-point scratch.
+ * @param spec Parameter specification.
+ * @param rng Random number generator / XOF context.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G input.
+ * @param hm Hm input.
+ * @param s2 S2 parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_internal_sign_dyn(const noxtls_falcon_param_spec_t *spec,
                                                 noxtls_sha3_ctx_t *rng,
@@ -241,6 +316,17 @@ noxtls_return_t noxtls_falcon_internal_sign_dyn(const noxtls_falcon_param_spec_t
  * round-3 KAT signatures.  `comp` receives the compressed `s2` (variable length, no header).
  *
  * @param[in] ws Workspace of noxtls_falcon_internal_sign_ws_len() bytes (8-byte aligned).
+ * @param spec Parameter specification.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param salt Salt buffer.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param comp Comp parameter.
+ * @param comp_cap Comp cap in bytes.
+ * @param comp_len Comp len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_falcon_internal_sign_seeded(const noxtls_falcon_param_spec_t *spec,
                                                    const uint8_t *secret_key,
@@ -258,6 +344,12 @@ noxtls_return_t noxtls_falcon_internal_sign_seeded(const noxtls_falcon_param_spe
  * @brief Verify a decoded signature `(salt, s2)` against an encoded public key.
  *
  * @param[in] ws Workspace of noxtls_falcon_internal_verify_ws_len() bytes.
+ * @param spec Parameter specification.
+ * @param public_key Public key buffer.
+ * @param salt Salt buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param s2 S2 input.
  * @return `NOXTLS_RETURN_SUCCESS` if valid, `NOXTLS_RETURN_FAILED` if not short enough,
  *         `NOXTLS_RETURN_BAD_DATA` for malformed keys.
  */
@@ -271,6 +363,9 @@ noxtls_return_t noxtls_falcon_internal_verify(const noxtls_falcon_param_spec_t *
 
 /**
  * @brief Test hook: `exp(-x) * ccs * 2^63` with the integer polynomial of the specification.
+ * @param x X parameter.
+ * @param ccs Ccs parameter.
+ * @return Computed result or status value.
  */
 uint64_t noxtls_falcon_internal_expm_p63(double x, double ccs);
 

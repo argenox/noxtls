@@ -37,85 +37,32 @@ SKIP_SETTING_IDS = frozenset(
         "NOXTLS_STATIC_ALLOCATOR_MODE_LEGACY",
         "NOXTLS_STATIC_ALLOCATOR_MODE_BUCKETS",
         "NOXTLS_STATIC_ALLOCATOR_MODE_HYBRID",
+        "NOXTLS_DRBG_MECHANISM_CTR",
+        "NOXTLS_DRBG_MECHANISM_HMAC",
+        "NOXTLS_DRBG_MECHANISM_HASH",
+        "NOXTLS_ECDSA_NONCE_RANDOM",
+        "NOXTLS_ECDSA_NONCE_DETERMINISTIC",
+        "NOXTLS_ECDSA_NONCE_HEDGED",
     }
 )
 
-# Root CMake maps these via NOXTLS_CFG_* / noxtls_define_bool (see noxtls/CMakeLists.txt).
-CMAKE_BOOL_CACHE_VARS: frozenset[str] = frozenset(
-    {
-        "NOXTLS_FEATURE_CC13XX_HW_ACCEL",
-        "NOXTLS_FEATURE_CC13XX_AES_ACCEL",
-        "NOXTLS_FEATURE_CC13XX_P256_ACCEL",
-        "NOXTLS_FEATURE_CC13XX_X25519_ACCEL",
-        "NOXTLS_FEATURE_HASH",
-        "NOXTLS_FEATURE_HMAC",
-        "NOXTLS_FEATURE_HKDF",
-        "NOXTLS_FEATURE_PBKDF2",
-        "NOXTLS_FEATURE_ENCRYPTION",
-        "NOXTLS_FEATURE_DRBG",
-        "NOXTLS_FEATURE_PKC",
-        "NOXTLS_FEATURE_CERT",
-        "NOXTLS_FEATURE_TLS",
-        "NOXTLS_FEATURE_TLS10",
-        "NOXTLS_FEATURE_TLS11",
-        "NOXTLS_FEATURE_TLS12",
-        "NOXTLS_FEATURE_TLS13",
-        "NOXTLS_FEATURE_DTLS",
-        "NOXTLS_HAVE_CERT_WRITE",
-        "NOXTLS_FEATURE_MD4",
-        "NOXTLS_FEATURE_MD5",
-        "NOXTLS_FEATURE_SHA1",
-        "NOXTLS_FEATURE_SHA224",
-        "NOXTLS_FEATURE_SHA256",
-        "NOXTLS_FEATURE_SHA384",
-        "NOXTLS_FEATURE_SHA512",
-        "NOXTLS_FEATURE_SHA3",
-        "NOXTLS_FEATURE_RIPEMD160",
-        "NOXTLS_FEATURE_BLAKE2",
-        "NOXTLS_FEATURE_AES",
-        "NOXTLS_FEATURE_AES_128",
-        "NOXTLS_FEATURE_AES_192",
-        "NOXTLS_FEATURE_AES_256",
-        "NOXTLS_FEATURE_AES_ECB",
-        "NOXTLS_FEATURE_AES_CBC",
-        "NOXTLS_FEATURE_AES_CTR",
-        "NOXTLS_FEATURE_AES_CFB",
-        "NOXTLS_FEATURE_AES_OFB",
-        "NOXTLS_FEATURE_AES_XTS",
-        "NOXTLS_FEATURE_AES_GCM",
-        "NOXTLS_FEATURE_AES_CCM",
-        "NOXTLS_FEATURE_AES_CMAC",
-        "NOXTLS_FEATURE_AES_ACCEL_NI",
-        "NOXTLS_FEATURE_AES_ACCEL_APPLE",
-        "NOXTLS_FEATURE_ARIA",
-        "NOXTLS_FEATURE_CAMELLIA",
-        "NOXTLS_FEATURE_CHACHA20_POLY1305",
-        "NOXTLS_FEATURE_DES",
-        "NOXTLS_FEATURE_RC4",
-        "NOXTLS_FEATURE_RSA",
-        "NOXTLS_FEATURE_ECC",
-        "NOXTLS_FEATURE_ECDSA",
-        "NOXTLS_FEATURE_ECDH",
-        "NOXTLS_FEATURE_DH",
-        "NOXTLS_FEATURE_X25519",
-        "NOXTLS_FEATURE_X448",
-        "NOXTLS_FEATURE_ED25519",
-        "NOXTLS_FEATURE_ED448",
-        "NOXTLS_FEATURE_DSA",
-        "NOXTLS_FEATURE_ML_KEM",
-        "NOXTLS_FEATURE_HQC",
-        "NOXTLS_FEATURE_ML_DSA",
-        "NOXTLS_FEATURE_SLH_DSA",
-        "NOXTLS_FEATURE_SPAKE2P",
-        "NOXTLS_FEATURE_SPAKE2P_RFC9383",
-        "NOXTLS_FEATURE_SPAKE2P_MATTER",
-        "NOXTLS_FEATURE_MATTER_PASE",
-        "NOXTLS_FEATURE_ECJPAKE",
-        "NOXTLS_FEATURE_DTLS_ECJPAKE",
-        "NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES",
-        "NOXTLS_TLS12_ENABLE_SHA1_SIGNATURES",
-    }
-)
+def read_cmake_cache_vars() -> dict[str, str]:
+    """{macro: NOXTLS_CFG_* variable} of every macro the root CMakeLists.txt defines.
+
+    Such a macro must reach the build through its cache variable: a port that only
+    added a compile definition would contradict the definition of the root file.
+    """
+    text = (NOXTLS_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    result = dict(
+        re.findall(r"^noxtls_define_bool\((NOXTLS_\w+) (NOXTLS_CFG_\w+)\)", text, re.MULTILINE)
+    )
+    # The role switches are defined only when OFF, so they have no noxtls_define_bool().
+    for role in ("CLIENT", "SERVER"):
+        result[f"NOXTLS_FEATURE_TLS_{role}"] = f"NOXTLS_CFG_FEATURE_TLS_{role}"
+    return result
+
+
+CMAKE_CACHE_VARS: dict[str, str] = read_cmake_cache_vars()
 
 EXPR_RE = re.compile(r"\(\s*(\d+)\s*\*\s*(\d+)\s*\)")
 
@@ -163,7 +110,7 @@ INT_METADATA: dict[str, dict[str, object]] = {
     },
     "NOXTLS_RSA_MILLER_RABIN_ITERATIONS_SMALL": {
         "prompt": "RSA: Miller-Rabin iterations (small primes)",
-        "range": (1, 32),
+        "range": (1, 64),
     },
     "NOXTLS_RSA_MILLER_RABIN_ITERATIONS_LARGE": {
         "prompt": "RSA: Miller-Rabin iterations (large primes)",
@@ -193,7 +140,49 @@ INT_METADATA: dict[str, dict[str, object]] = {
         "prompt": "ECC: point-multiplication window size (0=Montgomery only)",
         "range": (0, 8),
     },
+    "NOXTLS_MLDSA_SIGN_CACHE": {
+        "prompt": "ML-DSA: signing workspace cache level (0=min RAM, 1=matrix A, 2=A+secret NTTs)",
+        "range": (0, 2),
+    },
 }
+
+
+@dataclass(frozen=True)
+class EnumSetting:
+    """An option whose value is one of a fixed set of named constants.
+
+    The header default is derived from other switches, so the catalog has no number
+    for it. @p defaults are (value, Kconfig condition or None), first match wins.
+    """
+
+    constants: tuple[tuple[str, int], ...]
+    defaults: tuple[tuple[int, str | None], ...]
+
+
+ENUM_SETTINGS: dict[str, EnumSetting] = {
+    "NOXTLS_DRBG_DEFAULT_MECHANISM": EnumSetting(
+        constants=(
+            ("NOXTLS_DRBG_MECHANISM_CTR", 0),
+            ("NOXTLS_DRBG_MECHANISM_HMAC", 1),
+            ("NOXTLS_DRBG_MECHANISM_HASH", 2),
+        ),
+        defaults=((0, "NOXTLS_FEATURE_CTR_DRBG"), (1, "NOXTLS_FEATURE_HMAC_DRBG"), (2, None)),
+    ),
+    "NOXTLS_ECDSA_NONCE_MODE": EnumSetting(
+        constants=(
+            ("NOXTLS_ECDSA_NONCE_RANDOM", 0),
+            ("NOXTLS_ECDSA_NONCE_DETERMINISTIC", 1),
+            ("NOXTLS_ECDSA_NONCE_HEDGED", 2),
+        ),
+        defaults=((2, "NOXTLS_FEATURE_HMAC_DRBG"), (0, None)),
+    ),
+}
+
+# Fixed values that other settings are compared with. Not options, but the standalone
+# ESP-IDF configuration header does not include noxtls_config.h, so it defines them.
+HEADER_CONSTANTS: tuple[tuple[str, int], ...] = tuple(
+    constant for enum in ENUM_SETTINGS.values() for constant in enum.constants
+)
 
 
 @dataclass(frozen=True)
@@ -235,16 +224,7 @@ class Setting:
 
 
 def macro_to_cmake_cache(macro_id: str) -> str | None:
-    if macro_id in CMAKE_BOOL_CACHE_VARS:
-        if macro_id.startswith("NOXTLS_FEATURE_"):
-            return "NOXTLS_CFG_" + macro_id[len("NOXTLS_") :]
-        if macro_id == "NOXTLS_HAVE_CERT_WRITE":
-            return "NOXTLS_CFG_HAVE_CERT_WRITE"
-        if macro_id == "NOXTLS_TLS12_ENABLE_LEGACY_CIPHER_SUITES":
-            return "NOXTLS_CFG_TLS12_ENABLE_LEGACY_CIPHER_SUITES"
-        if macro_id == "NOXTLS_TLS12_ENABLE_SHA1_SIGNATURES":
-            return "NOXTLS_CFG_TLS12_ENABLE_SHA1_SIGNATURES"
-    return None
+    return CMAKE_CACHE_VARS.get(macro_id)
 
 
 def should_skip_setting(setting_id: str, setting_type: str) -> bool:
@@ -308,6 +288,12 @@ def parse_setting(elem: ET.Element) -> Setting | None:
     setting_type = elem.attrib.get("type", "boolean")
     if should_skip_setting(setting_id, setting_type):
         return None
+    # A switch whose header default is another macro (NOXTLS_FEATURE_CTR_DRBG follows
+    # NOXTLS_FEATURE_AES) is catalogued as an integer; an int symbol would have no value.
+    if setting_type == "integer" and setting_id in CMAKE_CACHE_VARS:
+        setting_type = "boolean"
+    if setting_id in ENUM_SETTINGS:
+        setting_type = "enum"
     desc_elem = elem.find("description")
     description = desc_elem.text.strip() if desc_elem is not None and desc_elem.text else ""
     return Setting(
@@ -335,7 +321,7 @@ def walk_settings(parent: ET.Element, out: list[Setting]) -> None:
             walk_settings(child, out)
 
 
-def emit_kconfig_setting(s: Setting, indent: str) -> list[str]:
+def emit_kconfig_setting(s: Setting, indent: str, flavor: str = "zephyr") -> list[str]:
     lines: list[str] = []
     sym = s.id
     if s.type == "boolean":
@@ -344,7 +330,13 @@ def emit_kconfig_setting(s: Setting, indent: str) -> list[str]:
         lines.append(f'{indent}\tbool "{s.name}"')
         if s.legacy:
             lines.append(f'{indent}\t# legacy algorithm / option')
-        lines.append(f'{indent}\tdefault {default_line}')
+        if sym == "NOXTLS_AES_ROM_TABLES" and flavor == "zephyr":
+            lines.append(
+                f"{indent}\tdefault n if ARM && CPU_CORTEX_M && !CPU_CORTEX_M0 && !CPU_CORTEX_M0PLUS"
+            )
+            lines.append(f"{indent}\tdefault y")
+        else:
+            lines.append(f'{indent}\tdefault {default_line}')
         for ref, value in s.depends:
             if value == "1":
                 lines.append(f"{indent}\tdepends on {ref}")
@@ -356,6 +348,23 @@ def emit_kconfig_setting(s: Setting, indent: str) -> list[str]:
                 part = part.strip()
                 if part:
                     lines.append(f'{indent}\t  {escape_kconfig_help(part)}')
+        lines.append("")
+    elif s.type == "enum":
+        enum = ENUM_SETTINGS[s.id]
+        values = [value for _, value in enum.constants]
+        choices = ", ".join(f"{value}={name}" for name, value in enum.constants)
+        lines.append(f'{indent}config {sym}')
+        lines.append(f'{indent}\tint "{s.name} ({min(values)}..{max(values)})"')
+        for value, condition in enum.defaults:
+            suffix = "" if condition is None else f" if {condition}"
+            lines.append(f"{indent}\tdefault {value}{suffix}")
+        lines.append(f"{indent}\trange {min(values)} {max(values)}")
+        lines.append(f'{indent}\thelp')
+        lines.append(f'{indent}\t  Values: {choices}.')
+        for part in s.description.split("\n"):
+            part = part.strip()
+            if part:
+                lines.append(f'{indent}\t  {escape_kconfig_help(part)}')
         lines.append("")
     elif s.type == "integer":
         default_line = parse_int_default(s.default)
@@ -381,7 +390,7 @@ def emit_kconfig_setting(s: Setting, indent: str) -> list[str]:
     return lines
 
 
-def generate_kconfig(catalog: ET.Element, ts: str) -> str:
+def generate_kconfig(catalog: ET.Element, ts: str, flavor: str = "zephyr") -> str:
     lines = [
         "# SPDX-License-Identifier: Apache-2.0",
         "# Generated from noxtls_config_catalog.xml — do not edit by hand.",
@@ -403,12 +412,13 @@ def generate_kconfig(catalog: ET.Element, ts: str) -> str:
             continue
         settings: list[Setting] = []
         walk_settings(category, settings)
+        resolve_named_defaults(settings, catalog)
         if not settings:
             continue
         by_category.append((cat_name or "Other", settings))
         all_settings.extend(settings)
 
-    int_settings: list[Setting] = [s for s in all_settings if s.type == "integer"]
+    int_settings: list[Setting] = [s for s in all_settings if s.type in ("integer", "enum")]
     int_ids = {s.id for s in int_settings}
 
     if int_settings:
@@ -428,7 +438,7 @@ def generate_kconfig(catalog: ET.Element, ts: str) -> str:
         lines.append('\t\tcomment "Reduce these to lower RAM/stack usage on constrained targets."')
         lines.append("")
         for s in ordered:
-            lines.extend(emit_kconfig_setting(s, "\t\t"))
+            lines.extend(emit_kconfig_setting(s, "\t\t", flavor))
         lines.append("\tendmenu")
         lines.append("")
 
@@ -438,7 +448,7 @@ def generate_kconfig(catalog: ET.Element, ts: str) -> str:
             continue
         lines.append(f'\tmenu "{menu_title}"')
         for s in feature_settings:
-            lines.extend(emit_kconfig_setting(s, "\t\t"))
+            lines.extend(emit_kconfig_setting(s, "\t\t", flavor))
         lines.append("\tendmenu")
         lines.append("")
 
@@ -489,7 +499,7 @@ def generate_cmake(settings: list[Setting], flavor: str, ts: str) -> str:
                 cache_mapped.append(s)
             else:
                 header_bools.append(s)
-        elif s.type == "integer":
+        elif s.type in ("integer", "enum"):
             header_ints.append(s)
 
     lines.append("# --- CMake cache variables (control which sources are built) ---")
@@ -509,7 +519,9 @@ def generate_cmake(settings: list[Setting], flavor: str, ts: str) -> str:
         lines.append("")
 
     for s in header_ints:
-        lines.append(compile_def(s.id, f"${{CONFIG_{s.id}}}"))
+        lines.append(f'if(NOT "${{CONFIG_{s.id}}}" STREQUAL "")')
+        lines.append(f"  {compile_def(s.id, f'${{CONFIG_{s.id}}}')}")
+        lines.append("endif()")
 
     lines.append("")
     return "\n".join(lines)
@@ -534,11 +546,21 @@ def generate_esp_config_header_cmake(settings: list[Setting], ts: str) -> str:
         "",
     ]
 
+    for name, value in HEADER_CONSTANTS:
+        lines.append(f'string(APPEND _noxtls_hdr "#define {name} {value}\\n")')
+    lines.append("")
+
     for s in sorted(settings, key=lambda x: x.id):
         if s.type == "boolean":
             cache_var = macro_to_cmake_cache(s.id)
             if cache_var is not None:
-                lines.append(f"if({cache_var})")
+                # The value the library was built with: a profile changes it in the
+                # library's directory scope only.
+                lines.append(
+                    f"get_directory_property(_noxtls_value DIRECTORY ${{NOXTLS_PROJECT_ROOT}} "
+                    f"DEFINITION {cache_var})"
+                )
+                lines.append("if(_noxtls_value)")
             else:
                 lines.append(f"if(CONFIG_{s.id})")
             lines.append(f'  string(APPEND _noxtls_hdr "#define {s.id} 1\\n")')
@@ -546,10 +568,12 @@ def generate_esp_config_header_cmake(settings: list[Setting], ts: str) -> str:
             lines.append(f'  string(APPEND _noxtls_hdr "#define {s.id} 0\\n")')
             lines.append("endif()")
             lines.append("")
-        elif s.type == "integer":
+        elif s.type in ("integer", "enum"):
+            lines.append(f'if(NOT "${{CONFIG_{s.id}}}" STREQUAL "")')
             lines.append(
-                f'string(APPEND _noxtls_hdr "#define {s.id} ${{CONFIG_{s.id}}}\\n")'
+                f'  string(APPEND _noxtls_hdr "#define {s.id} ${{CONFIG_{s.id}}}\\n")'
             )
+            lines.append("endif()")
             lines.append("")
 
     lines.extend(
@@ -576,6 +600,9 @@ def generate_esp_config_header_cmake(settings: list[Setting], ts: str) -> str:
             "if(CONFIG_NOXTLS_PROFILE_FIPS_LIKE)",
             '  string(APPEND _noxtls_hdr "#define NOXTLS_PROFILE_FIPS_LIKE 1\\n")',
             "endif()",
+            "if(CONFIG_NOXTLS_PROFILE_CNSA2_TLS13)",
+            '  string(APPEND _noxtls_hdr "#define NOXTLS_PROFILE_CNSA2_TLS13 1\\n")',
+            "endif()",
             "",
             '  string(APPEND _noxtls_hdr "\\n#endif /* _NOXTLS_CONFIG_FEATURES_H_ */\\n")',
             '  file(WRITE "${out_file}" "${_noxtls_hdr}")',
@@ -596,6 +623,17 @@ def collect_all_settings(catalog: ET.Element) -> list[Setting]:
             continue
         walk_settings(category, settings)
     return settings
+
+
+def resolve_named_defaults(settings: list[Setting], catalog: ET.Element) -> None:
+    """Replace an integer default that names a constant by the constant's value."""
+    defaults = {e.attrib.get("id", ""): e.attrib.get("default", "") for e in catalog.iter("setting")}
+    for s in settings:
+        if s.type == "integer":
+            raw = s.default
+            for _ in range(4):
+                raw = defaults.get(raw.strip(), raw)
+            s.default = raw
 
 
 def resolve_generation_timestamp(check_mode: bool) -> str:
@@ -629,13 +667,11 @@ def main() -> int:
     catalog = ET.parse(CATALOG_XML).getroot()
     settings = collect_all_settings(catalog)
     ts = resolve_generation_timestamp(args.check)
-    kconfig_text = generate_kconfig(catalog, ts)
-
     esp_config_header_cmake = NOXTLS_ROOT / "ports" / "esp-idf" / "noxtls_esp_idf_config_header.cmake"
 
     outputs: list[tuple[Path, str]] = []
     for port in PORTS:
-        outputs.append((port.kconfig_out, kconfig_text))
+        outputs.append((port.kconfig_out, generate_kconfig(catalog, ts, port.flavor)))
         outputs.append((port.cmake_out, generate_cmake(settings, port.flavor, ts)))
     outputs.append((esp_config_header_cmake, generate_esp_config_header_cmake(settings, ts)))
 

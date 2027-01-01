@@ -190,6 +190,20 @@ REGISTER_TEST(test_block_failure_and_context_contract)
     return 0;
 }
 
+/* A context that was never prepared (or was wiped by a failed init) must be
+ * refused before any backend sees it (#145). */
+REGISTER_TEST(test_unprepared_context_never_reaches_backend)
+{
+    noxtls_aes_context_t ctx = {0};
+    uint8_t output[16] = {0};
+    reset_port();
+    UTNOX_EQUALS(noxtls_aes_encrypt_block_ctx_internal(&ctx, s_data, output), NOXTLS_RETURN_NOT_INITIALIZED);
+    UTNOX_EQUALS(noxtls_aes_decrypt_block_ctx_internal(&ctx, s_data, output), NOXTLS_RETURN_NOT_INITIALIZED);
+    UTNOX_EQUALS(s_calls, 0U);
+    UTNOX_EQUALS(erased(output, sizeof(output)), true);
+    return 0;
+}
+
 #if !NOXTLS_FEATURE_STM32_HW_AES_ONLY && !NOXTLS_FEATURE_NRF52_HW_AES_ONLY
 REGISTER_TEST(test_fips197_software_fallback_vectors)
 {
@@ -493,6 +507,8 @@ REGISTER_TEST(test_drbg_each_scalar_failure_invalidates_state)
 
 REGISTER_TEST(test_ccm_nonce_and_block_boundaries)
 {
+    /* The CBC one-shots reject a NULL IV; these cases use an explicit zero IV. */
+    static const uint8_t s_zero_iv[16] = { 0U };
     uint8_t output[32], cipher[32], tag[16];
     unsigned length;
     for (length = 7U; length <= 13U; ++length) {
@@ -511,12 +527,12 @@ REGISTER_TEST(test_ccm_nonce_and_block_boundaries)
     UTNOX_EQUALS(noxtls_aes_encrypt_ecb(s_key, s_data, 17U, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
     UTNOX_EQUALS(noxtls_aes_decrypt_ecb(s_key, s_data, 17U, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
     reset_port();
-    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, 17U, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, 17U, s_zero_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_SUCCESS);
     reset_port(); s_fail_at = 2U; memset(output, 0x55, sizeof(output));
-    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, 17U, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_TIMEOUT);
+    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, 17U, s_zero_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_TIMEOUT);
     UTNOX_EQUALS(erased(output, sizeof(output)), true);
-    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, UINT32_MAX, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
-    UTNOX_EQUALS(noxtls_aes_decrypt_cbc(s_key, s_data, 17U, NULL, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
+    UTNOX_EQUALS(noxtls_aes_encrypt_cbc(s_key, s_data, UINT32_MAX, s_zero_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
+    UTNOX_EQUALS(noxtls_aes_decrypt_cbc(s_key, s_data, 17U, s_zero_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_INVALID_BLOCK_SIZE);
     UTNOX_EQUALS(noxtls_aes_ccm_encrypt(s_key, NOXTLS_AES_128_BIT, s_iv, 13U,
         NULL, 0U, s_data, 65536U, cipher, tag, 4U), NOXTLS_RETURN_INVALID_PARAM);
     UTNOX_EQUALS(noxtls_aes_ccm_decrypt(s_key, NOXTLS_AES_128_BIT, s_iv, 13U,
@@ -552,15 +568,30 @@ REGISTER_TEST(test_unsupported_context_and_final_success)
 REGISTER_TEST(test_xts_partial_and_cmac_partial_failures)
 {
     noxtls_aes_cmac_context_t ctx;
-    uint8_t output[32];
+    static const uint8_t data[33] = {0};
+    uint8_t output[34];
     unsigned at;
-    reset_port();
-    UTNOX_EQUALS(noxtls_aes_encrypt_xts(s_key, s_data, 17U, s_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_SUCCESS);
-    for (at = 1U; at <= 4U; ++at) {
-        reset_port(); s_fail_at = at; memset(output, 0x55, sizeof(output));
-        UTNOX_EQUALS(noxtls_aes_encrypt_xts(s_key, s_data, 17U, s_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_TIMEOUT);
-        UTNOX_EQUALS(erased(output, 17U), true);
-        UTNOX_EQUALS(output[17], 0x55U);
+    unsigned dir;
+    unsigned n;
+    /* Ciphertext stealing: the tweak block, any leading full block and two more.
+     * 17 bytes make 3 port calls and 33 bytes make 4; fail each one in turn. */
+    static const uint32_t lengths[2] = { 17U, 33U };
+
+    for (n = 0U; n < 2U; ++n) {
+        const uint32_t len = lengths[n];
+        for (dir = 0U; dir < 2U; ++dir) {
+            noxtls_return_t (*xts)(const uint8_t *, const uint8_t *, uint32_t, const uint8_t *, uint8_t *,
+                                   noxtls_aes_type_t) = (dir == 0U) ? noxtls_aes_encrypt_xts : noxtls_aes_decrypt_xts;
+            reset_port();
+            UTNOX_EQUALS(xts(s_key, data, len, s_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_SUCCESS);
+            UTNOX_EQUALS(s_calls, 3U + n);
+            for (at = 1U; at <= (3U + n); ++at) {
+                reset_port(); s_fail_at = at; memset(output, 0x55, sizeof(output));
+                UTNOX_EQUALS(xts(s_key, data, len, s_iv, output, NOXTLS_AES_128_BIT), NOXTLS_RETURN_TIMEOUT);
+                UTNOX_EQUALS(erased(output, len), true);
+                UTNOX_EQUALS(output[len], 0x55U);
+            }
+        }
     }
 
     UTNOX_EQUALS(noxtls_aes_cmac_init(&ctx, s_key, (noxtls_aes_type_t)9), NOXTLS_RETURN_INVALID_PARAM);
@@ -624,6 +655,7 @@ void utnox_register_tests(void)
 {
     register_test("test_block_failure_and_context_contract", test_block_failure_and_context_contract);
     register_test("test_gcm_native_aead_errors", test_gcm_native_aead_errors);
+    register_test("test_unprepared_context_never_reaches_backend", test_unprepared_context_never_reaches_backend);
 #if !NOXTLS_FEATURE_STM32_HW_AES_ONLY && !NOXTLS_FEATURE_NRF52_HW_AES_ONLY
     register_test("test_fips197_software_fallback_vectors", test_fips197_software_fallback_vectors);
     register_test("test_direct_mode_each_failure_position", test_direct_mode_each_failure_position);

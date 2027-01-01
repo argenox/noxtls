@@ -28,12 +28,7 @@
 #define NOXTLS_ECDSA_PROFILE 0
 #endif
 #if NOXTLS_ECDSA_PROFILE
-#if defined(__has_include) && defined(ESP_PLATFORM) && __has_include("esp_timer.h")
-#include "esp_timer.h"
-
-#else
-#include <time.h>
-#endif
+#include "common/noxtls_time.h"
 #endif
 
 #include "common/noxtls_memory.h"
@@ -51,13 +46,11 @@
 #include "mdigest/sha256/noxtls_sha256.h"
 #include "mdigest/sha512/noxtls_sha512.h"
 #include "pkc/noxtls_pkc_rng.h"
+#if NOXTLS_FEATURE_HMAC_DRBG
+#include "drbg/noxtls_drbg_internal.h"
+#endif
 #ifdef ESP_PLATFORM
 #include "noxtls_esp_hw_crypto.h"
-#endif
-#ifdef __has_include
-#if defined(ESP_PLATFORM) && __has_include("esp_timer.h")
-#include "esp_timer.h"
-#endif
 #endif
 
 #if NOXTLS_FEATURE_ECDSA
@@ -75,49 +68,12 @@
 
 
 /**
- * @brief Bytes remaining between cursor and one-past-end (same object).
+ * @internal
+ * @brief ECDSA bytes remaining.
+ * @param ptr Ptr input.
+ * @param end End input.
+ * @return Computed result or status value.
  */
-static uint32_t ecdsa_shift_right(uint32_t value, uint32_t count)
-{
-    uint32_t result = 0U;
-    switch(count) {
-    case 0U: result = value >> 0U; break;
-    case 1U: result = value >> 1U; break;
-    case 2U: result = value >> 2U; break;
-    case 3U: result = value >> 3U; break;
-    case 4U: result = value >> 4U; break;
-    case 5U: result = value >> 5U; break;
-    case 6U: result = value >> 6U; break;
-    case 7U: result = value >> 7U; break;
-    case 8U: result = value >> 8U; break;
-    case 9U: result = value >> 9U; break;
-    case 10U: result = value >> 10U; break;
-    case 11U: result = value >> 11U; break;
-    case 12U: result = value >> 12U; break;
-    case 13U: result = value >> 13U; break;
-    case 14U: result = value >> 14U; break;
-    case 15U: result = value >> 15U; break;
-    case 16U: result = value >> 16U; break;
-    case 17U: result = value >> 17U; break;
-    case 18U: result = value >> 18U; break;
-    case 19U: result = value >> 19U; break;
-    case 20U: result = value >> 20U; break;
-    case 21U: result = value >> 21U; break;
-    case 22U: result = value >> 22U; break;
-    case 23U: result = value >> 23U; break;
-    case 24U: result = value >> 24U; break;
-    case 25U: result = value >> 25U; break;
-    case 26U: result = value >> 26U; break;
-    case 27U: result = value >> 27U; break;
-    case 28U: result = value >> 28U; break;
-    case 29U: result = value >> 29U; break;
-    case 30U: result = value >> 30U; break;
-    case 31U: result = value >> 31U; break;
-    default: result = 0U; break;
-    }
-    return result;
-}
-
 static size_t ecdsa_bytes_remaining(const uint8_t *ptr, const uint8_t *end)
 {
     uintptr_t start_addr;
@@ -167,12 +123,12 @@ volatile uint32_t noxtls_ecdsa_sign_last_stage = 0U;
 
 
 /**
+ * @internal
  * @brief Print a hex string
  *
  * @param[in] label The label to print the hex string from
  * @param[in] buf The buffer to print the hex string from
  * @param[in] len The length of the buffer to print the hex string from
- * @return void
  */
 static void ecdsa_debug_hex(const uint8_t *label, const uint8_t *buf, uint32_t len)
 {
@@ -190,27 +146,22 @@ static void ecdsa_debug_hex(const uint8_t *label, const uint8_t *buf, uint32_t l
 #endif
 
 /**
+ * @internal
  * @brief Get the current time in microseconds
  *
  * @return The current time in microseconds
  */
 static uint64_t ecdsa_profile_now_us(void)
 {
-#if !NOXTLS_ECDSA_PROFILE
-    return 0U;
-#elif defined(__has_include) && defined(ESP_PLATFORM) && __has_include("esp_timer.h")
-    return (uint64_t)esp_timer_get_time();
+#if NOXTLS_ECDSA_PROFILE
+    return noxtls_time_mono_us();
 #else
-    clock_t now = clock();
-
-    if (now <= (clock_t)0) {
-        return 0U;
-    }
-    return ((uint64_t)now * 1000000U) / (uint64_t)CLOCKS_PER_SEC;
+    return 0U;
 #endif
 }
 
 /**
+ * @internal
  * @brief Get the elapsed time in microseconds
  *
  * @param[in] start_us The start time in microseconds
@@ -241,6 +192,7 @@ const noxtls_ecdsa_sign_timing_t *noxtls_ecdsa_last_sign_timing(void)
 }
 
 /**
+ * @internal
  * @brief Generate bits from the DRBG
  *
  * @param[out] out The output to generate the bits into
@@ -256,6 +208,7 @@ static noxtls_return_t ecdsa_drbg_generate_bits(uint8_t *out, uint32_t requested
 }
 
 /**
+ * @internal
  * @brief Check if the order is P-256
  *
  * @param[in] mod The modulus to check if the order is P-256 from
@@ -282,12 +235,42 @@ static int ecdsa_order_is_p256(const uint8_t *mod, uint32_t size)
     return 1;
 }
 
+#if NOXTLS_ECC_P384_FAST && NOXTLS_ECC_ENABLE_SECP384R1 && \
+    !(defined(NOXTLS_P384_GENERIC_ARITHMETIC) && NOXTLS_P384_GENERIC_ARITHMETIC)
 /**
+ * @internal
+ * @brief Check if the order is the secp384r1 group order
+ *
+ * @param mod The order
+ * @param size The size of the order
+ * @return 1 if the order is secp384r1, 0 otherwise
+ */
+static int ecdsa_order_is_p384(const uint8_t *mod, uint32_t size)
+{
+    static const uint8_t s_p384_order_be[48] = {
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+        0xC7U, 0x63U, 0x4DU, 0x81U, 0xF4U, 0x37U, 0x2DU, 0xDFU,
+        0x58U, 0x1AU, 0x0DU, 0xB2U, 0x48U, 0xB0U, 0xA7U, 0x7AU,
+        0xECU, 0xECU, 0x19U, 0x6AU, 0xCCU, 0xC5U, 0x29U, 0x73U
+    };
+    if((mod == NULL) || (size != 48U)) {
+        return 0;
+    }
+    return (noxtls_ct_equal(mod, s_p384_order_be, (size_t)48U) != 0) ? 1 : 0;
+}
+#define ECDSA_P384_USE_MULADD 1
+#else
+#define ECDSA_P384_USE_MULADD 0
+#endif
+
+/**
+ * @internal
  * @brief Convert words from big endian to little endian
  *
  * @param[out] out The output to convert the words from big endian to little endian into
  * @param[in] in The input to convert the words from big endian to little endian from
- * @return void
  */
 static void p256_scalar_words_from_be(uint32_t *out, const uint8_t *in)
 {
@@ -303,11 +286,11 @@ static void p256_scalar_words_from_be(uint32_t *out, const uint8_t *in)
 }
 
 /**
+ * @internal
  * @brief Convert words from little endian to big endian
  *
  * @param[out] out The output to convert the words from little endian to big endian into
  * @param[in] in The input to convert the words from little endian to big endian from
- * @return void
  */
 static void p256_scalar_words_to_be(uint8_t *out, const uint32_t *in)
 {
@@ -324,6 +307,7 @@ static void p256_scalar_words_to_be(uint8_t *out, const uint32_t *in)
 }
 
 /**
+ * @internal
  * @brief Compare two scalars
  *
  * @param[in] a The first scalar to compare
@@ -347,6 +331,7 @@ static int p256_scalar_cmp_words(const uint32_t *a, const uint32_t *b, uint32_t 
 }
 
 /**
+ * @internal
  * @brief Check if the scalar is zero
  *
  * @param[in] a The scalar to check if the scalar is zero from
@@ -365,6 +350,7 @@ static int p256_scalar_is_zero_words(const uint32_t *a)
 }
 
 /**
+ * @internal
  * @brief Check if the scalar is one
  *
  * @param[in] a The scalar to check if the scalar is one from
@@ -383,10 +369,10 @@ static int p256_scalar_is_one_words(const uint32_t *a)
 }
 
 /**
+ * @internal
  * @brief Right shift a scalar by 1
  *
  * @param[in] a The scalar to right shift by 1 from
- * @return void
  */
 static void p256_scalar_rshift1_words(uint32_t *a)
 {
@@ -401,6 +387,7 @@ static void p256_scalar_rshift1_words(uint32_t *a)
 }
 
 /**
+ * @internal
  * @brief Subtract two scalars
  *
  * @param[out] out The output to subtract the two scalars into
@@ -427,12 +414,12 @@ static uint32_t p256_scalar_sub_words(uint32_t *out,
 }
 
 /**
+ * @internal
  * @brief a = (a >= m) ? a - m : a over @p len words, in constant time
  *
  * @param[in,out] a The value
  * @param[in] m The modulus
  * @param[in] len Number of words (at most 9)
- * @return void
  */
 static void p256_scalar_csub_words(uint32_t *a, const uint32_t *m, uint32_t len)
 {
@@ -449,12 +436,12 @@ static void p256_scalar_csub_words(uint32_t *a, const uint32_t *m, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Subtract two scalars modulo the order
  *
  * @param[out] out The output to subtract the two scalars modulo the order into
  * @param[in] a The first scalar to subtract from
  * @param[in] b The second scalar to subtract from
- * @return void
  */
 static void p256_scalar_sub_mod_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
 {
@@ -465,18 +452,18 @@ static void p256_scalar_sub_mod_words(uint32_t *out, const uint32_t *a, const ui
     /* out = a - b, plus n when that borrowed (a, b < n); no data-dependent branch. */
     mask = 0U - p256_scalar_sub_words(out, a, b, 8U);
     for (i = 0U; i < 8U; i += 1U) {
-        uint64_t t = (uint64_t)out[i] + (uint64_t)(ecdsa_s_p256_order_words[i] & mask) + carry;
+        uint64_t t = (uint64_t)out[i] + ((uint64_t)ecdsa_s_p256_order_words[i] & (uint64_t)mask) + carry;
         out[i] = (uint32_t)t;
         carry = t >> 32U;
     }
 }
 
 /**
+ * @internal
  * @brief Add the order and right shift a scalar by 1
  *
  * @param[out] out The output to add the order and right shift a scalar by 1 into
  * @param[in] in The scalar to add the order and right shift a scalar by 1 from
- * @return void
  */
 static void p256_scalar_add_order_and_rshift1_words(uint32_t *out, const uint32_t *in)
 {
@@ -500,81 +487,78 @@ static void p256_scalar_add_order_and_rshift1_words(uint32_t *out, const uint32_
     noxtls_secure_zero(sum, sizeof(sum));
 }
 
-/**
- * @brief Multiply two scalars
- *
- * @param[out] out The output to multiply the two scalars into
- * @param[in] a The first scalar to multiply
- * @param[in] b The second scalar to multiply
- * @return void
- */
-static void p256_scalar_mul_words(uint32_t *out, const uint32_t *a, const uint32_t *b)
-{
-    uint32_t i = 0U;
-    uint32_t j = 0U;
-    uint32_t k = 0U;
-
-    noxtls_secure_zero((out), ((size_t)(16U * (sizeof(uint32_t)))));
-    for (i = 0U; i < 8U; i += 1U) {
-        uint64_t carry = 0U;
-        for (j = 0U; j < 8U; j += 1U) {
-            uint64_t t = (uint64_t)out[i + j] + ((uint64_t)a[i] * (uint64_t)b[j]) + carry;
-            out[i + j] = (uint32_t)t;
-            carry = (uint32_t)(t >> 32U);
-        }
-        k = i + 8U;
-        while ((carry != 0U) && (k < 16U)) {
-            uint64_t t = (uint64_t)out[k] + carry;
-            out[k] = (uint32_t)t;
-            carry = (uint32_t)(t >> 32U);
-            k += 1U;
-        }
-    }
-}
+/** -n^-1 mod 2^32 and R^2 mod n (R = 2^256) for Montgomery multiplication modulo the P-256 order. */
+#define P256_SCALAR_N0_INV 0xEE00BC4FU
+static const uint32_t ecdsa_s_p256_order_rr[8] = {
+    0xBE79EEA2U, 0x83244C95U, 0x49BD6FA6U, 0x4699799CU,
+    0x2B6BEC59U, 0x2845B239U, 0xF3D95620U, 0x66E12D94U
+};
 
 /**
- * @brief Reduce a scalar using Barrett's algorithm
+ * @internal
+ * @brief Montgomery product r = a * b / 2^256 mod n (n the P-256 order), constant time
  *
- * @param[out] out The output to reduce the scalar using Barrett's algorithm into
- * @param[in] in The scalar to reduce using Barrett's algorithm from
- * @return void
+ * Operands below n give a result below n. A fixed sequence of word operations: no branch
+ * or memory index depends on the operands.
+ *
+ * @param[out] r The product (may alias a or b)
+ * @param[in] a The first factor, below n
+ * @param[in] b The second factor, below n
  */
-static void p256_scalar_reduce_barrett_words(uint32_t *out, const uint32_t *in)
+static void p256_scalar_mont_mul_words(uint32_t *r, const uint32_t *a, const uint32_t *b)
 {
-    uint32_t remainder[9];
+    uint32_t t[10];
     uint32_t n9[9];
-    uint32_t word_index;
+    uint32_t i;
+    uint32_t j;
 
-    noxtls_secure_zero(remainder, (size_t)(sizeof(remainder)));
-    noxtls_secure_zero(n9, (size_t)(sizeof(n9)));
-    noxtls_copy_u8((uint8_t *)(void *)(n9), (size_t)(8U * sizeof(uint32_t)), (const uint8_t *)(const void *)(ecdsa_s_p256_order_words), (size_t)(8U * sizeof(uint32_t)));
-
-    for(word_index = 16U; word_index > 0U; --word_index) {
-        uint32_t bit_index;
-        uint32_t word = in[word_index - 1U];
-
-        for(bit_index = 32U; bit_index > 0U; --bit_index) {
-            uint32_t limb_index;
-            uint32_t carry = ecdsa_shift_right(word, bit_index - 1U) & 1U;
-
-            for(limb_index = 0U; limb_index < 9U; ++limb_index) {
-                uint32_t next_carry = remainder[limb_index] >> 31;
-                remainder[limb_index] = (remainder[limb_index] << 1) | carry;
-                carry = next_carry;
-            }
-            p256_scalar_csub_words(remainder, n9, 9U);
-        }
+    for (i = 0U; i < 10U; i += 1U) {
+        t[i] = 0U;
     }
-    noxtls_copy_u8((uint8_t *)(void *)(out), (size_t)(8U * sizeof(uint32_t)), (const uint8_t *)(const void *)(remainder), (size_t)(8U * sizeof(uint32_t)));
-    noxtls_secure_zero(remainder, sizeof(remainder));
+    for (i = 0U; i < 8U; i += 1U) {
+        n9[i] = ecdsa_s_p256_order_words[i];
+    }
+    n9[8] = 0U;
+    for (i = 0U; i < 8U; i += 1U) {
+        const uint32_t ai = a[i];
+        uint64_t acc = 0U;
+        uint32_t m;
+
+        /* t += a[i] * b */
+        for (j = 0U; j < 8U; j += 1U) {
+            acc += (uint64_t)t[j] + ((uint64_t)ai * (uint64_t)b[j]);
+            t[j] = (uint32_t)(acc & 0xFFFFFFFFU);
+            acc >>= 32U;
+        }
+        acc += (uint64_t)t[8];
+        t[8] = (uint32_t)(acc & 0xFFFFFFFFU);
+        t[9] = (uint32_t)(acc >> 32U);
+        /* t = (t + m * n) / 2^32 with m chosen so that the low word cancels */
+        m = t[0] * P256_SCALAR_N0_INV;
+        acc = ((uint64_t)t[0] + ((uint64_t)m * (uint64_t)n9[0])) >> 32U;
+        for (j = 1U; j < 8U; j += 1U) {
+            acc += (uint64_t)t[j] + ((uint64_t)m * (uint64_t)n9[j]);
+            t[j - 1U] = (uint32_t)(acc & 0xFFFFFFFFU);
+            acc >>= 32U;
+        }
+        acc += (uint64_t)t[8];
+        t[7] = (uint32_t)(acc & 0xFFFFFFFFU);
+        t[8] = t[9] + (uint32_t)(acc >> 32U);
+    }
+    /* t < 2n over 9 words: one conditional subtraction */
+    p256_scalar_csub_words(t, n9, 9U);
+    for (i = 0U; i < 8U; i += 1U) {
+        r[i] = t[i];
+    }
+    noxtls_secure_zero(t, sizeof(t));
 }
 
 /**
+ * @internal
  * @brief Reduce a 32-bit scalar
  *
  * @param[out] out The output to reduce the 32-bit scalar into
  * @param[in] in The 32-bit scalar to reduce from
- * @return void
  */
 static void p256_scalar_reduce32(uint8_t *out, const uint8_t *in)
 {
@@ -587,12 +571,12 @@ static void p256_scalar_reduce32(uint8_t *out, const uint8_t *in)
 }
 
 /**
+ * @internal
  * @brief Add two scalars modulo the order
  *
  * @param[out] out The output to add the two scalars modulo the order into
  * @param[in] a The first scalar to add
  * @param[in] b The second scalar to add
- * @return void
  */
 static void p256_scalar_add_mod(uint8_t *out, const uint8_t *a, const uint8_t *b)
 {
@@ -623,33 +607,80 @@ static void p256_scalar_add_mod(uint8_t *out, const uint8_t *a, const uint8_t *b
 }
 
 /**
+ * @internal
  * @brief Multiply two scalars modulo the order
  *
  * @param[out] out The output to multiply the two scalars modulo the order into
  * @param[in] a The first scalar to multiply
  * @param[in] b The second scalar to multiply
- * @return void
  */
 static void p256_scalar_mul_mod(uint8_t *out, const uint8_t *a, const uint8_t *b)
 {
     uint32_t aw[8];
     uint32_t bw[8];
-    uint32_t prod[16];
-    uint32_t reduced[8];
 
     (void)p256_scalar_words_from_be(aw, a);
     (void)p256_scalar_words_from_be(bw, b);
-    p256_scalar_mul_words(prod, aw, bw);
-    p256_scalar_reduce_barrett_words(reduced, prod);
-    (void)p256_scalar_words_to_be(out, reduced);
+    /* Inputs are below 2^256 < 2n: one conditional subtraction brings them below n. */
+    p256_scalar_csub_words(aw, ecdsa_s_p256_order_words, 8U);
+    p256_scalar_csub_words(bw, ecdsa_s_p256_order_words, 8U);
+    p256_scalar_mont_mul_words(aw, aw, bw);                       /* a b / R */
+    p256_scalar_mont_mul_words(aw, aw, ecdsa_s_p256_order_rr);    /* a b */
+    (void)p256_scalar_words_to_be(out, aw);
     /* Operands include k^-1, d and h + r*d: wipe every copy before returning. */
     noxtls_secure_zero(aw, sizeof(aw));
     noxtls_secure_zero(bw, sizeof(bw));
-    noxtls_secure_zero(prod, sizeof(prod));
-    noxtls_secure_zero(reduced, sizeof(reduced));
 }
 
 /**
+ * @internal
+ * @brief Constant-time modular inverse modulo the P-256 curve order via Fermat's Little Theorem.
+ *
+ * Computes a^(n - 2) mod n in Montgomery domain. The exponent n - 2 is a public constant
+ * and p256_scalar_mont_mul_words() is branchless, so execution has zero secret-dependent
+ * control flow or memory accesses. Maps a == 0 mod n to 0.
+ *
+ * @param[out] out 32-byte big-endian inverse (or 0 if input == 0 mod n).
+ * @param[in]  a   32-byte big-endian scalar.
+ */
+static void p256_scalar_inv_mod_ct(uint8_t *out, const uint8_t *a)
+{
+    /* P-256 order n - 2 in little-endian 32-bit words (public constant). */
+    static const uint32_t exp_nm2[8] = {
+        0xFC63254FU, 0xF3B9CAC2U, 0xA7179E84U, 0xBCE6FAADU,
+        0xFFFFFFFFU, 0xFFFFFFFFU, 0x00000000U, 0xFFFFFFFFU
+    };
+    static const uint32_t one_words[8] = {
+        1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+    };
+    uint32_t base_m[8];
+    uint32_t acc_m[8];
+    uint32_t wi = 0U;
+    uint32_t bi = 0U;
+
+    (void)p256_scalar_words_from_be(base_m, a);
+    p256_scalar_csub_words(base_m, ecdsa_s_p256_order_words, 8U);
+    p256_scalar_mont_mul_words(base_m, base_m, ecdsa_s_p256_order_rr);
+    p256_scalar_mont_mul_words(acc_m, one_words, ecdsa_s_p256_order_rr);
+
+    for (wi = 8U; wi > 0U; wi -= 1U) {
+        const uint32_t w = exp_nm2[wi - 1U];
+        for (bi = 32U; bi > 0U; bi -= 1U) {
+            p256_scalar_mont_mul_words(acc_m, acc_m, acc_m);
+            if (((w >> (bi - 1U)) & 1U) != 0U) {
+                p256_scalar_mont_mul_words(acc_m, acc_m, base_m);
+            }
+        }
+    }
+
+    p256_scalar_mont_mul_words(acc_m, acc_m, one_words);
+    (void)p256_scalar_words_to_be(out, acc_m);
+    noxtls_secure_zero(base_m, sizeof(base_m));
+    noxtls_secure_zero(acc_m, sizeof(acc_m));
+}
+
+/**
+ * @internal
  * @brief Inverse a scalar modulo the order
  *
  * @param[out] out The output to inverse the scalar modulo the order into
@@ -750,56 +781,116 @@ static noxtls_return_t p256_scalar_inv_mod(uint8_t *out, const uint8_t *a)
 }
 
 /**
+ * @internal
  * @brief Helper function to hash a noxtls_message
- * 
+ *
  * @param hash Output hash
- * @param hash_len Length of the hash
- * @param noxtls_message Message to hash
- * @param message_len Length of the noxtls_message
- * @param hash_algo Hash algorithm
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
  * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if hash is NULL
  */
 #if NOXTLS_FEATURE_MD5
 static noxtls_return_t ecdsa_hash_run_md5(uint8_t *hash, const uint8_t *msg, uint32_t len)
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_md5_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_md5_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 #if NOXTLS_FEATURE_SHA1
+/**
+ * @internal
+ * @brief ECDSA hash run SHA-1.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t ecdsa_hash_run_sha1(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha1_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha1_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 #if NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256
+/**
+ * @internal
+ * @brief ECDSA hash run SHA-256.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t ecdsa_hash_run_sha256(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if (noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha256_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha256_update(&ctx, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 #if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+/**
+ * @internal
+ * @brief ECDSA hash run SHA-512.
+ * @param hash Hash digest buffer.
+ * @param msg Input message buffer.
+ * @param len Length in bytes or elements.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t ecdsa_hash_run_sha512(uint8_t *hash, const uint8_t *msg, uint32_t len, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha512_ctx_t ctx512;
-    if (noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha512_update(&ctx512, msg, len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if (noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if (noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha512_update(&ctx512, msg, len) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif
 
+/**
+ * @internal
+ * @brief ECDSA hash message.
+ * @param hash Hash digest buffer.
+ * @param hash_len Hash digest length in bytes.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t ecdsa_hash_message(uint8_t *hash, uint32_t *hash_len, const uint8_t *noxtls_message, uint32_t message_len, noxtls_hash_algos_t hash_algo)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
@@ -814,28 +905,36 @@ static noxtls_return_t ecdsa_hash_message(uint8_t *hash, uint32_t *hash_len, con
 #if NOXTLS_FEATURE_MD5
         case NOXTLS_HASH_MD5:
             rc = ecdsa_hash_run_md5(hash, noxtls_message, message_len);
-            if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 16U;
             break;
 #endif
 #if NOXTLS_FEATURE_SHA1
         case NOXTLS_HASH_SHA1:
             rc = ecdsa_hash_run_sha1(hash, noxtls_message, message_len, hash_algo);
-            if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 20U;
             break;
 #endif
 #if NOXTLS_FEATURE_SHA224
         case NOXTLS_HASH_SHA_224:
             rc = ecdsa_hash_run_sha256(hash, noxtls_message, message_len, hash_algo);
-            if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 28U;
             break;
 #endif
 #if NOXTLS_FEATURE_SHA256
         case NOXTLS_HASH_SHA_256:
             rc = ecdsa_hash_run_sha256(hash, noxtls_message, message_len, hash_algo);
-            if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 32U;
             break;
 #endif
@@ -843,7 +942,9 @@ static noxtls_return_t ecdsa_hash_message(uint8_t *hash, uint32_t *hash_len, con
         case NOXTLS_HASH_SHA_384:
         case NOXTLS_HASH_SHA_512:
             rc = ecdsa_hash_run_sha512(hash, noxtls_message, message_len, hash_algo);
-            if (rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if (rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = (hash_algo == NOXTLS_HASH_SHA_384) ? 48U : 64U;
             break;
 #endif
@@ -863,6 +964,7 @@ static noxtls_return_t ecdsa_hash_message(uint8_t *hash, uint32_t *hash_len, con
 }
 
 /**
+ * @internal
  * @brief Check that a * inv == 1 (mod m)
  *
  * @param[out] prod Scratch product buffer (2 * size bytes)
@@ -893,8 +995,9 @@ static noxtls_return_t ecdsa_inverse_check(uint8_t *prod, uint8_t *check, const 
 }
 
 /**
+ * @internal
  * @brief Modular inverse for prime modulus using Fermat: a^(p-2) mod p
- * 
+ *
  * @param result Result of the modular inverse
  * @param a Value to invert
  * @param mod Modulus
@@ -947,9 +1050,13 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_mod_inv_prime_generic(uint8_t *resul
         (void)noxtls_bn_copy(mod_minus_2, mod, size);
         (void)noxtls_bn_sub(mod_minus_2, mod_minus_2, two, size);
 
-        /* Fast path: use generic modular inverse first. */
-        if (noxtls_bn_mod_inv(result, a_mod, size, mod, size) == NOXTLS_RETURN_SUCCESS) {
+        /* Fast path: hardware modular inverse (self-verifies a * inv == 1 mod p), else software. */
+        if (noxtls_bn_platform_try_mod_inv(result, a_mod, size, mod, size) == NOXTLS_RETURN_SUCCESS) {
+            verified = 1;
+        } else if (noxtls_bn_mod_inv(result, a_mod, size, mod, size) == NOXTLS_RETURN_SUCCESS) {
             rc = ecdsa_inverse_check(prod, check, a_mod, result, one, mod, size, &verified);
+        } else {
+            /* MISRA 15.7: fall through to Fermat inverse */
         }
     }
 
@@ -983,6 +1090,7 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_mod_inv_prime_generic(uint8_t *resul
 }
 
 /**
+ * @internal
  * @brief Modular inverse modulo a prime group order (P-256 dedicated path, else generic).
  *
  * @param result Result of the modular inverse
@@ -1008,7 +1116,10 @@ static noxtls_return_t ecdsa_mod_inv_prime(uint8_t *result,
         noxtls_secure_zero(one, sizeof(one));
         p256_scalar_reduce32(a_mod, a);
         if (noxtls_bn_is_zero(a_mod, 32U) == 0) {
-            if (p256_scalar_inv_mod(result, a_mod) == NOXTLS_RETURN_SUCCESS) {
+            const noxtls_return_t hw_rc = noxtls_bn_platform_try_mod_inv(result, a_mod, 32U, mod, 32U);
+            if (hw_rc == NOXTLS_RETURN_SUCCESS) {
+                rc = NOXTLS_RETURN_SUCCESS;
+            } else if (p256_scalar_inv_mod(result, a_mod) == NOXTLS_RETURN_SUCCESS) {
                 rc = NOXTLS_RETURN_SUCCESS;
             } else if (noxtls_bn_mod_inv(result, a_mod, 32U, mod, 32U) == NOXTLS_RETURN_SUCCESS) {
                 (void)p256_scalar_mul_mod(check, a_mod, result);
@@ -1029,7 +1140,7 @@ static noxtls_return_t ecdsa_mod_inv_prime(uint8_t *result,
 
 /**
  * @brief Initialize ECDSA signature structure
- * 
+ *
  * @param sig ECDSA signature structure
  * @param size Size of the signature
  * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if sig is NULL
@@ -1048,7 +1159,7 @@ noxtls_return_t noxtls_ecdsa_signature_init(ecdsa_signature_t *sig, uint32_t siz
 
 /**
  * @brief Free ECDSA signature structure
- * 
+ *
  * @param sig ECDSA signature structure
  * @return noxtls_return_t NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if sig is NULL
  */
@@ -1066,6 +1177,7 @@ noxtls_return_t noxtls_ecdsa_signature_free(ecdsa_signature_t *sig)
 
 /* Minimal DER helpers for noxtls_ecdsa_signature_parse_der (no cert dependency) */
 /**
+ * @internal
  * @brief Get a length from a DER-encoded signature
  *
  * @param[in] p The pointer to the length to get from the DER-encoded signature
@@ -1108,6 +1220,7 @@ static uint32_t ecdsa_der_get_length(const uint8_t **p, const uint8_t *e)
 }
 
 /**
+ * @internal
  * @brief Get a tag from a DER-encoded signature
  *
  * @param[in] p The pointer to the tag to get from the DER-encoded signature
@@ -1127,6 +1240,7 @@ static int ecdsa_der_get_tag(const uint8_t **p, const uint8_t *e, uint8_t expect
 }
 
 /**
+ * @internal
  * @brief Get an integer from a DER-encoded signature
  *
  * @param[in] p The pointer to the integer to get from the DER-encoded signature
@@ -1272,6 +1386,7 @@ noxtls_return_t noxtls_ecdsa_signature_parse_der(const uint8_t *der, uint32_t de
 }
 
 /**
+ * @internal
  * @brief Bit length of a big-endian unsigned integer
  *
  * @param[in] a The integer
@@ -1297,6 +1412,7 @@ static uint32_t ecdsa_bit_length(const uint8_t *a, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Convert a message digest to the ECDSA integer e, reduced mod n
  *
  * SEC 1 v2 section 4.1.3 step 5 / FIPS 186-5 section 6.4.1: e is the leftmost
@@ -1309,6 +1425,7 @@ static uint32_t ecdsa_bit_length(const uint8_t *a, uint32_t len)
  * @param[in] digest_len Length of @p digest in bytes
  * @param[in] n The group order
  * @param[in] nlen Length of @p n in bytes
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t ecdsa_digest_to_scalar(uint8_t *e, const uint8_t *digest, uint32_t digest_len,
@@ -1348,6 +1465,7 @@ static noxtls_return_t ecdsa_digest_to_scalar(uint8_t *e, const uint8_t *digest,
 }
 
 /**
+ * @internal
  * @brief result = u * P for a scalar u (0 <= u < n) of nlen bytes
  *
  * noxtls_ecc_point_multiply() takes a coordinate-sized scalar. When the order is
@@ -1371,7 +1489,7 @@ static noxtls_return_t ecdsa_point_mul_order_scalar(ecc_point_t *result, const u
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
     if ((extra == 0U) || (noxtls_bn_is_zero(u, extra) != 0)) {
-        return noxtls_ecc_point_multiply(result, &u[extra], point, curve);
+        return noxtls_ecc_point_multiply_public(result, &u[extra], point, curve);
     }
 
     noxtls_secure_zero(neg_u, sizeof(neg_u));
@@ -1381,7 +1499,7 @@ static noxtls_return_t ecdsa_point_mul_order_scalar(ecc_point_t *result, const u
         /* u >= n or n >= 2^(8*size + 1): not a valid reduced scalar for this curve. */
         return NOXTLS_RETURN_FAILED;
     }
-    rc = noxtls_ecc_point_multiply(result, &neg_u[extra], point, curve);
+    rc = noxtls_ecc_point_multiply_public(result, &neg_u[extra], point, curve);
     if ((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_bn_is_zero(result->y, size) == 0)) {
         (void)noxtls_bn_sub(neg_y, curve->p, result->y, size);
         noxtls_copy_u8(result->y, sizeof(result->y), neg_y, (size_t)size);
@@ -1389,12 +1507,111 @@ static noxtls_return_t ecdsa_point_mul_order_scalar(ecc_point_t *result, const u
     return rc;
 }
 
+/* Constant-time modular multiply out = a * b mod mod (all len bytes): uses platform
+ * hardware mod_mul hook when available, otherwise software multiply + constant-time reduce. */
 /**
+ * @internal
+ * @brief ECDSA bignum mul mod constant-time.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ * @param mod Mod input.
+ * @param len Length in bytes or elements.
+ * @param prod_scratch Prod scratch parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_bn_mul_mod_ct(uint8_t *out,
+                                           const uint8_t *a,
+                                           const uint8_t *b,
+                                           const uint8_t *mod,
+                                           uint32_t len,
+                                           uint8_t *prod_scratch)
+{
+    noxtls_return_t rc = noxtls_bn_platform_try_mod_mul(out, a, len, b, len, mod, len);
+    if (rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        return rc;
+    }
+    rc = noxtls_bn_mul(prod_scratch, a, len, b, len);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_ct(out, prod_scratch, len * 2U, mod, len);
+    }
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Low-heap constant-time modular inverse modulo prime order n via Fermat (a^(n - 2) mod n).
+ *
+ * Uses square-and-multiply over the public exponent n - 2 with ecdsa_bn_mul_mod_ct(),
+ * avoiding the large Montgomery precomputation table so embedded peak heap stays minimal
+ * while keeping zero secret-dependent control flow or memory accesses.
+ *
+ * @param[out] out          Inverse result (nlen bytes; 0 if a == 0 mod n).
+ * @param[in]  a            Value to invert (nlen bytes, reduced < n).
+ * @param[in]  n            Odd prime curve order (nlen bytes, n > 2).
+ * @param[in]  nlen         Byte length of n (1..ECC_MAX_KEY_SIZE).
+ * @param[in]  prod_scratch Caller scratch buffer (at least 2 * nlen bytes).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on allocation failure.
+ */
+static noxtls_return_t ecdsa_bn_mod_inv_fermat_ct(uint8_t *out,
+                                                  const uint8_t *a,
+                                                  const uint8_t *n,
+                                                  uint32_t nlen,
+                                                  uint8_t *prod_scratch)
+{
+    uint8_t exp[ECC_MAX_KEY_SIZE];
+    uint8_t acc[ECC_MAX_KEY_SIZE];
+    uint8_t base[ECC_MAX_KEY_SIZE];
+    uint32_t i = 0U;
+    uint32_t borrow = 2U;
+    uint32_t started = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if ((nlen == 0U) || (nlen > ECC_MAX_KEY_SIZE) || ((n[nlen - 1U] & 1U) == 0U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+
+    noxtls_secure_zero(exp, sizeof(exp));
+    noxtls_secure_zero(acc, sizeof(acc));
+    noxtls_secure_zero(base, sizeof(base));
+    noxtls_copy_u8(exp, sizeof(exp), n, (size_t)nlen);
+    for (i = nlen; i > 0U; i -= 1U) {
+        const uint32_t d = (uint32_t)exp[i - 1U] - borrow;
+        exp[i - 1U] = (uint8_t)(d & 0xFFU);
+        borrow = (d >> 31U) & 1U;
+    }
+    noxtls_copy_u8(base, sizeof(base), a, (size_t)nlen);
+    acc[nlen - 1U] = 0x01U;
+
+    for (i = 0U; (i < (nlen * 8U)) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
+        const uint32_t bit = ((uint32_t)exp[i >> 3U] >> (7U - (i & 7U))) & 1U;
+        if (started != 0U) {
+            rc = ecdsa_bn_mul_mod_ct(acc, acc, acc, n, nlen, prod_scratch);
+        }
+        if ((rc == NOXTLS_RETURN_SUCCESS) && (bit != 0U)) {
+            rc = ecdsa_bn_mul_mod_ct(acc, acc, base, n, nlen, prod_scratch);
+            started = 1U;
+        }
+    }
+
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_copy_u8(out, (size_t)nlen, acc, (size_t)nlen);
+    } else {
+        noxtls_secure_zero(out, (size_t)nlen);
+    }
+    noxtls_secure_zero(exp, sizeof(exp));
+    noxtls_secure_zero(acc, sizeof(acc));
+    noxtls_secure_zero(base, sizeof(base));
+    return rc;
+}
+
+/**
+ * @internal
  * @brief k^-1 mod n computed as (k * b)^-1 * b for a fresh random b in [1, n-1].
  *
- * The scalar inversions (binary extended GCD for P-256, bignum inverse for the other
- * orders) are not constant time; blinding means they only ever see k * b, which is
- * independent of the secret nonce k. b is drawn from the PKC DRBG and wiped.
+ * Uses constant-time Fermat inversion in software (p256_scalar_inv_mod_ct for P-256,
+ * ecdsa_bn_mod_inv_fermat_ct for other prime orders) combined with multiplicative
+ * blinding by a fresh PKC DRBG mask b (also protecting optional hardware PKA hooks).
  *
  * @param[out] k_inv The inverse (nlen bytes)
  * @param[in] k The nonce (nlen bytes, 1..n-1)
@@ -1426,7 +1643,11 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_nonce_inverse_blinded(uint8_t *k_inv
         if (rc != NOXTLS_RETURN_SUCCESS) {
             break;
         }
-        rc = noxtls_bn_mod_ct(b, prod, nlen, n, nlen);
+        if (is_p256 != 0) {
+            p256_scalar_reduce32(b, prod);      /* b < 2^256 < 2n: one conditional subtraction */
+        } else {
+            rc = noxtls_bn_mod_ct(b, prod, nlen, n, nlen);
+        }
         if (rc != NOXTLS_RETURN_SUCCESS) {
             break;
         }
@@ -1438,24 +1659,29 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_nonce_inverse_blinded(uint8_t *k_inv
         if (is_p256 != 0) {
             (void)p256_scalar_mul_mod(kb, k, b);
         } else {
-            rc = noxtls_bn_mul(prod, k, nlen, b, nlen);
-            if (rc == NOXTLS_RETURN_SUCCESS) {
-                rc = noxtls_bn_mod_ct(kb, prod, nlen * 2U, n, nlen);  /* k * b: secret */
-            }
+            rc = ecdsa_bn_mul_mod_ct(kb, k, b, n, nlen, prod);  /* k * b: secret */
             if (rc != NOXTLS_RETURN_SUCCESS) {
                 break;
             }
         }
-        /* k_inv = (k * b)^-1 * b mod n */
-        rc = ecdsa_mod_inv_prime(k_inv, kb, n, nlen);
+        /* k_inv = (k * b)^-1 * b mod n.
+         * Use hardware modular inverse on the blinded scalar kb if present; in software,
+         * always use constant-time Fermat inversion (defense-in-depth alongside blinding,
+         * with zero secret-dependent branches even if blinding entropy were ever weak). */
+        rc = noxtls_bn_platform_try_mod_inv(k_inv, kb, nlen, n, nlen);
+        if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+            if (is_p256 != 0) {
+                p256_scalar_inv_mod_ct(k_inv, kb);
+                rc = NOXTLS_RETURN_SUCCESS;
+            } else {
+                rc = ecdsa_bn_mod_inv_fermat_ct(k_inv, kb, n, nlen, prod);
+            }
+        }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             if (is_p256 != 0) {
                 (void)p256_scalar_mul_mod(k_inv, k_inv, b);
             } else {
-                rc = noxtls_bn_mul(prod, k_inv, nlen, b, nlen);
-                if (rc == NOXTLS_RETURN_SUCCESS) {
-                    rc = noxtls_bn_mod_ct(k_inv, prod, nlen * 2U, n, nlen);  /* k^-1: secret */
-                }
+                rc = ecdsa_bn_mul_mod_ct(k_inv, k_inv, b, n, nlen, prod);  /* k^-1: secret */
             }
         }
         break;
@@ -1469,7 +1695,218 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_nonce_inverse_blinded(uint8_t *k_inv
     return rc;
 }
 
+#if NOXTLS_FEATURE_HMAC_DRBG
+/* RFC 6979 nonce generator state (an HMAC_DRBG without reseed). */
+typedef struct
+{
+    uint8_t K[NOXTLS_HMAC_DRBG_MAX_OUTLEN];
+    uint8_t V[NOXTLS_HMAC_DRBG_MAX_OUTLEN];
+    noxtls_hash_algos_t hash_algo;
+    uint32_t hlen;
+    uint32_t used;          /* non-zero once a candidate has been produced */
+} ecdsa_nonce_gen_t;
+
 /**
+ * @internal
+ * @brief ECDSA nonce hash len.
+ * @param hash_algo Hash algorithm identifier.
+ * @return Computed result or status value.
+ */
+static uint32_t ecdsa_nonce_hash_len(noxtls_hash_algos_t hash_algo)
+{
+    uint32_t len = 0U;
+
+    if (hash_algo == NOXTLS_HASH_SHA_256) {
+        len = 32U;
+    } else if (hash_algo == NOXTLS_HASH_SHA_384) {
+        len = 48U;
+    } else if (hash_algo == NOXTLS_HASH_SHA_512) {
+        len = 64U;
+    } else if (hash_algo == NOXTLS_HASH_SHA_224) {
+        len = 28U;
+    } else if (hash_algo == NOXTLS_HASH_SHA1) {
+        len = 20U;
+    } else if (hash_algo == NOXTLS_HASH_MD5) {
+        len = 16U;
+    } else {
+        /* MISRA 15.7: not an HMAC digest */
+    }
+    return len;
+}
+
+/* HMAC digest for a precomputed digest of unknown origin: chosen by its length. */
+/**
+ * @internal
+ * @brief ECDSA nonce hash for digest.
+ * @param digest_len Message digest length in bytes.
+ * @return Result value.
+ */
+static noxtls_hash_algos_t ecdsa_nonce_hash_for_digest(uint32_t digest_len)
+{
+    noxtls_hash_algos_t algo = NOXTLS_HASH_SHA_256;
+
+#if NOXTLS_FEATURE_SHA1
+    if (digest_len == 20U) {
+        algo = NOXTLS_HASH_SHA1;
+    }
+#endif
+#if NOXTLS_FEATURE_SHA224
+    if (digest_len == 28U) {
+        algo = NOXTLS_HASH_SHA_224;
+    }
+#endif
+#if NOXTLS_FEATURE_SHA384
+    if (digest_len == 48U) {
+        algo = NOXTLS_HASH_SHA_384;
+    }
+#endif
+#if NOXTLS_FEATURE_SHA512
+    if (digest_len == 64U) {
+        algo = NOXTLS_HASH_SHA_512;
+    }
+#endif
+    return algo;
+}
+
+/**
+ * @internal
+ * @brief Seed the generator (RFC 6979 3.2 steps b-g).
+ *
+ * With @p z this is the hedged construction of draft-irtf-cfrg-det-sigs-with-noise
+ * section 4: HMAC input V || tag || Z || pad || int2octets(x) || pad || bits2octets(h1),
+ * each pad filling up to the next multiple of the hash block size.
+ *
+ * @param[out] gen Generator state
+ * @param[in] hash_algo HMAC digest
+ * @param[in] x Private key, @p x_len octets (left padded to @p nlen here)
+ * @param[in] h bits2octets(h1), @p nlen octets
+ * @param[in] z Additional randomness (NULL for deterministic ECDSA)
+ * @param x_len X len in bytes.
+ * @param nlen Nlen parameter.
+ * @param z_len Z len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_nonce_seed(ecdsa_nonce_gen_t *gen, noxtls_hash_algos_t hash_algo,
+                                        const uint8_t *x, uint32_t x_len, const uint8_t *h, uint32_t nlen,
+                                        const uint8_t *z, uint32_t z_len)
+{
+    noxtls_drbg_seg_t segs[6];
+    const uint32_t hlen = ecdsa_nonce_hash_len(hash_algo);
+    const uint32_t block = (hlen > 32U) ? 128U : 64U;
+    uint32_t count = 0U;
+    uint32_t i;
+
+    if (hlen == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    noxtls_secure_zero(gen, sizeof(*gen));
+    gen->hash_algo = hash_algo;
+    gen->hlen = hlen;
+    for (i = 0U; i < hlen; i += 1U) {
+        gen->V[i] = 0x01U;
+    }
+    if (z != NULL) {
+        segs[count].data = z;
+        segs[count].len = z_len;
+        count += 1U;
+        segs[count].data = NULL;
+        segs[count].len = (block - ((hlen + 1U + z_len) % block)) % block;
+        count += 1U;
+    }
+    segs[count].data = NULL;
+    segs[count].len = nlen - x_len;
+    count += 1U;
+    segs[count].data = x;
+    segs[count].len = x_len;
+    count += 1U;
+    if (z != NULL) {
+        segs[count].data = NULL;
+        segs[count].len = (block - (nlen % block)) % block;
+        count += 1U;
+    }
+    segs[count].data = h;
+    segs[count].len = nlen;
+    count += 1U;
+    return noxtls_hmac_drbg_core_update(gen->K, gen->V, hash_algo, hlen, segs, count);
+}
+
+/**
+ * @internal
+ * @brief Next nonce in [1, n-1] (RFC 6979 3.2 step h).
+ *
+ * @p k receives nlen octets. For secp224k1, whose order is one octet longer than a
+ * coordinate, candidates of 2^224 or more are also rejected (probability 2^-111 of
+ * differing from RFC 6979).
+ * @param gen Gen parameter.
+ * @param k K parameter.
+ * @param n N input.
+ * @param nlen Nlen parameter.
+ * @param extra Extra parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_nonce_next(ecdsa_nonce_gen_t *gen, uint8_t *k,
+                                        const uint8_t *n, uint32_t nlen, uint32_t extra)
+{
+    const uint32_t shift = (nlen * 8U) - ecdsa_bit_length(n, nlen);
+    uint32_t attempt;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    for (attempt = 0U; (attempt < 100U) && (rc == NOXTLS_RETURN_SUCCESS); attempt += 1U) {
+        uint32_t i;
+        uint32_t nonzero = 0U;
+        uint32_t high = 0U;
+        uint32_t borrow = 0U;
+
+        if (gen->used != 0U) {
+            /* K = HMAC_K(V || 0x00), V = HMAC_K(V) */
+            rc = noxtls_hmac_drbg_core_update(gen->K, gen->V, gen->hash_algo, gen->hlen, NULL, 0U);
+        }
+        gen->used = 1U;
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_hmac_drbg_core_generate(gen->K, gen->V, gen->hash_algo, gen->hlen, k, nlen);
+        }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
+        /* bits2int: keep the leftmost qlen bits. */
+        for (i = 0U; i < shift; i += 1U) {
+            (void)noxtls_bn_rshift1(k, nlen);
+        }
+        for (i = nlen; i > 0U; i -= 1U) {
+            uint32_t diff = ((uint32_t)k[i - 1U] - (uint32_t)n[i - 1U]) - borrow;
+            borrow = (diff >> 8U) & 1U;
+            nonzero |= (uint32_t)k[i - 1U];
+        }
+        for (i = 0U; i < extra; i += 1U) {
+            high |= (uint32_t)k[i];
+        }
+        if ((borrow != 0U) && (nonzero != 0U) && (high == 0U)) {
+            return NOXTLS_RETURN_SUCCESS;
+        }
+    }
+    noxtls_secure_zero(k, (size_t)nlen);
+    return (rc == NOXTLS_RETURN_SUCCESS) ? NOXTLS_RETURN_FAILED : rc;
+}
+#endif /* NOXTLS_FEATURE_HMAC_DRBG */
+
+/*
+ * Nonce selection of one signature: mode, HMAC digest and optional caller-supplied
+ * noise for the hedged mode. allow_hw permits the accelerator port, which brings its
+ * own nonce source.
+ */
+typedef struct
+{
+    noxtls_ecdsa_nonce_t mode;
+    noxtls_hash_algos_t hash_algo;
+    const uint8_t *noise;
+    uint32_t noise_len;
+    uint8_t allow_hw;
+    const uint8_t *k_fixed;        /* restartable signing: the nonce, nlen octets, and */
+    const ecc_point_t *kg_fixed;   /* k * G computed in earlier calls */
+} ecdsa_nonce_opt_t;
+
+/**
+ * @internal
  * @brief Common exit for noxtls_ecdsa_sign()
  *
  * Wipes and frees the scratch block (it holds the nonce k and k^-1, either of
@@ -1528,7 +1965,14 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
                                          const ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo);
 
 /**
+ * @internal
  * @brief h = HASH(message), or h = message itself when @p hash_algo carries ECDSA_INPUT_IS_DIGEST.
+ * @param hash Hash digest buffer.
+ * @param hash_len Hash digest length in bytes.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ecdsa_hash_or_digest(uint8_t *hash, uint32_t *hash_len,
                                             const uint8_t *noxtls_message, uint32_t message_len,
@@ -1546,11 +1990,48 @@ static noxtls_return_t ecdsa_hash_or_digest(uint8_t *hash, uint32_t *hash_len,
 }
 
 /**
+ * @internal
+ * @brief Non-zero when the private scalar @p d (size octets) is in [1, n - 1].
+ *
+ * Constant time in @p d. An order longer than the scalar (secp224k1) is above every
+ * value of d.
+ * @param d D input.
+ * @param n N input.
+ * @param size Size in bytes or limbs.
+ * @param nlen Nlen parameter.
+ * @return Computed result or status value.
+ */
+static int32_t ecdsa_private_scalar_valid(const uint8_t *d, const uint8_t *n, uint32_t size, uint32_t nlen)
+{
+    uint32_t any = 0U;
+    uint32_t borrow = 0U;
+    uint32_t i;
+
+    for (i = size; i > 0U; i -= 1U) {
+        const uint32_t diff = (uint32_t)d[i - 1U] - (uint32_t)n[(nlen - size) + (i - 1U)] - borrow;
+
+        any |= (uint32_t)d[i - 1U];
+        borrow = diff >> 31U;
+    }
+    return ((any != 0U) && ((nlen > size) || (borrow != 0U))) ? 1 : 0;
+}
+
+/**
+ * @internal
  * @brief ECDSA signature over HASH(message), or over a precomputed digest (ECDSA_INPUT_IS_DIGEST);
  *        shared by noxtls_ecdsa_sign() and noxtls_ecdsa_sign_digest().
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @param opt Opt input.
+ * @param nonce_state Nonce state parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
-                                       ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo)
+static noxtls_return_t ecdsa_sign_body(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+                                       ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo,
+                                       const ecdsa_nonce_opt_t *opt, void *nonce_state)
 {
     uint8_t hash_fast[64];
     uint8_t h_fast[ECC_MAX_KEY_SIZE];
@@ -1577,6 +2058,11 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
     uint64_t sign_t0 = 0U;
     uint64_t step_t0 = 0U;
+#if NOXTLS_FEATURE_HMAC_DRBG
+    ecdsa_nonce_gen_t *nonce_gen = (ecdsa_nonce_gen_t *)nonce_state;
+#else
+    (void)nonce_state;
+#endif
     NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_rc, (int32_t)NOXTLS_RETURN_SUCCESS);
     NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 1U);
 
@@ -1587,6 +2073,10 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
 #if NOXTLS_FEATURE_ATECC608
     /* Key held by a crypto provider (secure element): the private scalar is not in host memory. */
     if (noxtls_ecc_opaque_is_bound(key) != 0) {
+        /* The secure element chooses the nonce. */
+        if (opt->allow_hw == 0U) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
         return noxtls_ecc_opaque_ecdsa_sign(key, noxtls_message, message_len, signature,
                                             ((hash_algo & ECDSA_INPUT_IS_DIGEST) != 0U) ? NOXTLS_CRYPTO_HASH_PREHASHED : (uint32_t)hash_algo);
     }
@@ -1603,6 +2093,11 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
         return NOXTLS_RETURN_FAILED;
     }
     extra = nlen - size;
+    /* A key that was only initialised holds d = 0: nothing may be signed with it. */
+    if (ecdsa_private_scalar_valid(key->d, key->curve->n, size, nlen) == 0) {
+        NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_rc, (int32_t)NOXTLS_RETURN_INVALID_PARAM);
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     is_p256 = ecdsa_order_is_p256(key->curve->n, nlen);
     noxtls_secure_zero((hash_fast), sizeof(hash_fast));
     noxtls_secure_zero((h_fast), sizeof(h_fast));
@@ -1624,7 +2119,8 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
 
     /* Fast backend path (platform hook) before software math hot loop. */
     step_t0 = ecdsa_profile_now_us();
-    rc = noxtls_ecdsa_sign_accel_port(key, h_fast, nlen, signature);
+    rc = (opt->allow_hw != 0U) ? noxtls_ecdsa_sign_accel_port(key, h_fast, nlen, signature) :
+         NOXTLS_RETURN_NOT_SUPPORTED;
     ECDSA_TIMING_SET(accel_port_us, ecdsa_profile_elapsed_us(step_t0));
     if(rc == NOXTLS_RETURN_SUCCESS) {
         NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 9U);
@@ -1669,6 +2165,39 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
     (void)noxtls_ecc_point_init(&kG, size);
     noxtls_copy_u8((uint8_t *)(hash), sizeof(hash_fast), (const uint8_t *)(hash_fast), sizeof(hash_fast));
     noxtls_copy_u8(h, (size_t)nlen, h_fast, (size_t)(nlen));
+
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
+    if (opt->k_fixed != NULL) {
+        max_attempts = 1U;
+    }
+#endif
+
+#if NOXTLS_FEATURE_HMAC_DRBG
+    if ((opt->mode != NOXTLS_ECDSA_NONCE_RANDOM) && (opt->k_fixed == NULL)) {
+        uint8_t z[ECC_MAX_KEY_SIZE];
+        const uint8_t *noise = NULL;
+        uint32_t noise_len = 0U;
+
+        rc = NOXTLS_RETURN_SUCCESS;
+        if (opt->mode == NOXTLS_ECDSA_NONCE_HEDGED) {
+            noise = opt->noise;
+            noise_len = opt->noise_len;
+            if (noise == NULL) {
+                noise = z;
+                noise_len = nlen;
+                rc = ecdsa_drbg_generate_bits(z, nlen * 8U);
+            }
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = ecdsa_nonce_seed(nonce_gen, opt->hash_algo, key->d, size, h, nlen, noise, noise_len);
+        }
+        noxtls_secure_zero(z, sizeof(z));
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 3U);
+            return ecdsa_sign_finish(scratch, scratch_len, signature, rc, sign_t0);
+        }
+    }
+#endif
     /* No valid (r, s) yet: exhausting the retry loop must report failure. */
     rc = NOXTLS_RETURN_FAILED;
 
@@ -1680,7 +2209,18 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
          * from [1, 2^(8*size) - 1], which omits a 2^-111 fraction of [1, n-1] and
          * keeps k within the coordinate-sized scalar of noxtls_ecc_point_multiply(). */
         step_t0 = ecdsa_profile_now_us();
-        rc = noxtls_ecc_random_scalar(k, key->curve, NOXTLS_PKC_RNG_SLOT_ECDSA);
+        if (opt->k_fixed != NULL) {
+            noxtls_copy_u8(k, (size_t)nlen, opt->k_fixed, (size_t)nlen);
+            rc = NOXTLS_RETURN_SUCCESS;
+        } else
+#if NOXTLS_FEATURE_HMAC_DRBG
+        if (opt->mode != NOXTLS_ECDSA_NONCE_RANDOM) {
+            rc = ecdsa_nonce_next(nonce_gen, k, key->curve->n, nlen, extra);
+        } else
+#endif
+        {
+            rc = noxtls_ecc_random_scalar(k, key->curve, NOXTLS_PKC_RNG_SLOT_ECDSA);
+        }
         if (rc != NOXTLS_RETURN_SUCCESS) {
             NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 3U);
             return ecdsa_sign_finish(scratch, scratch_len, signature, rc, sign_t0);
@@ -1689,7 +2229,13 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
 
         /* Step 3: Compute (x, y) = k * G */
         step_t0 = ecdsa_profile_now_us();
-        rc = noxtls_ecc_point_multiply(&kG, &k[extra], &key->curve->G, key->curve);
+        if (opt->kg_fixed != NULL) {
+            noxtls_copy_u8(kG.x, sizeof(kG.x), opt->kg_fixed->x, (size_t)size);
+            noxtls_copy_u8(kG.y, sizeof(kG.y), opt->kg_fixed->y, (size_t)size);
+            rc = NOXTLS_RETURN_SUCCESS;
+        } else {
+            rc = noxtls_ecc_point_multiply(&kG, &k[extra], &key->curve->G, key->curve);
+        }
         ECDSA_TIMING_ADD(base_point_mul_us, ecdsa_profile_elapsed_us(step_t0));
         if (rc != NOXTLS_RETURN_SUCCESS) {
             NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 4U);
@@ -1701,7 +2247,7 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
         if (is_p256 != 0) {
             p256_scalar_reduce32(r_w, kG.x);
         } else {
-            rc = noxtls_bn_mod(r_w, kG.x, size, key->curve->n, nlen);
+            rc = noxtls_bn_mod_ct(r_w, kG.x, size, key->curve->n, nlen);
             if (rc != NOXTLS_RETURN_SUCCESS) {
                 NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 4U);
                 return ecdsa_sign_finish(scratch, scratch_len, signature, rc, sign_t0);
@@ -1739,40 +2285,44 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
         } else {
             /* Each bignum step can fail (allocation): a wrong s must never be
              * released, so any failure aborts the signature. */
-            rc = noxtls_bn_mul(r_times_d, r_w, nlen, key->d, size);
-            if (rc == NOXTLS_RETURN_SUCCESS) {
-                /* r * d is secret: constant-time reduction (issue 69) */
-                rc = noxtls_bn_mod_ct(r_times_d, r_times_d, nlen + size, key->curve->n, nlen);
+            if (nlen == size) {
+                rc = ecdsa_bn_mul_mod_ct(r_times_d, r_w, key->d, key->curve->n, nlen, s_product);
+            } else {
+                rc = noxtls_bn_mul(r_times_d, r_w, nlen, key->d, size);
+                if (rc == NOXTLS_RETURN_SUCCESS) {
+                    /* r * d is secret: constant-time reduction (issue 69) */
+                    rc = noxtls_bn_mod_ct(r_times_d, r_times_d, nlen + size, key->curve->n, nlen);
+                }
             }
 
-            /* Compute h + r * d with carry (can be nlen + 1U bytes); then reduce mod n */
-            {
-                uint16_t carry = 0U;
+            /* Compute (h + r * d) mod n in constant time: both operands are < n so
+             * 0 <= sum < 2n and at most one conditional subtraction of n is needed. */
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                uint32_t carry = 0U;
+                uint32_t borrow = 0U;
                 uint32_t i = 0U;
-                noxtls_secure_zero((sum_tmp), ((size_t)(nlen + 1U)));
+                uint32_t sub_mask = 0U;
                 for (i = 0U; i < nlen; i += 1U) {
                     uint32_t idx = (uint32_t)(nlen - 1U - i);
-                    uint16_t sum = (uint16_t)h[idx] + (uint16_t)r_times_d[idx] + carry;
-                    sum_tmp[idx + 1U] = (uint8_t)(sum & 0xFFU);
-                    {
-                        uint32_t next_carry = (uint32_t)sum;
-                        next_carry >>= 8U;
-                        carry = (uint16_t)next_carry;
-                    }
+                    uint32_t sum = (uint32_t)h[idx] + (uint32_t)r_times_d[idx] + carry;
+                    sum_tmp[idx] = (uint8_t)(sum & 0xFFU);
+                    carry = sum >> 8U;
                 }
-                sum_tmp[0U] = (uint8_t)carry;
-                if (rc == NOXTLS_RETURN_SUCCESS) {
-                    /* Always nlen + 1 bytes: the length must not depend on the secret carry. */
-                    rc = noxtls_bn_mod_ct(h_plus_rd, sum_tmp, nlen + 1U, key->curve->n, nlen);
+                for (i = 0U; i < nlen; i += 1U) {
+                    uint32_t idx = (uint32_t)(nlen - 1U - i);
+                    uint32_t diff = (uint32_t)sum_tmp[idx] - (uint32_t)key->curve->n[idx] - borrow;
+                    h_plus_rd[idx] = (uint8_t)(diff & 0xFFU);
+                    borrow = (diff >> 31U) & 1U;
                 }
-            }
+                /* Subtract n when carry == 1 or sum_tmp >= n (borrow == 0). */
+                sub_mask = (uint32_t)(0U - (carry | (borrow ^ 1U)));
+                for (i = 0U; i < nlen; i += 1U) {
+                    h_plus_rd[i] = (uint8_t)((h_plus_rd[i] & (uint8_t)sub_mask) |
+                                             (sum_tmp[i] & (uint8_t)(~sub_mask)));
+                }
 
-            /* Compute s = k^-1U * (h + r * d) mod n (product is 2*nlen bytes) */
-            if (rc == NOXTLS_RETURN_SUCCESS) {
-                rc = noxtls_bn_mul(s_product, k_inv, nlen, h_plus_rd, nlen);
-            }
-            if (rc == NOXTLS_RETURN_SUCCESS) {
-                rc = noxtls_bn_mod_ct(s_w, s_product, nlen * 2U, key->curve->n, nlen);
+                /* Compute s = k^-1U * (h + r * d) mod n */
+                rc = ecdsa_bn_mul_mod_ct(s_w, k_inv, h_plus_rd, key->curve->n, nlen, s_product);
             }
             if (rc != NOXTLS_RETURN_SUCCESS) {
                 NOXTLS_ECC_STATUS_SET(noxtls_ecdsa_sign_last_stage, 6U);
@@ -1814,12 +2364,134 @@ static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxt
     return ecdsa_sign_finish(scratch, scratch_len, signature, NOXTLS_RETURN_FAILED, sign_t0);
 }
 
+/* Run the signer and wipe the nonce generator on every exit. */
+/**
+ * @internal
+ * @brief ECDSA sign core.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @param opt Opt input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_sign_core(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+                                       ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo,
+                                       const ecdsa_nonce_opt_t *opt)
+{
+    noxtls_return_t rc;
+#if NOXTLS_FEATURE_HMAC_DRBG
+    ecdsa_nonce_gen_t nonce_gen;
+
+    noxtls_secure_zero(&nonce_gen, sizeof(nonce_gen));
+    rc = ecdsa_sign_body(key, noxtls_message, message_len, signature, hash_algo, opt, &nonce_gen);
+    noxtls_secure_zero(&nonce_gen, sizeof(nonce_gen));
+#else
+    rc = ecdsa_sign_body(key, noxtls_message, message_len, signature, hash_algo, opt, NULL);
+#endif
+    return rc;
+}
+
+/* Validate a requested nonce mode and fill the signing options. */
+/**
+ * @internal
+ * @brief ECDSA nonce options.
+ * @param opt Opt parameter.
+ * @param mode Mode parameter.
+ * @param nonce_hash Nonce hash parameter.
+ * @param allow_hw Allow hw parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_nonce_options(ecdsa_nonce_opt_t *opt, noxtls_ecdsa_nonce_t mode,
+                                           noxtls_hash_algos_t nonce_hash, uint8_t allow_hw)
+{
+    if ((mode != NOXTLS_ECDSA_NONCE_RANDOM) && (mode != NOXTLS_ECDSA_NONCE_DETERMINISTIC) &&
+        (mode != NOXTLS_ECDSA_NONCE_HEDGED)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+#if !NOXTLS_FEATURE_HMAC_DRBG
+    if (mode != NOXTLS_ECDSA_NONCE_RANDOM) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+#endif
+    opt->mode = mode;
+    opt->hash_algo = nonce_hash;
+    opt->noise = NULL;
+    opt->noise_len = 0U;
+    opt->allow_hw = allow_hw;
+    opt->k_fixed = NULL;
+    opt->kg_fixed = NULL;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/* HMAC digest used with a precomputed digest when the caller does not name one. */
+/**
+ * @internal
+ * @brief ECDSA default digest hash.
+ * @param digest_len Message digest length in bytes.
+ * @return Result value.
+ */
+static noxtls_hash_algos_t ecdsa_default_digest_hash(uint32_t digest_len)
+{
+#if NOXTLS_FEATURE_HMAC_DRBG
+    return ecdsa_nonce_hash_for_digest(digest_len);
+#else
+    (void)digest_len;
+    return NOXTLS_HASH_SHA_256;
+#endif
+}
+
+/**
+ * @brief ECDSA sign.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecdsa_sign(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo)
 {
+    ecdsa_nonce_opt_t opt;
+    noxtls_return_t rc;
+
     if ((hash_algo & ECDSA_INPUT_IS_DIGEST) != 0U) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    return ecdsa_sign_core(key, noxtls_message, message_len, signature, hash_algo);
+    rc = ecdsa_nonce_options(&opt, NOXTLS_ECDSA_NONCE_MODE, hash_algo, 1U);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecdsa_sign_core(key, noxtls_message, message_len, signature, hash_algo, &opt);
+    }
+    return rc;
+}
+
+/**
+ * @brief ECDSA sign ex.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @param nonce_mode Nonce mode parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdsa_sign_ex(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+                                     ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo,
+                                     noxtls_ecdsa_nonce_t nonce_mode)
+{
+    ecdsa_nonce_opt_t opt;
+    noxtls_return_t rc;
+
+    if ((hash_algo & ECDSA_INPUT_IS_DIGEST) != 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    rc = ecdsa_nonce_options(&opt, nonce_mode, hash_algo,
+                             (nonce_mode == NOXTLS_ECDSA_NONCE_RANDOM) ? 1U : 0U);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecdsa_sign_core(key, noxtls_message, message_len, signature, hash_algo, &opt);
+    }
+    return rc;
 }
 
 /**
@@ -1837,15 +2509,86 @@ noxtls_return_t noxtls_ecdsa_sign(const ecc_key_t *key, const uint8_t *noxtls_me
  */
 noxtls_return_t noxtls_ecdsa_sign_digest(const ecc_key_t *key, const uint8_t *digest, uint32_t digest_len, ecdsa_signature_t *signature)
 {
-    return ecdsa_sign_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST);
+    ecdsa_nonce_opt_t opt;
+    noxtls_return_t rc = ecdsa_nonce_options(&opt, NOXTLS_ECDSA_NONCE_MODE,
+                                             ecdsa_default_digest_hash(digest_len), 1U);
+
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecdsa_sign_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST, &opt);
+    }
+    return rc;
 }
 
 /**
+ * @brief ECDSA sign digest ex.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @param nonce_mode Nonce mode parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdsa_sign_digest_ex(const ecc_key_t *key, const uint8_t *digest, uint32_t digest_len,
+                                            ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo,
+                                            noxtls_ecdsa_nonce_t nonce_mode)
+{
+    ecdsa_nonce_opt_t opt;
+    noxtls_return_t rc = ecdsa_nonce_options(&opt, nonce_mode, hash_algo,
+                                             (nonce_mode == NOXTLS_ECDSA_NONCE_RANDOM) ? 1U : 0U);
+
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecdsa_sign_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST, &opt);
+    }
+    return rc;
+}
+
+/**
+ * @brief ECDSA sign digest noise.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @param noise Noise input.
+ * @param noise_len Noise len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdsa_sign_digest_noise(const ecc_key_t *key, const uint8_t *digest, uint32_t digest_len,
+                                               ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo,
+                                               const uint8_t *noise, uint32_t noise_len)
+{
+    ecdsa_nonce_opt_t opt;
+    noxtls_return_t rc;
+
+    if (noise == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((noise_len == 0U) || (noise_len > 128U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = ecdsa_nonce_options(&opt, NOXTLS_ECDSA_NONCE_HEDGED, hash_algo, 0U);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        opt.noise = noise;
+        opt.noise_len = noise_len;
+        rc = ecdsa_sign_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST, &opt);
+    }
+    return rc;
+}
+
+/**
+ * @internal
  * @brief result = u1 * G + u2 * Q with two scalar multiplications and one add.
  *
  * Used where the joint multiplication does not apply (order longer than a coordinate,
  * or the ESP point-multiply accelerator). Out of line so its two points are not part
  * of noxtls_ecdsa_verify's frame on the common noxtls_ecc_point_muladd() path.
+ * @param result Output result.
+ * @param u1 U1 input.
+ * @param u2 U2 input.
+ * @param nlen Nlen parameter.
+ * @param key Cryptographic key structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static ECDSA_NOINLINE noxtls_return_t ecdsa_verify_two_mults(ecc_point_t *result,
                                                              const uint8_t *u1, const uint8_t *u2,
@@ -1872,8 +2615,9 @@ static ECDSA_NOINLINE noxtls_return_t ecdsa_verify_two_mults(ecc_point_t *result
 }
 
 /**
+ * @internal
  * @brief ECDSA Signature Verification
- * 
+ *
  * Algorithm:
  * 1. Verify r and s are in [1, n-1]
  * 2. Hash the noxtls_message: h = HASH(noxtls_message)
@@ -1910,6 +2654,7 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     uint32_t nlen = 0U;
     uint32_t extra = 0U;
     int is_p256 = 0;
+    int joint = 0;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
     
     if ((key == NULL) || (noxtls_message == NULL) || (signature == NULL)) {
@@ -1920,10 +2665,12 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
         return NOXTLS_RETURN_FAILED;
     }
 
+#if !NOXTLS_FEATURE_NRF54_HW_ACCEL
     rc = noxtls_ecc_point_validate_public(&key->Q, key->curve);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
+#endif
     
     size = key->curve->size;
     nlen = noxtls_ecc_curve_order_size(key->curve);
@@ -1946,7 +2693,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     if ((noxtls_bn_is_zero(r_w, nlen) != 0) ||
        (noxtls_bn_cmp(r_w, key->curve->n, nlen) >= 0)) {
         rc = NOXTLS_RETURN_FAILED;
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return rc;
     }
@@ -1954,7 +2703,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     if ((noxtls_bn_is_zero(s_w, nlen) != 0) ||
        (noxtls_bn_cmp(s_w, key->curve->n, nlen) >= 0)) {
         rc = NOXTLS_RETURN_FAILED;
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return rc;
     }
@@ -1976,6 +2727,13 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     if ((rc == NOXTLS_RETURN_SUCCESS) || (rc == NOXTLS_RETURN_FAILED)) {
         return rc;
     }
+#if NOXTLS_FEATURE_NRF54_HW_ACCEL
+    /* Hardware declined: validate public key on curve before software verification. */
+    rc = noxtls_ecc_point_validate_public(&key->Q, key->curve);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+#endif
 
     /* Allocate one contiguous scratch block to reduce allocator overhead in software path. */
     {
@@ -2002,7 +2760,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
 
     if ((hash == NULL) || (h == NULL) || (s_inv == NULL) || (u1 == NULL) || (u2 == NULL) || (v == NULL)) {
         rc = NOXTLS_RETURN_FAILED;
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return rc;
     }
@@ -2027,7 +2787,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
         rc = noxtls_bn_mod_inv(s_inv, s_w, nlen, key->curve->n, nlen);
     }
     if (rc != NOXTLS_RETURN_SUCCESS) {
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return rc;
     }
@@ -2035,21 +2797,25 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
         (void)p256_scalar_mul_mod(u1, s_inv, h);
         (void)p256_scalar_mul_mod(u2, s_inv, r_w);
     } else {
-        /* Mod into v (not in-place on the 2*nlen product) to match reference verify paths.
-         * Every status is checked: a failed step yields an error, never a verdict
-         * computed from garbage scalars. */
-        rc = noxtls_bn_mul(u1, s_inv, nlen, h, nlen);
-        if (rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mod(v, u1, nlen * 2U, key->curve->n, nlen);
+        /* Try platform hardware mod_mul first; fall back to software mul + mod. */
+        rc = noxtls_bn_platform_try_mod_mul(v, s_inv, nlen, h, nlen, key->curve->n, nlen);
+        if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+            rc = noxtls_bn_mul(u1, s_inv, nlen, h, nlen);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                rc = noxtls_bn_mod(v, u1, nlen * 2U, key->curve->n, nlen);
+            }
         }
         noxtls_copy_u8(u1, (size_t)nlen, v, (size_t)(nlen));
 
         /* Step 4: u2 = s^-1 * r mod n */
         if (rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mul(u2, s_inv, nlen, r_w, nlen);
-        }
-        if (rc == NOXTLS_RETURN_SUCCESS) {
-            rc = noxtls_bn_mod(v, u2, nlen * 2U, key->curve->n, nlen);
+            rc = noxtls_bn_platform_try_mod_mul(v, s_inv, nlen, r_w, nlen, key->curve->n, nlen);
+            if (rc == NOXTLS_RETURN_NOT_SUPPORTED) {
+                rc = noxtls_bn_mul(u2, s_inv, nlen, r_w, nlen);
+                if (rc == NOXTLS_RETURN_SUCCESS) {
+                    rc = noxtls_bn_mod(v, u2, nlen * 2U, key->curve->n, nlen);
+                }
+            }
         }
         noxtls_copy_u8(u2, (size_t)nlen, v, (size_t)(nlen));
         if (rc != NOXTLS_RETURN_SUCCESS) {
@@ -2063,8 +2829,15 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     (void)ecdsa_debug_hex("u2", u2, size);
 #endif
 
-    /* Step 5: Compute (x, y) = u1 * G + u2 * Q */
-    if ((size == 32U) && (extra == 0U)
+    /* Step 5: Compute (x, y) = u1 * G + u2 * Q. u1 and u2 are public (derived from
+     * the signature and the digest): the joint multiplication is variable time. */
+    joint = (size == 32U) ? 1 : 0;
+#if ECDSA_P384_USE_MULADD
+    if (ecdsa_order_is_p384(key->curve->n, nlen) != 0) {
+        joint = 1;
+    }
+#endif
+    if ((joint != 0) && (extra == 0U)
 #ifdef ESP_PLATFORM
         /* The ESP point-multiply accelerator only serves single multiplications. */
         && (noxtls_esp_hw_ecc_compiled_in() == 0)
@@ -2076,7 +2849,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
         rc = ecdsa_verify_two_mults(&result, u1, u2, nlen, key);
     }
     if (rc != NOXTLS_RETURN_SUCCESS) {
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return rc;
     }
@@ -2088,7 +2863,9 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
     /* Step 6: v = x mod n. u1*G + u2*Q == O (affine (0, 0)) must be rejected:
      * reducing its zero x would otherwise be compared against r. */
     if ((noxtls_bn_is_zero(result.x, size) != 0) && (noxtls_bn_is_zero(result.y, size) != 0)) {
-        if (scratch != NULL) { (void)noxtls_free(scratch); }
+        if (scratch != NULL) {
+            (void)noxtls_free(scratch);
+        }
 
         return NOXTLS_RETURN_FAILED;
     }
@@ -2204,11 +2981,22 @@ static noxtls_return_t ecdsa_verify_core(const ecc_key_t *key, const uint8_t *no
 #endif
     }
 
-    if (scratch != NULL) { (void)noxtls_free(scratch); }
+    if (scratch != NULL) {
+        (void)noxtls_free(scratch);
+    }
 
     return rc;
 }
 
+/**
+ * @brief ECDSA verify.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecdsa_verify(const ecc_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, const ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo)
 {
     if ((hash_algo & ECDSA_INPUT_IS_DIGEST) != 0U) {
@@ -2233,5 +3021,329 @@ noxtls_return_t noxtls_ecdsa_verify_digest(const ecc_key_t *key, const uint8_t *
 {
     return ecdsa_verify_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST);
 }
+
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
+/* Choose the nonce (configured mode) and start k * G. */
+/**
+ * @internal
+ * @brief ECDSA restart sign start.
+ * @param ctx Operation context.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_restart_sign_start(noxtls_ecc_restart_t *ctx, const ecc_key_t *key,
+                                                const uint8_t *digest, uint32_t digest_len,
+                                                noxtls_hash_algos_t hash_algo)
+{
+    const uint32_t size = key->curve->size;
+    const uint32_t nlen = noxtls_ecc_curve_order_size(key->curve);
+    const uint32_t extra = nlen - size;
+    noxtls_return_t rc;
+
+#if NOXTLS_ECDSA_NONCE_MODE != NOXTLS_ECDSA_NONCE_RANDOM
+    {
+        ecdsa_nonce_gen_t gen;
+        uint8_t h[ECC_MAX_KEY_SIZE];
+        uint8_t z[ECC_MAX_KEY_SIZE];
+        const uint8_t *noise = NULL;
+        uint32_t noise_len = 0U;
+
+        noxtls_secure_zero(&gen, sizeof(gen));
+        rc = ecdsa_digest_to_scalar(h, digest, digest_len, key->curve->n, nlen);
+#if NOXTLS_ECDSA_NONCE_MODE == NOXTLS_ECDSA_NONCE_HEDGED
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            noise = z;
+            noise_len = nlen;
+            rc = ecdsa_drbg_generate_bits(z, nlen * 8U);
+        }
+#endif
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = ecdsa_nonce_seed(&gen, hash_algo, key->d, size, h, nlen, noise, noise_len);
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = ecdsa_nonce_next(&gen, ctx->k, key->curve->n, nlen, extra);
+        }
+        noxtls_secure_zero(&gen, sizeof(gen));
+        noxtls_secure_zero(z, sizeof(z));
+        noxtls_secure_zero(h, sizeof(h));
+    }
+#else
+    (void)digest;
+    (void)digest_len;
+    (void)hash_algo;
+    rc = noxtls_ecc_random_scalar(ctx->k, key->curve, NOXTLS_PKC_RNG_SLOT_ECDSA);
+#endif
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_ecc_restart_mul_start(&ctx->mul, &ctx->k[extra], &key->curve->G, key->curve, 1U);
+    }
+    return rc;
+}
+
+/**
+ * @brief ECDSA sign restartable.
+ * @param ctx Operation context.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdsa_sign_restartable(noxtls_ecc_restart_t *ctx, const ecc_key_t *key,
+                                              const uint8_t *digest, uint32_t digest_len,
+                                              ecdsa_signature_t *signature, noxtls_hash_algos_t hash_algo)
+{
+    ecdsa_nonce_opt_t opt;
+    uint32_t budget;
+    uint32_t size;
+    uint32_t nlen;
+    noxtls_return_t rc;
+
+    if ((ctx == NULL) || (key == NULL) || (digest == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((key->curve == NULL) || (key->d == NULL) || (key->curve->n == NULL)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if ((digest_len == 0U) || (digest_len > 64U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    size = key->curve->size;
+    nlen = noxtls_ecc_curve_order_size(key->curve);
+    if ((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (nlen < size) || (nlen > ECC_MAX_KEY_SIZE)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if (ctx->op == NOXTLS_ECC_RESTART_IDLE) {
+#if NOXTLS_FEATURE_ATECC608
+        if (noxtls_ecc_opaque_is_bound(key) != 0) {
+            return NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+#endif
+        if (ecdsa_private_scalar_valid(key->d, key->curve->n, size, nlen) == 0) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        rc = ecdsa_restart_sign_start(ctx, key, digest, digest_len, hash_algo);
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_ecc_restart_free(ctx);
+            return rc;
+        }
+        ctx->op = NOXTLS_ECC_RESTART_SIGN;
+    } else if ((ctx->op != NOXTLS_ECC_RESTART_SIGN) || (ctx->mul.curve != key->curve)) {
+        return NOXTLS_RETURN_BAD_STATE;
+    } else {
+        /* MISRA 15.7: resume */
+    }
+
+    budget = (ctx->max_ops == 0U) ? UINT32_MAX : ctx->max_ops;
+    rc = noxtls_ecc_restart_mul_step(&ctx->mul, &ctx->point, &budget);
+    if (rc == NOXTLS_RETURN_IN_PROGRESS) {
+        return rc;
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = ecdsa_nonce_options(&opt, NOXTLS_ECDSA_NONCE_RANDOM, hash_algo, 0U);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        /* r = 0 or s = 0 fails the operation (probability about 2^-255). */
+        opt.k_fixed = ctx->k;
+        opt.kg_fixed = &ctx->point;
+        rc = ecdsa_sign_core(key, digest, digest_len, signature, ECDSA_INPUT_IS_DIGEST, &opt);
+    }
+    noxtls_ecc_restart_free(ctx);
+    return rc;
+}
+
+/* r and s must be in [1, n-1]; both widened to nlen octets. */
+/**
+ * @internal
+ * @brief ECDSA restart in range.
+ * @param v V input.
+ * @param n N input.
+ * @param nlen Nlen parameter.
+ * @return Computed result or status value.
+ */
+static int ecdsa_restart_in_range(const uint8_t *v, const uint8_t *n, uint32_t nlen)
+{
+    return ((noxtls_bn_is_zero(v, nlen) == 0) && (noxtls_bn_cmp(v, n, nlen) < 0)) ? 1 : 0;
+}
+
+/* u1 = h / s and u2 = r / s mod n. */
+/**
+ * @internal
+ * @brief ECDSA restart verify scalars.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param u1 U1 parameter.
+ * @param u2 U2 parameter.
+ * @param nlen Nlen parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_restart_verify_scalars(const ecc_key_t *key, const uint8_t *digest, uint32_t digest_len,
+                                                    const ecdsa_signature_t *signature,
+                                                    uint8_t *u1, uint8_t *u2, uint32_t nlen)
+{
+    const uint32_t size = key->curve->size;
+    const uint8_t *n = key->curve->n;
+    uint8_t r_w[ECC_MAX_KEY_SIZE];
+    uint8_t s_w[ECC_MAX_KEY_SIZE];
+    uint8_t h[ECC_MAX_KEY_SIZE];
+    uint8_t w[ECC_MAX_KEY_SIZE];
+    uint8_t prod[ECC_MAX_KEY_SIZE * 2U];
+    noxtls_return_t rc;
+
+    noxtls_secure_zero(r_w, sizeof(r_w));
+    noxtls_secure_zero(s_w, sizeof(s_w));
+    noxtls_copy_u8(&r_w[nlen - size], (size_t)size, signature->r, (size_t)size);
+    noxtls_copy_u8(&s_w[nlen - size], (size_t)size, signature->s, (size_t)size);
+    if ((ecdsa_restart_in_range(r_w, n, nlen) == 0) || (ecdsa_restart_in_range(s_w, n, nlen) == 0)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    rc = ecdsa_digest_to_scalar(h, digest, digest_len, n, nlen);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_inv(w, s_w, nlen, n, nlen);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mul(prod, w, nlen, h, nlen);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod(u1, prod, nlen * 2U, n, nlen);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mul(prod, w, nlen, r_w, nlen);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod(u2, prod, nlen * 2U, n, nlen);
+    }
+    return rc;
+}
+
+/*
+ * Start u * P. A u that does not fit a coordinate (secp224k1 only, probability 2^-111)
+ * is not supported by the resumable ladder.
+ */
+/**
+ * @internal
+ * @brief ECDSA restart mul public.
+ * @param ctx Operation context.
+ * @param u U input.
+ * @param nlen Nlen parameter.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t ecdsa_restart_mul_public(noxtls_ecc_restart_t *ctx, const uint8_t *u, uint32_t nlen,
+                                                const ecc_point_t *point, const ecc_curve_params_t *curve)
+{
+    const uint32_t extra = nlen - curve->size;
+
+    if ((extra != 0U) && (noxtls_bn_is_zero(u, extra) == 0)) {
+        return NOXTLS_RETURN_NOT_SUPPORTED;
+    }
+    return noxtls_ecc_restart_mul_start(&ctx->mul, &u[extra], point, curve, 0U);
+}
+
+/**
+ * @brief ECDSA verify restartable.
+ * @param ctx Operation context.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecdsa_verify_restartable(noxtls_ecc_restart_t *ctx, const ecc_key_t *key,
+                                                const uint8_t *digest, uint32_t digest_len,
+                                                const ecdsa_signature_t *signature)
+{
+    ecc_point_t second;
+    ecc_point_t sum;
+    uint8_t u1[ECC_MAX_KEY_SIZE];
+    uint8_t v[ECC_MAX_KEY_SIZE];
+    uint32_t budget;
+    uint32_t size;
+    uint32_t nlen;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if ((ctx == NULL) || (key == NULL) || (digest == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if ((key->curve == NULL) || (key->curve->n == NULL)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if ((digest_len == 0U) || (digest_len > 64U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    size = key->curve->size;
+    nlen = noxtls_ecc_curve_order_size(key->curve);
+    if ((size == 0U) || (size > ECC_MAX_KEY_SIZE) || (nlen < size) || (nlen > ECC_MAX_KEY_SIZE)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    budget = (ctx->max_ops == 0U) ? UINT32_MAX : ctx->max_ops;
+
+    if (ctx->op == NOXTLS_ECC_RESTART_IDLE) {
+        if (noxtls_ecc_point_validate_public(&key->Q, key->curve) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        rc = ecdsa_restart_verify_scalars(key, digest, digest_len, signature, u1, ctx->k, nlen);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = ecdsa_restart_mul_public(ctx, u1, nlen, &key->curve->G, key->curve);
+        }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_ecc_restart_free(ctx);
+            return rc;
+        }
+        ctx->op = NOXTLS_ECC_RESTART_VERIFY;
+        ctx->stage = 1U;
+    } else if ((ctx->op != NOXTLS_ECC_RESTART_VERIFY) || (ctx->mul.curve != key->curve)) {
+        return NOXTLS_RETURN_BAD_STATE;
+    } else {
+        /* MISRA 15.7: resume */
+    }
+
+    if (ctx->stage == 1U) {
+        rc = noxtls_ecc_restart_mul_step(&ctx->mul, &ctx->point, &budget);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            rc = ecdsa_restart_mul_public(ctx, ctx->k, nlen, &key->Q, key->curve);
+            if (rc == NOXTLS_RETURN_SUCCESS) {
+                ctx->stage = 2U;
+            }
+        }
+        if (rc != NOXTLS_RETURN_SUCCESS) {
+            if (rc != NOXTLS_RETURN_IN_PROGRESS) {
+                noxtls_ecc_restart_free(ctx);
+            }
+            return rc;
+        }
+    }
+
+    (void)noxtls_ecc_point_init(&second, size);
+    rc = noxtls_ecc_restart_mul_step(&ctx->mul, &second, &budget);
+    if (rc == NOXTLS_RETURN_IN_PROGRESS) {
+        return rc;
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_ecc_point_init(&sum, size);
+        rc = noxtls_ecc_point_add(&sum, &ctx->point, &second, key->curve);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        if ((noxtls_bn_is_zero(sum.x, size) != 0) && (noxtls_bn_is_zero(sum.y, size) != 0)) {
+            rc = NOXTLS_RETURN_FAILED;
+        } else {
+            rc = noxtls_bn_mod(v, sum.x, size, key->curve->n, nlen);
+        }
+    }
+    if ((rc == NOXTLS_RETURN_SUCCESS) &&
+        ((noxtls_bn_cmp(&v[nlen - size], signature->r, size) != 0) ||
+         ((nlen != size) && (noxtls_bn_is_zero(v, nlen - size) == 0)))) {
+        rc = NOXTLS_RETURN_FAILED;
+    }
+    noxtls_ecc_restart_free(ctx);
+    return rc;
+}
+#endif /* NOXTLS_FEATURE_ECC_RESTARTABLE */
 
 #endif /* NOXTLS_FEATURE_ECDSA */

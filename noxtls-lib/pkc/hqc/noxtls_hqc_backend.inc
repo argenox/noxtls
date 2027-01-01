@@ -1,4 +1,24 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial */
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_hqc_backend.inc
+* Summary: HQC parameterized reference backend wrapper template.
+*
+*
+*****************************************************************************/
 #include "noxtls_hqc_internal.h"
 #include "common/noxtls_memory.h"
 
@@ -33,6 +53,14 @@ typedef struct {
     uint8_t regenerated_key[PUBLIC_KEY_BYTES_PKE];
 } hqc_workspace_t;
 
+/**
+ * @internal
+ * @brief HQC keygen ref.
+ * @param seed Seed buffer.
+ * @param pk Pk parameter.
+ * @param sk Sk parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_keygen_ref(const uint8_t *seed, uint8_t *pk, uint8_t *sk)
 {
     uint8_t pke_seed[SEED_BYTES];
@@ -60,6 +88,16 @@ static noxtls_return_t hqc_keygen_ref(const uint8_t *seed, uint8_t *pk, uint8_t 
     return (failed == 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
 }
 
+/**
+ * @internal
+ * @brief HQC encaps ref.
+ * @param pk Pk input.
+ * @param message Input message buffer.
+ * @param salt Salt buffer.
+ * @param ct Ciphertext buffer.
+ * @param secret Secret parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_encaps_ref(const uint8_t *pk, const uint8_t *message,
                                       const uint8_t *salt, uint8_t *ct, uint8_t *secret)
 {
@@ -85,6 +123,14 @@ static noxtls_return_t hqc_encaps_ref(const uint8_t *pk, const uint8_t *message,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief HQC decaps ref.
+ * @param sk Sk input.
+ * @param ct Ciphertext buffer.
+ * @param secret Secret parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_decaps_ref(const uint8_t *sk, const uint8_t *ct, uint8_t *secret)
 {
     uint8_t pke_seed[SEED_BYTES];

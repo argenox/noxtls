@@ -80,6 +80,23 @@ def parse_version(version_h: Path) -> str:
     return m.group(1)
 
 
+def logical_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """(first line number, text) of each line, with a preprocessor directive that is
+    continued with backslashes joined into one, so a multi-line #define stays whole."""
+    result: list[tuple[int, str]] = []
+    index = 0
+    while index < len(lines):
+        first = index + 1
+        line = lines[index]
+        if line.lstrip().startswith("#"):
+            while line.rstrip().endswith("\\") and index + 1 < len(lines):
+                index += 1
+                line = line.rstrip()[:-1].rstrip() + " " + lines[index].strip()
+        result.append((first, line))
+        index += 1
+    return result
+
+
 def normalize_value(raw: str) -> str:
     return raw.strip().rstrip("\\").strip()
 
@@ -279,7 +296,7 @@ def parse_config_header(path: Path) -> tuple[dict[str, Setting], list[str]]:
                 in_ifndef=ifndef_depth > 0,
             )
 
-    for i, line in enumerate(lines, start=1):
+    for i, line in logical_lines(lines):
         stripped = line.strip()
 
         pm = PROFILE_BLOCK_START.match(stripped)
@@ -404,10 +421,20 @@ def parse_config_header(path: Path) -> tuple[dict[str, Setting], list[str]]:
     return settings, profiles
 
 
+def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """json object hook: a repeated key would silently replace the earlier value."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"config catalog overrides: duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
 def load_overrides(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {"settings": {}, "categories": {}, "constraints": {}}
-    data = json.loads(read_text(path))
+    data = json.loads(read_text(path), object_pairs_hook=reject_duplicate_keys)
     return data
 
 

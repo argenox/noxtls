@@ -5,7 +5,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 # ---------------------------------------------------------------------------
-# Static libraries
+# Libraries (static archives by default; VERSION/SOVERSION applied when shared)
 # ---------------------------------------------------------------------------
 set(_NOXTLS_LIBRARY_TARGETS
   noxtls_common
@@ -21,6 +21,8 @@ set(_NOXTLS_LIBRARY_TARGETS
   noxtls_certificates
   noxtls_cert
   noxtls_tls
+  noxtls_selftest
+  noxtls_psa
 )
 
 set(_NOXTLS_INSTALL_LIBS)
@@ -34,9 +36,29 @@ if(NOT _NOXTLS_INSTALL_LIBS)
   message(FATAL_ERROR "NoxTLSInstall: no library targets found to install")
 endif()
 
+if(BUILD_SHARED_LIBS)
+  # Pre-1.0 releases use MAJOR.MINOR as SOVERSION so minor-version ABI breaks
+  # stay distinct; 1.0+ uses MAJOR per Semantic Versioning.
+  if(PROJECT_VERSION_MAJOR EQUAL 0)
+    set(_NOXTLS_SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+  else()
+    set(_NOXTLS_SOVERSION "${PROJECT_VERSION_MAJOR}")
+  endif()
+  foreach(_lib IN LISTS _NOXTLS_INSTALL_LIBS)
+    get_target_property(_lib_type "${_lib}" TYPE)
+    if(_lib_type STREQUAL "SHARED_LIBRARY")
+      set_target_properties("${_lib}" PROPERTIES
+        VERSION "${PROJECT_VERSION}"
+        SOVERSION "${_NOXTLS_SOVERSION}"
+      )
+    endif()
+  endforeach()
+endif()
+
 install(TARGETS ${_NOXTLS_INSTALL_LIBS}
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 
 # ---------------------------------------------------------------------------
@@ -79,6 +101,7 @@ endforeach()
 
 set(_NOXTLS_CLI_TARGETS
   noxtls
+  noxtls_speed
   tlscurl
   certgen
   pkc
@@ -136,14 +159,17 @@ install(FILES
 # pkg-config
 # ---------------------------------------------------------------------------
 set(NOXTLS_PKGCONFIG_LIBS "")
-# Link line: dependents first (static archive order).
-foreach(_comp IN ITEMS tls cert certificates pake pkc kdf mac drbg encryption sha3 hash utility common)
+# Link line: dependents first (static archive order; drbg precedes mac for HMAC_DRBG).
+foreach(_comp IN ITEMS tls cert certificates pake pkc kdf drbg mac encryption sha3 hash utility common)
   if(TARGET "noxtls_${_comp}")
     string(APPEND NOXTLS_PKGCONFIG_LIBS " -lnoxtls_${_comp}")
   endif()
 endforeach()
 if(NOT MSVC)
   string(APPEND NOXTLS_PKGCONFIG_LIBS " -lm")
+endif()
+if(WIN32 AND NOT MSVC)
+  string(APPEND NOXTLS_PKGCONFIG_LIBS " -ladvapi32")
 endif()
 string(STRIP "${NOXTLS_PKGCONFIG_LIBS}" NOXTLS_PKGCONFIG_LIBS)
 

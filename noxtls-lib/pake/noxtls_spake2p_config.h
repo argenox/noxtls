@@ -35,6 +35,10 @@
 #ifndef _NOXTLS_SPAKE2P_CONFIG_H_
 #define _NOXTLS_SPAKE2P_CONFIG_H_
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief P-256 field element / scalar size in bytes (SEC 2 v2.0 section 2.4.2). */
 #define NOXTLS_SPAKE2P_SCALAR_SIZE (32U)
 
@@ -88,5 +92,10 @@
 
 /** @brief KDF info label for the RFC 9383 shared key (RFC 9383 section 3.4). */
 #define NOXTLS_SPAKE2P_LABEL_SHARED_KEY "SharedKey"
+
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* _NOXTLS_SPAKE2P_CONFIG_H_ */

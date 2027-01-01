@@ -98,8 +98,7 @@ void noxtls_add_padding_length_little(uint8_t * data, uint32_t block_size, uint6
         return;
     }
 
-    for (i = 0U; i < (uint32_t)length_size; i += 1U)
-    {
+    for (i = 0U; i < (uint32_t)length_size; i += 1U) {
         data[block_size - (uint32_t)length_size + i] =
             noxtls_hash_bitlen_byte(bit_len, i);
     }
@@ -118,8 +117,7 @@ void noxtls_print_hash(const uint8_t * hash, uint16_t len)
     if ((hash == NULL) || (len == 0U)) {
         return;
     }
-    for (i = 0U; i < len; i += 1U)
-    {
+    for (i = 0U; i < len; i += 1U) {
         (void)noxtls_debug_printf((const uint8_t *)"%02x", hash[i]);
     }
     (void)noxtls_debug_printf((const uint8_t *)"\n");

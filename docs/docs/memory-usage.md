@@ -1,18 +1,19 @@
 ---
+sidebar_position: 7
 title: Memory Usage
-description: "The NoxTLS allocator: system heap or static pool, bucket pools, allocation statistics and failure records, P-256 low-RAM modes, and the RAM tuning reference with every default."
+description: "NoxTLS documentation: Memory Usage."
 ---
 
 # Memory Usage
 
-This page describes the NoxTLS allocator: the system heap, the static buffer pool and its bucket pools, the statistics and failure records, and the settings that control RAM use. For an ordered recipe that reduces RAM, see [Footprint tuning](./guides/footprint-tuning.md).
+This guide describes how to configure and use the NoxTLS memory management system: system allocator vs. static buffer pool, bucket pools, configuration, and examples.
 
 ## Overview
 
-All library allocations go through one allocator, which uses one of two back ends:
+The NoxTLS library provides a configurable memory management system that can use either:
 
-- System `malloc` and `free` (default)
-- A static buffer pool: one pre-allocated buffer managed by the library
+- **System malloc/free** (default) - Standard system memory allocation
+- **Static buffer pool** - Pre-allocated buffer managed by the library
 
 For devices that must not use a heap at all, `NOXTLS_CONFIG_STATIC_MEMORY` sizes
 every byte at build time instead: per-connection blocks supplied by the caller,
@@ -23,11 +24,11 @@ When static buffers are enabled, the pool can use one of three allocator strateg
 
 | Mode | `NOXTLS_STATIC_ALLOCATOR_MODE` | Behavior |
 |------|--------------------------------|----------|
-| HYBRID (default) | `NOXTLS_STATIC_ALLOCATOR_MODE_HYBRID` | Fixed-size bucket pools for common allocation sizes. The remaining buffer space is a fallback first-fit pool for larger or overflow allocations. |
-| BUCKETS | `NOXTLS_STATIC_ALLOCATOR_MODE_BUCKETS` | Bucket pools only. Allocations that do not fit any bucket class fail. |
-| LEGACY | `NOXTLS_STATIC_ALLOCATOR_MODE_LEGACY` | The original single first-fit pool over the entire buffer, with no buckets |
+| **HYBRID** (default) | `NOXTLS_STATIC_ALLOCATOR_MODE_HYBRID` | Fixed-size **bucket pools** for common allocation sizes; remaining buffer space is a **fallback** first-fit pool for larger or overflow allocations |
+| **BUCKETS** | `NOXTLS_STATIC_ALLOCATOR_MODE_BUCKETS` | Bucket pools only; allocations that do not fit any bucket class fail |
+| **LEGACY** | `NOXTLS_STATIC_ALLOCATOR_MODE_LEGACY` | Original single first-fit pool over the entire buffer (no buckets) |
 
-Bucket allocation is O(1) and avoids fragmentation for the size classes you configure. Use HYBRID for embedded TLS workloads, where most allocations are small and a few handshake buffers are large.
+Bucket allocation is **O(1)** and avoids fragmentation for the size classes you configure. HYBRID is recommended for embedded TLS workloads where most allocations are small but occasional larger handshake buffers are still needed.
 
 ## Configuration
 
@@ -54,18 +55,18 @@ Default configuration (from `noxtls_config.h`):
 #define NOXTLS_MEM_BUCKET_ALIGNMENT 8U
 ```
 
-Sizing a pool buffer: `NOXTLS_STATIC_BUFFER_SIZE`, or the buffer you pass to `noxtls_mem_init()`, must be large enough for:
+**Sizing a pool buffer:** ensure `NOXTLS_STATIC_BUFFER_SIZE` (or the buffer you pass to `noxtls_mem_init()`) is large enough for:
 
-1. Every bucket block: `(sizeof(header) + aligned_block_size) * count` for each class
+1. Every bucket block: `(sizeof(header) + aligned_block_size) × count` for each class
 2. In HYBRID or LEGACY mode, additional space for the fallback first-fit allocator (including alignment padding)
 
 If the buffer is too small, `noxtls_mem_init()` returns `NOXTLS_RETURN_FAILED`. Increase `NOXTLS_STATIC_BUFFER_SIZE` or reduce `NOXTLS_MEM_BUCKET_COUNTS` / `NOXTLS_MEM_BUCKET_COUNT` for tighter RAM budgets.
 
-Choosing a mode:
+**Choosing a mode:**
 
-- Use HYBRID when you want predictable small allocations plus occasional large TLS records or certificate buffers.
-- Use BUCKETS when you want hard upper bounds on allocation size and can size every class explicitly. There is no fallback.
-- Use LEGACY only when you need behaviour identical to static pools before 0.2.56.
+- Use **HYBRID** when you want predictable small allocations plus occasional large TLS records or certificate buffers.
+- Use **BUCKETS** when you want hard upper bounds on allocation size and can size every class explicitly (no fallback).
+- Use **LEGACY** only when you need backward-compatible behavior identical to pre-0.2.56 static pools.
 
 ## Usage with Static Buffers
 
@@ -123,7 +124,7 @@ int main(void) {
 
 ## Memory Statistics
 
-Query memory usage statistics at run time in static-buffer mode. The next three snippets are fragments to place inside a function:
+You can query memory usage statistics at runtime (static-buffer mode):
 
 ```c
 #include "noxtls_memory.h"
@@ -139,7 +140,7 @@ if(noxtls_mem_get_stats(&total_allocated, &total_used, &max_used) == NOXTLS_RETU
 
 ### Bucket pool statistics
 
-When bucket pools are enabled (BUCKETS or HYBRID), use `noxtls_mem_get_bucket_stats()` to inspect per-class utilization and fallback usage (fragment):
+When bucket pools are enabled (BUCKETS or HYBRID), use `noxtls_mem_get_bucket_stats()` to inspect per-class utilization and fallback usage:
 
 ```c
 #include "noxtls_memory.h"
@@ -172,7 +173,7 @@ location. Defining `NOXTLS_DISABLE_MEMORY_LOCATION_TRACKING` makes the uppercase
 macros call those functions directly.
 
 After an API returns `NOXTLS_RETURN_NOT_ENOUGH_MEMORY`, query the allocator's
-most recent failure (fragment):
+most recent failure:
 
 ```c
 #include "noxtls_memory.h"
@@ -235,12 +236,11 @@ compiler stack-frame usage is not included in the heap cap.
 The P-256 generator table lives in flash and ECDSA verification uses the
 low-RAM path by default:
 
-```bash
--DNOXTLS_ECC_P256_FLASH_PRECOMPUTE=ON      # CMake option, default
--DNOXTLS_ECC_P256_LOW_RAM_VERIFY=ON        # CMake option, default (requires the flash table)
+```cmake
+-DNOXTLS_ECC_P256_FLASH_PRECOMPUTE=ON      # default
+-DNOXTLS_ECC_P256_LOW_RAM_VERIFY=ON        # default (requires the flash table)
+-DNOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE=OFF   # default
 ```
-
-`NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE` is a macro in `noxtls_config.h`, not a CMake option. It defaults to `0`.
 
 `NOXTLS_ECC_P256_FLASH_PRECOMPUTE` stores a 2048-byte constant affine generator
 comb table in flash. `NOXTLS_ECC_P256_LOW_RAM_VERIFY` computes the generator side
@@ -254,6 +254,114 @@ bytes (was 30,184), and 32 bytes held per P-256 key (was 6,864). Host timing for
 sign, verify and ECDH is equal or faster than the previous cache-based defaults.
 `NOXTLS_ECC_GLOBAL_PRECOMPUTE_CACHE=1` keeps a per-curve cache for workloads that
 sign repeatedly with one long-lived key.
+
+### P-384 dedicated arithmetic and generator table
+
+secp384r1 uses dedicated 32-bit limb arithmetic and no heap for scalar
+multiplication. The settings live in `noxtls_config.h` (or the generated
+Kconfig options of the Zephyr and ESP-IDF ports):
+
+```c
+#define NOXTLS_ECC_P384_FAST 1              /* default */
+#define NOXTLS_ECC_P384_FLASH_PRECOMPUTE 1  /* default */
+#define NOXTLS_ECC_P384_COMB_WIDTH 6        /* default; 4 = smaller table */
+#define NOXTLS_ECC_P384_ASM 1               /* default */
+```
+
+- `NOXTLS_ECC_P384_FAST` keeps field elements as 12 limbs for a whole scalar
+  multiplication. Secret scalars (key generation, ECDH, ECDSA nonces) use
+  constant-time windows with constant-time table selection; ECDSA verification
+  uses an interleaved wNAF double multiplication, which is variable time and
+  only ever sees public values. On 32-bit Arm with GCC or Clang the limb
+  products use `UMAAL` (cores with the DSP extension) and the carry chains are
+  written in assembly (`NOXTLS_ECC_P384_ASM`); every other target runs the
+  portable C code.
+- `NOXTLS_ECC_P384_FLASH_PRECOMPUTE` stores an affine comb table of the generator
+  in read-only data: 6048 bytes for comb width 6, 1440 bytes for width 4. It
+  serves key generation, ECDSA signing and the generator side of verification.
+- Each operation keeps one workspace of about 4 KiB on the stack and wipes it once
+  on return. Measured on a Cortex-M33 (`-Os`, `NOXTLS_ECC_RANDOMIZE_COORDINATES=1`),
+  deepest stack / peak heap in bytes: key generation 4548 / 0, ECDH 4644 / 0, ECDSA
+  sign 5212 / 1074, ECDSA verify 5548 / 832 (the generic code without randomization
+  needed 5324 / 3072, 5388 / 3072, 5740 / 3714 and 5988 / 3472).
+- With `NOXTLS_ECC_RANDOMIZE_COORDINATES` the secret-scalar paths start from a
+  randomized Jacobian representation (one field element from the PKC DRBG per
+  multiplication); a generator table point that enters an empty accumulator is scaled
+  by the same element. Verification is not randomized.
+
+The constant-time property assumes a 32x32->64 multiplier whose timing does not
+depend on its operands. That holds on Cortex-M4, M7, M33 and later cores; the
+Cortex-M3 multiplier terminates early and is not constant time for any big-number
+code. On Armv8.4-A and later application processors (including Apple silicon)
+set `PSTATE.DIT` in the calling thread.
+
+## Measured 0.5.50 Flash & RAM Footprints
+
+Isolated single-library measurements across all five live embedded platforms (see [Benchmarks](./benchmarks/index.mdx) for methodology, full anonymized reference library legend, and per-platform performance tables).
+
+### 1. Nordic nRF52840 DK (64 MHz Cortex-M4F, `arm-none-eabi-gcc` 14.2.1, `-O2`)
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Algorithm & HW Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 194,028 | 464 | 23,308 | 194,492 B (**189.9 KB**) | 23,772 B (23.2 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (100% SW) |
+| **`NoxTLS-HW`** | 221,524 | 464 | 23,348 | 221,988 B (**216.8 KB**) | 23,812 B (23.3 KB) | Same full classical + PQC + clean-room CC310 Bulk DMA + PKA RSA CRT & Jacobian P-256/P-384 |
+| `Library A (SW)` | 84,140 | 468 | 11,392 | 84,608 B (82.6 KB) | 11,860 B (11.6 KB) | Classical SW only *(no Ed25519, no PQC)* |
+| `Vendor HW SDK` | 102,668 | 604 | 8,984 | 103,272 B (100.9 KB) | 9,588 B (9.4 KB) | Binary CC310 HW *(no GCM, no SHA-384/512/SHA-3, no PQC)* |
+| `Library B (SW ASM)` | 305,812 | 492 | 21,312 | 306,304 B (299.1 KB) | 21,804 B (21.3 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (SP Cortex-M4 ASM) |
+
+With identical classical + PQC coverage, `NoxTLS-SW` uses **36.5% less Flash** (`109.2 KB` saved) and `NoxTLS-HW` (with complete Bulk DMA + PKA RSA/ECC) uses **27.5% less Flash** (`82.3 KB` saved) than `Library B (SW ASM)`.
+
+### 2. Nordic nRF54L15 DK (128 MHz Cortex-M33F + Zephyr, `arm-zephyr-eabi-gcc` 14.3.0, `-O2`)
+
+All 4 images share identical Zephyr RTOS + console + 96 KB benchmark memory pools:
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Algorithm & HW Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 218,280 | 512 | 125,286 | 218,792 B (**213.7 KB**) | 125,798 B (**122.8 KB**) | Full classical + **ML-KEM-768 + ML-DSA-65** |
+| **`NoxTLS-HW`** | 242,784 | 600 | 129,495 | 243,384 B (**237.7 KB**) | 130,095 B (**127.0 KB**) | Same full classical + PQC + full clean-room CRACEN suite (`BA411`/`413`/`417`/`418`/`414EP`) |
+| `Vendor HW SDK` | 94,256 | 744 | 125,168 | 95,000 B (92.8 KB) | 125,912 B (123.0 KB) | Classical suite only via PSA Crypto + CRACEN HW *(no PQC)* |
+| `Vendor SW ASM` | 134,464 | 552 | 148,728 | 135,016 B (131.9 KB) | 149,280 B (145.8 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (Cortex-M33 ASM) |
+
+With full classical + PQC, `NoxTLS-SW` and `NoxTLS-HW` use **18.8–23.0 KB less static RAM** than `Vendor SW ASM`.
+
+### 3. Espressif ESP32-S31 + NoxOS (320 MHz RV32, `riscv32-esp-elf-gcc` 15.2.0, `-O3`)
+
+RAM-loaded full crypto + RTOS images (`HP SRAM` window: 429,056 B):
+
+| Image / Variant | OS & Accel | `.text` (B) | `.data` (B) | `.bss` (B) | Total RAM (`dec`, B) | `.esp.bin` (B) | HP SRAM % |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `hw_noxtls` (0.5.50) | Bare-metal + S31 HW (forced HW) | 155,736 | 500 | 16,960 | **173,196** | 156,272 | 40.4% |
+| **`NoxTLS-SW` + NoxOS** | NoxOS + Threading (SW) | 349,632 | 556 | 57,704 | **407,892** | 350,224 | 95.1% |
+| **`NoxTLS-HW` + NoxOS** | NoxOS + Threading + S31 HW smart-dispatch | 360,700 | 556 | 57,736 | **418,992** | 361,296 | 97.7% |
+| `Library A (SW)` + NoxOS | NoxOS (SW, no Ed25519) | 137,212 | 560 | 74,664 | 212,436 | 137,856 | 49.5% |
+| `Library A (HW ALT)` + NoxOS | NoxOS + S31 HW ALT (no Ed25519) | 126,572 | 560 | 53,656 | 180,788 | 127,184 | 42.1% |
+| `Library B (SW)` + NoxOS | NoxOS (SW, SP-C32 + T-table AES) | 349,548 | 556 | 65,928 | 416,032 | 350,192 | 97.0% |
+
+`NoxTLS-SW + NoxOS` uses **8,140 B less total RAM** than `Library B (SW) + NoxOS`, and `NoxTLS-HW + NoxOS` fits inside HP SRAM with 10,064 B heap headroom.
+
+### 4. STM32F439ZI Nucleo-144 (180 MHz Cortex-M4F, `arm-none-eabi-gcc` 14.2.1, `-O2`)
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Algorithm & HW Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 199,188 | 464 | 24,092 | 199,652 B (**195.0 KB**) | 24,556 B (24.0 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (100% SW) |
+| **`NoxTLS-HW`** | 213,708 | 464 | 24,136 | 214,172 B (**209.2 KB**) | 24,600 B (24.0 KB) | Same + clean-room pipelined CRYP + HASH HW (`+14.2 KB` Flash, `+44 B` RAM) |
+| `Library A (SW)` | 86,588 | 468 | 12,172 | 87,056 B (85.0 KB) | 12,640 B (12.3 KB) | Classical SW only *(no Ed25519, no PQC)* |
+| `Library A (HW ALT)` | 82,964 | 468 | 3,436 | 83,432 B (81.5 KB) | 3,904 B (3.8 KB) | Classical + CRYP & HASH HW ALT *(no Ed25519, no PQC)* |
+| `Library B (SW ASM)` | 310,628 | 492 | 22,092 | 311,120 B (303.8 KB) | 22,584 B (22.1 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (SP Cortex-M4 ASM) |
+
+With full classical + PQC + clean-room pipelined CRYP/HASH drivers, `NoxTLS-HW` uses **31.1% less Flash** (`94.7 KB` saved) than `Library B (SW ASM)`.
+
+### 5. STM32U575ZI-Q Nucleo-144 (160 MHz Cortex-M33F, `arm-none-eabi-gcc` 14.2.1, `-O2`)
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Algorithm & HW Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 201,252 | 464 | 23,060 | 201,716 B (**197.0 KB**) | 23,524 B (23.0 KB) | Full 33 ops (Classical + Ed25519 + **ML-KEM-768 + ML-DSA-65**) |
+| **`NoxTLS-HW`** | 202,380 | 464 | 23,076 | 202,844 B (**198.1 KB**) | 23,540 B (23.0 KB) | Same 33 ops + clean-room STM32U5 HASH HW (`+1,128 B` Flash, `+16 B` RAM) |
+| `Library A (SW)` | 85,396 | 468 | 11,140 | 85,864 B (83.9 KB) | 11,608 B (11.3 KB) | Classical only (26 ops; no Ed25519, no PQC) |
+| `Library A (HW ALT)` | 83,748 | 468 | 11,148 | 84,216 B (82.2 KB) | 11,616 B (11.3 KB) | Classical only (26 ops) + STM32U5 HASH HW ALT |
+| `Library B (SW ASM)` | 307,084 | 492 | 21,060 | 307,576 B (300.4 KB) | 21,552 B (21.0 KB) | Full 33 ops (SP Cortex-M ASM + Ed25519 + **ML-KEM-768 + ML-DSA-65**) |
+
+With identical 33-op Classical + PQC coverage, `NoxTLS-SW` uses **34.4% less Flash** (`105.9 KB` saved) and `NoxTLS-HW` uses **34.1% less Flash** than `Library B (SW ASM)`, while enabling hardware HASH adds only **+1,128 bytes Flash and +16 bytes RAM** (and circular-buffer SHA-256 reduces peak stack by **-192 bytes**).
 
 ## RAM tuning reference
 
@@ -274,12 +382,13 @@ setting can be adjusted on top of a profile with `-D`.
 | `NOXTLS_X509_FAIL_INFO` | 1 | Detailed certificate failure strings (556 bytes of static RAM when on). |
 | `NOXTLS_X509_CHAIN_INITIAL_CAPACITY` | 1 | Linear growth step for certificate chains (chains allocate lazily). |
 | `NOXTLS_ECC_ENABLE_<curve>` | 1 | Per-curve switches; `ECC_MAX_KEY_SIZE` follows the largest enabled curve (P-256 only: 32 bytes, halving every ECC point and table). |
-| `NOXTLS_PKC_SHARED_DRBG` | 1 | One CTR-DRBG instance for all public-key modules. For concurrent handshakes install a lock with `noxtls_drbg_set_lock_callbacks()` (see [Threading](./guides/threading.md)), or serialize PKC randomness across threads. |
+| `NOXTLS_PKC_SHARED_DRBG` | 1 | One CTR-DRBG instance for all public-key modules. For concurrent handshakes enable `NOXTLS_FEATURE_THREADING=1` with `noxtls_threading_set_ops()` (or install a DRBG lock with `noxtls_drbg_set_lock_callbacks()`; see [Porting guide](./porting-guide.md#threading-noxtls_threading_set_ops-and-shared-state)). |
 | `NOXTLS_BN_MONT_WINDOW_BITS` | 4 | Window width of the private-key Montgomery exponentiation (1..6). |
-| `NOXTLS_AES_CONSTANT_TIME` | 1 (0 in `performance`) | Table-free constant-time software AES; no T-tables or S-box tables are linked. |
-| `NOXTLS_AES_ROM_TABLES` | 1 | AES T-tables in flash (4 KB); 0 builds them in RAM at first use. Only with `NOXTLS_AES_CONSTANT_TIME=0`. |
+| `NOXTLS_AES_CONSTANT_TIME` | 0 | `0` selects the T-table software AES core; set `1` explicitly for the table-free constant-time Boyar-Peralta core (~5 KB less tables). |
+| `NOXTLS_AES_ROM_TABLES` | 0 (Thumb-2) / 1 (elsewhere) | `1` places AES T-tables in flash/ROM; `0` builds them in RAM at first use (2 KB with Thumb-2 ASM or compact tables; 5 KB otherwise). Applies when `NOXTLS_AES_CONSTANT_TIME=0`. |
 | `NOXTLS_AES_COMPACT_TABLES` | 0 | Keep one 1 KB T-table and derive the others by rotation. Only with `NOXTLS_AES_CONSTANT_TIME=0`. |
-| `NOXTLS_GCM_TABLE_BITS` | 0 (4 in `performance`) | 0 selects a table-free, constant-time GHASH. 4 selects the 4-bit table, built on the stack per GCM call (256 bytes). `constant_time_strict` requires 0. |
+| `NOXTLS_GCM_TABLE_BITS` | 4 | `4` selects the 4-bit stack GHASH table (512 B with `NOXTLS_GCM_TABLE_BYTE_STEP=1`, 256 B with `0`); set `0` explicitly for table-free constant-time GHASH. |
+| `NOXTLS_MLDSA_SIGN_CACHE` | 0 | ML-DSA signing cache level when `ws == NULL`: `0` = minimum RAM (7–11 KB), `1` = cache matrix `A` (27–76 KB), `2` = cache `A` + NTT secret vectors (40–99 KB). |
 | `NOXTLS_AES_CTX_RAW_KEY` | 1 | 0 drops the raw key copy from AES contexts in software-only builds. |
 | `NOXTLS_ED25519_READONLY_COMB` | 1 | Ed25519 base tables as constant data in flash (9.6 KB moved out of RAM). |
 | `NOXTLS_FEATURE_KEYLOG` | 0 | SSLKEYLOGFILE support (debug builds only). |
@@ -298,8 +407,8 @@ client profile).
 
 ## Notes
 
-- When `NOXTLS_USE_STATIC_BUFFERS` is `0` (default), all allocation functions use the system `malloc` and `free`.
-- When `NOXTLS_USE_STATIC_BUFFERS` is `1`, all library allocations are routed to the static buffer allocator.
+- When `NOXTLS_USE_STATIC_BUFFERS` is **0** (default), all allocation functions use system malloc/free.
+- When `NOXTLS_USE_STATIC_BUFFERS` is **1**, all library malloc/free calls are routed to the static buffer allocator.
 - In static-buffer mode, if `noxtls_mem_init()` is not called explicitly, the allocator lazily initializes on first allocation using `noxtls_mem_init(NULL, 0)` and `NOXTLS_STATIC_BUFFER_SIZE`.
 - Bucket frees return blocks to their class free list; fallback frees use coalescing first-fit logic (LEGACY and HYBRID fallback only).
 - Library code calls the NoxTLS allocator explicitly (`NOXTLS_MALLOC`, `NOXTLS_CALLOC`, `NOXTLS_REALLOC`, `noxtls_free()`). Since 0.3.0, `noxtls_memory_compat.h` no longer `#define`s `malloc`/`free`/`calloc`/`realloc` (MISRA C:2025 Rule 21.2). Raw allocator calls are allowed only in `noxtls_memory.c` and `noxtls_memory_stdlib.c`, which `scripts/check_allocator_policy.py` (CTest `allocator_policy_check`) enforces. See [MISRA C:2025](./misra-c.md#allocator-routing-no-raw-allocator-calls).
@@ -310,7 +419,7 @@ client profile).
 
 HMAC contexts embed their hash state and the precomputed key-pad chaining values, so HMAC never allocates and independent streaming contexts may be interleaved; contexts are wiped on final or free. `NOXTLS_HMAC_SHA256_SHARED_STATE` is deprecated and has no effect.
 
-ECC inversion and the P-256 bignum inversion fast path use private, bounded scratch arrays. With ARM GNU 16.1, Cortex-M4 and `-O2`, the measured function frames were 512 and 232 bytes respectively; callers and callees require additional stack. Check the complete call-chain budget on each embedded target. These changes do not make the shared static allocator or module-wide diagnostics thread-safe. Applications that use them from several threads must provide synchronization. For the static pool, define `NOXTLS_MEM_LOCK()` and `NOXTLS_MEM_UNLOCK()`. See [Threading](./guides/threading.md#static-pool-allocator-lock).
+ECC inversion and the P-256 bignum inversion fast path use private, bounded scratch arrays. With ARM GNU 16.1, Cortex-M4 and `-O2`, the measured function frames were 512 and 232 bytes respectively; callers and callees require additional stack. Check the complete call-chain budget on each embedded target. These changes do not make the shared static allocator or module-wide diagnostics thread-safe; applications using those facilities concurrently must provide synchronization.
 
 For externally serialized builds, the ECC scratch can be shared (default `OFF`):
 

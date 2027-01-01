@@ -7,7 +7,7 @@ const HOME_DESCRIPTION =
 
 export default function Home() {
   const {siteConfig} = useDocusaurusContext();
-  const canonical = `${siteConfig.url}/docs/start-here/what-is-noxtls`;
+  const canonical = `${siteConfig.url}/docs/intro`;
 
   return (
     <>
@@ -24,7 +24,7 @@ export default function Home() {
         <meta name="twitter:title" content={`${siteConfig.title} | TLS & DTLS for Embedded C`} />
         <meta name="twitter:description" content={HOME_DESCRIPTION} />
       </Head>
-      <Redirect to="/docs/start-here/what-is-noxtls" />
+      <Redirect to="/docs/intro" />
     </>
   );
 }

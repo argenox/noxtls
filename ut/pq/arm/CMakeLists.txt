@@ -149,10 +149,44 @@ if(NOXTLS_ARM_CLASSIC_KATS)
     if(NOT DEFINED NOXTLS_CFG_FEATURE_ED25519 OR NOXTLS_CFG_FEATURE_ED25519)
         noxtls_add_arm_test(ed25519_rfc8032 SOURCES "${NOXTLS_ARM_UT_DIR}/ed25519_rfc8032_test.c" LIBS noxtls_pkc)
     endif()
+    if((NOT DEFINED NOXTLS_CFG_FEATURE_ECDSA OR NOXTLS_CFG_FEATURE_ECDSA) AND
+       (NOT DEFINED NOXTLS_CFG_FEATURE_ECDH OR NOXTLS_CFG_FEATURE_ECDH))
+        # secp384r1 vectors and edge scalars on the target's limb arithmetic (UMAAL and
+        # carry-chain assembly on Cortex-M4/M7/M33, portable C on Cortex-M3 and RISC-V).
+        noxtls_add_arm_test(ecc_p384 SOURCES "${NOXTLS_ARM_UT_DIR}/ecc_p384/ecc_p384_test.c" LIBS noxtls_pkc)
+        # The limb assembly must see the caller's earlier stores (white box).
+        noxtls_add_arm_test(ecc_p384_asm SOURCES "${NOXTLS_ARM_UT_DIR}/ecc_p384/ecc_p384_asm_test.c" LIBS noxtls_pkc)
+        target_include_directories(ecc_p384_asm.elf PRIVATE "${NOXTLS_ARM_REPO_ROOT}/noxtls-lib/pkc/ecc"
+            $<TARGET_PROPERTY:noxtls_pkc,INCLUDE_DIRECTORIES>)
+        target_compile_definitions(ecc_p384_asm.elf PRIVATE $<TARGET_PROPERTY:noxtls_pkc,COMPILE_DEFINITIONS>)
+        noxtls_add_arm_test(ecc_p256 SOURCES "${NOXTLS_ARM_UT_DIR}/ecc_p256/ecc_p256_test.c" LIBS noxtls_pkc)
+    endif()
+    if(NOT DEFINED NOXTLS_CFG_FEATURE_RSA OR NOXTLS_CFG_FEATURE_RSA)
+        # Montgomery exponentiation, inversion and ChaCha20-Poly1305 vectors on the target's
+        # multiply-accumulate (UMAAL on Cortex-M4/M7/M33, portable C on Cortex-M3 and RISC-V).
+        noxtls_add_arm_test(bn_mont SOURCES "${NOXTLS_ARM_UT_DIR}/bn_mont/bn_mont_test.c"
+                            LIBS noxtls_pkc noxtls_encryption)
+    endif()
     if(NOT DEFINED NOXTLS_CFG_FEATURE_AES_GCM OR NOXTLS_CFG_FEATURE_AES_GCM)
         noxtls_add_arm_test(aes_gcm_nist SOURCES "${NOXTLS_ARM_UT_DIR}/aes_gcm_nist_test.c" LIBS noxtls_encryption)
     endif()
     if(NOT DEFINED NOXTLS_CFG_FEATURE_AES_CMAC OR NOXTLS_CFG_FEATURE_AES_CMAC)
         noxtls_add_arm_test(cmac_rfc4493 SOURCES "${NOXTLS_ARM_UT_DIR}/cmac_rfc4493_test.c" LIBS noxtls_encryption)
     endif()
+    # AES ECB / CBC / CTR / CFB / OFB / XTS / key wrap / CMAC vectors and lengths, one-shot and
+    # streaming: on Thumb-2 targets this runs the assembly encryption core (NOXTLS_AES_ASM).
+    if(EXISTS "${NOXTLS_ARM_UT_DIR}/crypto_sym/crypto_sym_aes_test.c")
+        noxtls_add_arm_test(aes_modes SOURCES "${NOXTLS_ARM_UT_DIR}/crypto_sym/crypto_sym_aes_test.c"
+                            LIBS noxtls_encryption)
+        target_include_directories(aes_modes.elf PRIVATE "${NOXTLS_ARM_UT_DIR}/crypto_sym")
+    endif()
+endif()
+
+# SHA-2 and SHA-3 / SHAKE over every length 0..600 (values from Python hashlib): on these
+# targets it runs the Thumb-2 compression functions and the Thumb-2 Keccak permutation.
+if((NOT DEFINED NOXTLS_CFG_FEATURE_SHA3 OR NOXTLS_CFG_FEATURE_SHA3) AND
+   (NOT DEFINED NOXTLS_CFG_FEATURE_SHA256 OR NOXTLS_CFG_FEATURE_SHA256) AND
+   (NOT DEFINED NOXTLS_CFG_FEATURE_SHA512 OR NOXTLS_CFG_FEATURE_SHA512))
+    noxtls_add_arm_test(hash_paths SOURCES "${NOXTLS_ARM_UT_DIR}/crypto_sym/crypto_sym_hash_paths_test.c")
+    target_include_directories(hash_paths.elf PRIVATE "${NOXTLS_ARM_UT_DIR}/crypto_sym")
 endif()

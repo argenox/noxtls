@@ -60,8 +60,22 @@ int32_t noxtls_base64_decode_ex(const uint8_t * input, uint32_t len, uint8_t * o
 int32_t noxtls_base64_decode(const uint8_t * input, uint32_t len, uint8_t * output);
 uint8_t noxtls_base64_decode_char(uint8_t c);
 
+/**
+ * @brief Base64url (RFC 4648 section 5) without padding, as used by JOSE and ACME.
+ * @return Characters written (no NUL), or -1 on a NULL argument or too small @p out_max.
+ */
+int32_t noxtls_base64url_encode(const uint8_t *input, uint32_t len, uint8_t *output, uint32_t out_max);
+/**
+ * @brief Decode unpadded base64url. Padding, whitespace, the standard '+' and '/' characters,
+ *        non-zero trailing bits and an impossible length are rejected.
+ * @return Bytes written, or -1.
+ */
+int32_t noxtls_base64url_decode(const uint8_t *input, uint32_t len, uint8_t *output, uint32_t out_max);
+
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif

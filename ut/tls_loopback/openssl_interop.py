@@ -14,9 +14,10 @@
 # with an HTTP request. Certificates come from the loopback test PKI.
 
 import argparse
+import base64
+import hashlib
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
@@ -46,41 +47,38 @@ def extract_pki(pki_c, out_dir, openssl):
     conv("rsa", "lb_rsa_client_key", "rsa_client_key.pem")
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-def wait_listening(port, proc, timeout=10.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        if proc.poll() is not None:
-            return False
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return True
-        except OSError:
-            time.sleep(0.05)
-    return False
+# Servers bind port 0 and print the port they got, so no port is ever picked in advance.
+OPENSSL_PORT = r"ACCEPT \S*:(\d+)\r?\n"
+HTTPS_PORT = r"listening on https://[0-9.]+:(\d+)/"
 
 
 class Server:
-    def __init__(self, argv, port, cwd):
-        self.log = open(os.path.join(cwd, "server_%d.log" % port), "w+")
+    """A server process; @p ready matches the line that carries its port."""
+
+    count = 0
+
+    def __init__(self, argv, ready, cwd, timeout=20.0):
+        Server.count += 1
+        self.log = open(os.path.join(cwd, "server_%d_%d.log" % (os.getpid(), Server.count)), "w+")
         self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=self.log,
                                      stderr=subprocess.STDOUT)
-        self.port = port
-        if not wait_listening(port, self.proc):
-            self.stop()
-            raise RuntimeError("server did not start: %s\n%s" % (" ".join(argv), self.output()))
+        end = time.time() + timeout
+        while time.time() < end:
+            exited = self.proc.poll() is not None
+            found = re.search(ready, self.output())
+            if found:
+                self.port = int(found.group(1))
+                return
+            if exited:
+                break
+            time.sleep(0.02)
+        self.stop()
+        raise RuntimeError("server did not start: %s\n%s" % (" ".join(argv), self.output()))
 
     def output(self):
-        self.log.flush()
-        self.log.seek(0)
-        return self.log.read()
+        # A separate handle: the child writes through this one's file position.
+        with open(self.log.name, "r", errors="replace") as log:
+            return log.read()
 
     def stop(self):
         if self.proc.poll() is None:
@@ -101,11 +99,10 @@ def expect(cond, what, text):
 # ---- NoxTLS client vs openssl s_server ------------------------------------------
 
 def noxtls_client(a, server_args, client_args, want):
-    port = free_port()
-    srv = Server([a.openssl, "s_server", "-accept", str(port), "-www", "-cert", "ec_localhost.pem",
-                  "-key", "ec_server_key.pem", "-cert_chain", "ec_int.pem"] + server_args, port, a.work)
+    srv = Server([a.openssl, "s_server", "-accept", "0", "-www", "-cert", "ec_localhost.pem",
+                  "-key", "ec_server_key.pem", "-cert_chain", "ec_int.pem"] + server_args, OPENSSL_PORT, a.work)
     try:
-        rc, out = run_client([a.tlscurl, "https://localhost:%d/" % port, "--ca", "ec_root.pem",
+        rc, out = run_client([a.tlscurl, "https://localhost:%d/" % srv.port, "--ca", "ec_root.pem",
                               "-o", "-", "-v"] + client_args, a.work)
     finally:
         srv.stop()
@@ -149,11 +146,33 @@ def case_client_tls12_chacha20(a):
                   ["TLSv1.2", "ECDHE-ECDSA-CHACHA20-POLY1305"])
 
 
+def case_client_tls13_alpn(a):
+    noxtls_client(a, ["-tls1_3", "-alpn", "h2,http/1.1"], ["--tls13", "--alpn", "http/1.1"],
+                  ["TLSv1.3", "[tlscurl] ALPN: http/1.1"])
+
+
+def case_client_tls12_alpn(a):
+    noxtls_client(a, ["-tls1_2", "-alpn", "h2,http/1.1"], ["--tls12", "--alpn", "http/1.1"],
+                  ["TLSv1.2", "[tlscurl] ALPN: http/1.1"])
+
+
+def spki_pin(a, pem):
+    pub = subprocess.run([a.openssl, "x509", "-in", pem, "-noout", "-pubkey"], cwd=a.work,
+                         check=True, capture_output=True).stdout
+    der = base64.b64decode(b"".join(line for line in pub.splitlines() if not line.startswith(b"-----")))
+    return "sha256/" + base64.b64encode(hashlib.sha256(der).digest()).decode()
+
+
+def case_client_tls13_spki_pin(a):
+    pin = spki_pin(a, "ec_localhost.pem")
+    noxtls_client(a, ["-tls1_3"], ["--tls13", "--pin-sha256", pin], ["TLSv1.3", "(match)"])
+
+
 # ---- openssl s_client vs NoxTLS https_server --------------------------------------
 
 def noxtls_server(a, server_args, client_args, want, ca="ec_root.pem", sessions=1):
-    port = free_port()
-    srv = Server([a.https_server, str(port)] + server_args, port, a.work)
+    srv = Server([a.https_server, "0"] + server_args, HTTPS_PORT, a.work)
+    port = srv.port
     outputs = []
     try:
         sess = os.path.join(a.work, "sess_%d.pem" % port)
@@ -278,11 +297,10 @@ def case_server_tls12_mtls_no_resumption(a):
 # (--legacy-suites / --sha1-sigs, passed by CMake) must still interoperate.
 
 def noxtls_client_refused(a, server_args, client_args):
-    port = free_port()
-    srv = Server([a.openssl, "s_server", "-accept", str(port), "-www", "-cert", "ec_localhost.pem",
-                  "-key", "ec_server_key.pem", "-cert_chain", "ec_int.pem"] + server_args, port, a.work)
+    srv = Server([a.openssl, "s_server", "-accept", "0", "-www", "-cert", "ec_localhost.pem",
+                  "-key", "ec_server_key.pem", "-cert_chain", "ec_int.pem"] + server_args, OPENSSL_PORT, a.work)
     try:
-        rc, out = run_client([a.tlscurl, "https://localhost:%d/" % port, "--ca", "ec_root.pem",
+        rc, out = run_client([a.tlscurl, "https://localhost:%d/" % srv.port, "--ca", "ec_root.pem",
                               "-o", "-", "-v"] + client_args, a.work)
     finally:
         srv.stop()
@@ -292,8 +310,8 @@ def noxtls_client_refused(a, server_args, client_args):
 
 
 def noxtls_server_refused(a, server_args, client_args, ca="rsa_root.pem"):
-    port = free_port()
-    srv = Server([a.https_server, str(port)] + server_args, port, a.work)
+    srv = Server([a.https_server, "0"] + server_args, HTTPS_PORT, a.work)
+    port = srv.port
     try:
         rc, out = run_client([a.openssl, "s_client", "-connect", "127.0.0.1:%d" % port,
                               "-servername", "localhost", "-CAfile", ca, "-verify_return_error",

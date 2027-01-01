@@ -32,11 +32,28 @@ if(EXISTS "${IDF_PATH}/components/newlib")
     list(APPEND _noxtls_esp_idf_requires newlib)
 endif()
 
+# esp-tls custom stack (ESP-IDF 6+) and FreeRTOS platform adapters. The shared port
+# sources live in ports/common and ports/freertos (lib_root/ports in the registry package).
+set(_noxtls_ports_dir "${NOXTLS_PROJECT_ROOT}/ports")
+set(_noxtls_port_srcs
+    "src/noxtls_esp_tls_stack.c"
+    "${_noxtls_ports_dir}/common/noxtls_port_tls.c")
+set(_noxtls_port_priv_includes "")
+if(EXISTS "${IDF_PATH}/components/esp-tls/esp_tls_custom_stack.h")
+    list(APPEND _noxtls_port_priv_includes "${IDF_PATH}/components/esp-tls/private_include")
+endif()
+if(EXISTS "${NOXTLS_PROJECT_ROOT}/noxtls-lib/common/noxtls_threading.h")
+    list(APPEND _noxtls_port_srcs "${_noxtls_ports_dir}/freertos/noxtls_freertos_threading.c")
+endif()
+
 idf_component_register(
     SRCS
         "src/noxtls_esp_idf_glue.c"
+        ${_noxtls_port_srcs}
     INCLUDE_DIRS
         "include"
+        "${_noxtls_ports_dir}/common"
+        "${_noxtls_ports_dir}/freertos"
         "${NOXTLS_PROJECT_ROOT}/utility"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/common"
@@ -44,11 +61,17 @@ idf_component_register(
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/mdigest/sha256"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/encryption"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/encryption/aes"
+        "${NOXTLS_PROJECT_ROOT}/noxtls-lib/encryption/aead"
+        "${NOXTLS_PROJECT_ROOT}/noxtls-lib/encryption/sm4"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/drbg"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/pkc"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/certs"
         "${NOXTLS_PROJECT_ROOT}/noxtls-lib/tls"
+    PRIV_INCLUDE_DIRS
+        ${_noxtls_port_priv_includes}
     PRIV_REQUIRES
+        esp-tls
+        lwip
         bootloader_support
         esp_timer
         esp_system
@@ -60,6 +83,10 @@ idf_component_register(
 
 if(NOT CONFIG_NOXTLS)
     return()
+endif()
+
+if(CONFIG_ESP_TLS_CUSTOM_STACK AND NOT EXISTS "${IDF_PATH}/components/esp-tls/esp_tls_custom_stack.h")
+    message(FATAL_ERROR "NoxTLS: the esp-tls custom stack needs ESP-IDF 6.0 or later")
 endif()
 
 set(NOXTLS_GENERATED_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_noxtls_config")
@@ -155,6 +182,10 @@ if(TARGET noxtls_certificates)
     list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_certificates)
 endif()
 
+if(TARGET noxtls_sha3)
+    list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_sha3)
+endif()
+
 if(TARGET noxtls_mac)
     list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_mac)
 endif()
@@ -175,6 +206,13 @@ if(TARGET noxtls_tls)
     list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_tls)
 endif()
 
+if(TARGET noxtls_selftest)
+  list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_selftest)
+endif()
+if(TARGET noxtls_psa)
+  list(APPEND NOXTLS_ESP_IDF_LIBS noxtls_psa)
+endif()
+
 target_link_libraries(${COMPONENT_LIB} PUBLIC ${NOXTLS_ESP_IDF_LIBS})
 
 foreach(_noxtls_lib IN LISTS NOXTLS_ESP_IDF_LIBS)
@@ -182,6 +220,12 @@ foreach(_noxtls_lib IN LISTS NOXTLS_ESP_IDF_LIBS)
         # add_subdirectory() libs only see ESP_PLATFORM as a CMake variable (for
         # source lists), not as a C macro — port .c files need -DESP_PLATFORM=1.
         target_compile_definitions(${_noxtls_lib} PUBLIC ESP_PLATFORM=1)
+        if(CONFIG_NOXTLS_ESP_HW_AES)
+            target_compile_definitions(${_noxtls_lib} PUBLIC NOXTLS_PORT_AES_MODE_ACCEL=1)
+        endif()
+        if(CONFIG_NOXTLS_ESP_HW_SHA)
+            target_compile_definitions(${_noxtls_lib} PUBLIC NOXTLS_PORT_SHA512_ACCEL=1)
+        endif()
         target_include_directories(${_noxtls_lib} BEFORE PUBLIC ${_noxtls_config_include_dirs})
         target_include_directories(${_noxtls_lib} BEFORE PUBLIC ${NOXTLS_ESP_IDF_CRYPTO_HAL_INCLUDE_DIRS})
         if(EXISTS "${PROJECT_BINARY_DIR}/config")

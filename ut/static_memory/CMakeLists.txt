@@ -15,6 +15,7 @@ endif()
 
 set(_noxtls_static_cases
     static_dtls13_psk
+    static_dtls13_key_update_before_release
     static_tls13_psk
     static_tls13_cert_ecdsa
     static_tls13_cert_rsa

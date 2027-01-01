@@ -38,6 +38,7 @@
 #include "noxtls_dtls13_stateless.h"
 #include "mdigest/noxtls_hash.h"
 #include "mdigest/sha256/noxtls_sha256.h"
+#include "mac/noxtls_hmac.h"
 
 #if NOXTLS_FEATURE_DTLS
 
@@ -56,16 +57,37 @@ static const uint8_t s_dtls13_hrr_random[32] = {
  * suite, one compression method and an extension block length. */
 #define ST_CH_BODY_MIN          (2U + 32U + 1U + 1U + 2U + 2U + 1U + 1U + 2U)
 
+/**
+ * @brief Handle stateless DTLS 1.3 16-bit.
+ * @internal
+ *
+ * @param[in] p P.
+ * @return Computed value.
+ */
 static uint16_t st_u16(const uint8_t *p)
 {
     return (uint16_t)(((uint16_t)p[0] << 8U) | (uint16_t)p[1]);
 }
 
+/**
+ * @brief Handle stateless DTLS 1.3 24-bit.
+ * @internal
+ *
+ * @param[in] p P.
+ * @return Computed length or value, or 0 on error.
+ */
 static uint32_t st_u24(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 16U) | ((uint32_t)p[1] << 8U) | (uint32_t)p[2];
 }
 
+/**
+ * @brief Handle stateless DTLS 1.3 48-bit.
+ * @internal
+ *
+ * @param[in] p P.
+ * @return Computed value.
+ */
 static uint64_t st_u48(const uint8_t *p)
 {
     uint64_t v = 0U;
@@ -77,12 +99,26 @@ static uint64_t st_u48(const uint8_t *p)
     return v;
 }
 
+/**
+ * @brief Encode and write stateless DTLS 1.3 16-bit.
+ * @internal
+ *
+ * @param[in,out] p P.
+ * @param[in] v V.
+ */
 static void st_put_u16(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)((v >> 8U) & 0xFFU);
     p[1] = (uint8_t)(v & 0xFFU);
 }
 
+/**
+ * @brief Encode and write stateless DTLS 1.3 48-bit.
+ * @internal
+ *
+ * @param[in,out] p P.
+ * @param[in] v V.
+ */
 static void st_put_u48(uint8_t *p, uint64_t v)
 {
     uint64_t rest = v;
@@ -94,6 +130,13 @@ static void st_put_u48(uint8_t *p, uint64_t v)
     }
 }
 
+/**
+ * @brief Encode and write stateless DTLS 1.3 24-bit.
+ * @internal
+ *
+ * @param[in,out] p P.
+ * @param[in] v V.
+ */
 static void st_put_u24(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)((v >> 16U) & 0xFFU);
@@ -101,6 +144,12 @@ static void st_put_u24(uint8_t *p, uint32_t v)
     p[2] = (uint8_t)(v & 0xFFU);
 }
 
+/**
+ * @brief 1 when @p cipher_suite is a TLS 1.3 suite whose hash is SHA-256 (RFC 8446 Appendix B.4).
+ *
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @return Computed value.
+ */
 uint8_t dtls13_suite_is_sha256(uint16_t cipher_suite)
 {
     return ((cipher_suite == TLS_CIPHER_SUITE_AES_128_GCM_SHA256) ||
@@ -109,6 +158,12 @@ uint8_t dtls13_suite_is_sha256(uint16_t cipher_suite)
             (cipher_suite == TLS_CIPHER_SUITE_AES_128_CCM_8_SHA256)) ? 1U : 0U;
 }
 
+/**
+ * @brief Write the synthetic message_hash handshake message for the 32-byte @p ch1_hash into the 36 bytes at @p out, RFC 8446 Section 4.4.1.
+ *
+ * @param[in] ch1_hash Ch1 hash.
+ * @param[out] out Output buffer.
+ */
 void dtls13_message_hash(const uint8_t *ch1_hash, uint8_t *out)
 {
     out[0] = TLS_HANDSHAKE_MESSAGE_HASH;
@@ -117,10 +172,13 @@ void dtls13_message_hash(const uint8_t *ch1_hash, uint8_t *out)
 }
 
 /**
- * Check the record and handshake headers of a datagram that must hold exactly one epoch-0
- * record with one unfragmented ClientHello (RFC 9147 Sections 4 and 5.2); the body is not
- * parsed.
+ * @brief Check the record and handshake headers of a datagram that must hold exactly one epoch-0 record with one unfragmented ClientHello (RFC 9147 Sections 4 and 5.2); the body is not parsed.
+ * @internal
+ *
+ * @param[in] dgram Input data buffer.
+ * @param[in] len Length of the input data in bytes.
  * @param[out] body ClientHello body, @p body_len its length.
+ * @param[in,out] body_len Body length.
  * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_BAD_DATA.
  */
 static noxtls_return_t st_client_hello_record(const uint8_t *dgram, uint32_t len,
@@ -158,6 +216,14 @@ static noxtls_return_t st_client_hello_record(const uint8_t *dgram, uint32_t len
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Parse a datagram that must hold exactly one epoch-0, unfragmented ClientHello record (RFC 9147 Sections 4 and 5.2). Every length is checked; the legacy_cookie must be empty (RFC 9147 Section 5.1).
+ *
+ * @param[in] dgram Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in,out] view View.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM for NULL; NOXTLS_RETURN_BAD_DATA.
+ */
 noxtls_return_t dtls13_parse_client_hello_datagram(const uint8_t *dgram, uint32_t len, dtls13_ch_view_t *view)
 {
     const uint8_t *body = NULL;
@@ -278,6 +344,15 @@ noxtls_return_t dtls13_parse_client_hello_datagram(const uint8_t *dgram, uint32_
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Find extension @p type in a parsed ClientHello.
+ *
+ * @param[in] view View.
+ * @param[in] type Type.
+ * @param[in,out] data Input data buffer.
+ * @param[in,out] data_len Length of the buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS with @p data / @p data_len; NOXTLS_RETURN_FAILED when absent.
+ */
 noxtls_return_t dtls13_ch_find_extension(const dtls13_ch_view_t *view, uint16_t type,
                                          const uint8_t **data, uint16_t *data_len)
 {
@@ -303,6 +378,14 @@ noxtls_return_t dtls13_ch_find_extension(const dtls13_ch_view_t *view, uint16_t 
     return NOXTLS_RETURN_FAILED;
 }
 
+/**
+ * @brief Cookie of the cookie extension of a (second) ClientHello (RFC 8446 Section 4.2.2).
+ *
+ * @param[in] view View.
+ * @param[out] cookie Cookie.
+ * @param[in,out] cookie_len Cookie length.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_BAD_DATA when absent or malformed.
+ */
 noxtls_return_t dtls13_ch_cookie(const dtls13_ch_view_t *view, const uint8_t **cookie, uint16_t *cookie_len)
 {
     const uint8_t *data = NULL;
@@ -325,7 +408,14 @@ noxtls_return_t dtls13_ch_cookie(const dtls13_ch_view_t *view, const uint8_t **c
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/** 1 when @p suite is in the ClientHello's cipher_suites. */
+/**
+ * @brief 1 when @p suite is in the ClientHello's cipher_suites.
+ * @internal
+ *
+ * @param[in] view View.
+ * @param[in] suite Suite.
+ * @return Computed value.
+ */
 static uint8_t st_ch_offers_suite(const dtls13_ch_view_t *view, uint16_t suite)
 {
     uint32_t i;
@@ -339,7 +429,11 @@ static uint8_t st_ch_offers_suite(const dtls13_ch_view_t *view, uint16_t suite)
 }
 
 /**
- * Walk the key_share extension, RFC 8446 Section 4.2.8.
+ * @brief Walk the key_share extension, RFC 8446 Section 4.2.8.
+ * @internal
+ *
+ * @param[in] view View.
+ * @param[in] group IANA TLS named group identifier.
  * @param[out] entries Number of KeyShareEntry values.
  * @param[out] has_group 1 when one of them is for @p group.
  * @return NOXTLS_RETURN_SUCCESS (also when absent: 0 entries); NOXTLS_RETURN_BAD_DATA.
@@ -377,7 +471,14 @@ static noxtls_return_t st_ch_key_shares(const dtls13_ch_view_t *view, uint16_t g
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/** 1 when the ClientHello's supported_groups lists @p group (RFC 8446 Section 4.2.7). */
+/**
+ * @brief 1 when the ClientHello's supported_groups lists @p group (RFC 8446 Section 4.2.7).
+ * @internal
+ *
+ * @param[in] view View.
+ * @param[in] group IANA TLS named group identifier.
+ * @return Computed value.
+ */
 static uint8_t st_ch_lists_group(const dtls13_ch_view_t *view, uint16_t group)
 {
     const uint8_t *data = NULL;
@@ -398,6 +499,14 @@ static uint8_t st_ch_lists_group(const dtls13_ch_view_t *view, uint16_t group)
     return 0U;
 }
 
+/**
+ * @brief Check the stateless HelloRetryRequest parameters against a second ClientHello: the suite is a SHA-256 TLS 1.3 suite that CH2 offers and, with a @p group, CH2 carries exactly one KeyShareEntry for it (RFC 8446 Sections 4.1.2 and 4.1.4).
+ *
+ * @param[in] view View.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] group IANA TLS named group identifier.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM for a suite that is not a SHA-256 TLS 1.3 suite; NOXTLS_RETURN_BAD_DATA when CH2 contradicts them.
+ */
 noxtls_return_t dtls13_ch2_check_hrr_params(const dtls13_ch_view_t *view, uint16_t cipher_suite, uint16_t group)
 {
     uint32_t entries = 0U;
@@ -420,6 +529,20 @@ noxtls_return_t dtls13_ch2_check_hrr_params(const dtls13_ch_view_t *view, uint16
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Build the HelloRetryRequest handshake message (TLS 1.3 four-byte header, as it enters the transcript): legacy_version DTLS 1.2, the HelloRetryRequest random, the echoed legacy_session_id, @p cipher_suite, supported_versions DTLS 1.3, key_share(@p group) when @p group is not 0, and the cookie (RFC 8446 Sections 4.1.3 and 4.1.4).
+ *
+ * @param[in] session_id Session id.
+ * @param[in] session_id_len Session id length.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] group IANA TLS named group identifier.
+ * @param[in] cookie Cookie.
+ * @param[in] cookie_len Cookie length.
+ * @param[out] out Output buffer.
+ * @param[in] cap Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_BUFFER_TOO_SMALL (*out_len = size needed).
+ */
 noxtls_return_t dtls13_build_hrr_message(const uint8_t *session_id, uint8_t session_id_len,
                                          uint16_t cipher_suite, uint16_t group,
                                          const uint8_t *cookie, uint16_t cookie_len,
@@ -476,6 +599,20 @@ noxtls_return_t dtls13_build_hrr_message(const uint8_t *session_id, uint8_t sess
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief N3a. Build a complete epoch-0 HelloRetryRequest datagram for the ClientHello datagram @p ch1 without any context (RFC 9147 Section 5.1; RFC 8446 Sections 4.1.4 and 4.2.2). The message echoes legacy_session_id, selects @p cipher_suite (a SHA-256 TLS 1.3 suite that CH1 offers), carries a key_share for @p group when it is not 0 (a group CH1 lists in supported_groups without a share, RFC 8446 Section 4.2.8) and the @p cookie extension. The record reuses CH1's record sequence number and the handshake message CH1's message_seq. noxtls_dtls13_ch2_binder_check() and noxtls_dtls13_accept_after_stateless_hrr() rebuild the same message from the second ClientHello with the same @p cipher_suite and @p group.
+ *
+ * @param[in] ch1 Datagram holding exactly one unfragmented ClientHello record.
+ * @param[in] ch1_len Ch1 length.
+ * @param[in] cookie Cookie.
+ * @param[in] cookie_len Cookie length.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] group IANA TLS named group identifier.
+ * @param[out] out Datagram; NOXTLS_DTLS13_STATELESS_HRR_MAX(cookie_len) bytes always suffice.
+ * @param[in] cap Maximum capacity of the output buffer in bytes.
+ * @param[out] out_len Receives the number of bytes written.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM for a NULL pointer, an empty or too long cookie, or a suite or group that CH1 does not allow; NOXTLS_RETURN_BAD_DATA for a malformed CH1; NOXTLS_RETURN_BUFFER_TOO_SMALL when @p cap is short (*out_len is then the size needed). The cookie is the only thing that proves the second ClientHello comes from the address that received this message, and the library does not check it on this path. The application must make it (1) bind the client's transport address (IP address and port), (2) expire after a short time, and (3) be authenticated with a key only the server holds, so that it cannot be forged or replayed from another address. It should also bind the hash of ClientHello1, which the second step needs. noxtls_dtls13_cookie_build() and noxtls_dtls13_cookie_check() do all of this.
+ */
 noxtls_return_t noxtls_dtls13_stateless_hrr(const uint8_t *ch1, uint32_t ch1_len,
                                             const uint8_t *cookie, uint16_t cookie_len,
                                             uint16_t cipher_suite, uint16_t group,
@@ -541,6 +678,14 @@ noxtls_return_t noxtls_dtls13_stateless_hrr(const uint8_t *ch1, uint32_t ch1_len
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief SHA-256 over the msg_type, length and body of the ClientHello in a datagram, without message_seq and the fragment fields (the transcript form, RFC 9147 Section 5.2): the value of the synthetic message_hash (RFC 8446 Section 4.4.1) that noxtls_dtls13_ch2_binder_check() and noxtls_dtls13_accept_after_stateless_hrr() take as @p ch1_hash. Only the framing is checked: one epoch-0 record holding one unfragmented ClientHello.
+ *
+ * @param[in] ch ClientHello.
+ * @param[in] ch_len ClientHello length.
+ * @param[in,out] hash Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM; NOXTLS_RETURN_BAD_DATA.
+ */
 noxtls_return_t noxtls_dtls13_client_hello_hash(const uint8_t *ch, uint32_t ch_len, uint8_t hash[32])
 {
     noxtls_sha_ctx_t sha;
@@ -576,9 +721,17 @@ noxtls_return_t noxtls_dtls13_client_hello_hash(const uint8_t *ch, uint32_t ch_l
 }
 
 /**
- * Find the binder of @p identity in a ClientHello handshake message in a single O(N) pass.
- * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_AUTH_FAILED when not offered;
- *         NOXTLS_RETURN_BAD_DATA for a malformed pre_shared_key extension.
+ * @brief Find the binder of @p identity in a ClientHello handshake message in a single O(N) pass.
+ * @internal
+ *
+ * @param[in] ch ClientHello.
+ * @param[in] ch_len ClientHello length.
+ * @param[in] view View.
+ * @param[in] identity Identity.
+ * @param[in] identity_len Identity length.
+ * @param[in,out] binder_offset Binder offset.
+ * @param[in,out] binder_len Binder length.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_AUTH_FAILED when not offered; NOXTLS_RETURN_BAD_DATA for a malformed pre_shared_key extension.
  */
 static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_len,
                                                const dtls13_ch_view_t *view,
@@ -604,7 +757,8 @@ static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_le
        (view->exts < view->body) || (view->exts > (view->body + view->body_len))) {
         return NOXTLS_RETURN_BAD_DATA;
     }
-    exts_base = 4U + (uint32_t)(view->exts - view->body);
+    const ptrdiff_t exts_off = view->exts - view->body;
+    exts_base = 4U + (uint32_t)exts_off;
     exts_end = exts_base + (uint32_t)view->exts_len;
     if(exts_end > ch_len) {
         return NOXTLS_RETURN_BAD_DATA;
@@ -659,10 +813,11 @@ static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_le
         if((id_len == 0U) || (((uint32_t)id_len + 4U) > (identities_end - p))) {
             return NOXTLS_RETURN_BAD_DATA;
         }
-        if((matched == 0U) && (id_len == identity_len) &&
-           (noxtls_ct_equal(&ch[p], identity, (size_t)identity_len) != 0)) {
-            matched = 1U;
-            matched_idx = idx;
+        if((matched == 0U) && (id_len == identity_len)) {
+            if(noxtls_ct_equal(&ch[p], identity, (size_t)identity_len) != 0) {
+                matched = 1U;
+                matched_idx = idx;
+            }
         }
         p += (uint32_t)id_len + 4U;
         if(idx == 0xFFFFU) {
@@ -702,6 +857,22 @@ static noxtls_return_t st_find_identity_binder(const uint8_t *ch, uint32_t ch_le
     return (matched != 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_AUTH_FAILED;
 }
 
+/**
+ * @brief N4a. Verify the external PSK binder of the second ClientHello datagram @p ch2 for @p identity and @p psk over message_hash(CH1) || HelloRetryRequest || Truncate(CH2) (RFC 8446 Sections 4.2.11.2 and 4.4.1). The HelloRetryRequest is rebuilt from CH2 (legacy_session_id, cookie) and the @p cipher_suite and @p group that were given to noxtls_dtls13_stateless_hrr(). No context is touched, nothing is allocated, and only @p scratch is written: NOXTLS_DTLS13_CH2_BINDER_SCRATCH(len, cookie length) bytes, wiped before the call returns.
+ *
+ * @param[in] ch2 Ch2.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] ch1_hash Ch1 hash.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] group IANA TLS named group identifier.
+ * @param[in] identity Identity.
+ * @param[in] identity_len Identity length.
+ * @param[in] psk PSK.
+ * @param[in] psk_len PSK length.
+ * @param[in,out] scratch Scratch.
+ * @param[in] scratch_len Scratch length.
+ * @return NOXTLS_RETURN_SUCCESS when the binder verifies; NOXTLS_RETURN_AUTH_FAILED for a wrong binder or an identity CH2 does not offer; NOXTLS_RETURN_BAD_DATA for a malformed CH2 (no cookie, or a suite or key_share that contradicts the HelloRetryRequest); NOXTLS_RETURN_BUFFER_TOO_SMALL; NOXTLS_RETURN_INVALID_PARAM.
+ */
 noxtls_return_t noxtls_dtls13_ch2_binder_check(const uint8_t *ch2, uint32_t len,
                                                const uint8_t ch1_hash[32],
                                                uint16_t cipher_suite, uint16_t group,
@@ -775,6 +946,161 @@ noxtls_return_t noxtls_dtls13_ch2_binder_check(const uint8_t *ch2, uint32_t len,
     noxtls_secure_zero(expected, sizeof(expected));
     noxtls_secure_zero(scratch, (size_t)need);
     return rc;
+}
+
+/* Cookie layout: time (4) | cipher_suite (2) | group (2) | ClientHello1 hash (32) | MAC (32). */
+#define ST_COOKIE_SUITE_OFFSET  4U
+#define ST_COOKIE_GROUP_OFFSET  6U
+#define ST_COOKIE_HASH_OFFSET   8U
+#define ST_COOKIE_MAC_OFFSET    40U
+#define ST_COOKIE_KEY_MIN       32U
+#define ST_COOKIE_ADDR_MAX      255U
+
+/**
+ * @brief MAC of a cookie: HMAC-SHA-256(key, label || address length || address || fields).
+ * @internal
+ *
+ * @param[in] key Key.
+ * @param[in] key_len Key length.
+ * @param[in] addr Addr.
+ * @param[in] addr_len Addr length.
+ * @param[in] cookie Cookie.
+ * @param[out] mac Mac.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t st_cookie_mac(const uint8_t *key, uint32_t key_len,
+                                     const uint8_t *addr, uint32_t addr_len,
+                                     const uint8_t *cookie, uint8_t mac[32])
+{
+    static const uint8_t label[] = "noxtls dtls13 cookie v1";
+    hmac_context_t hmac;
+    uint32_t mac_len = 32U;
+    const uint8_t len8 = (uint8_t)addr_len;
+    noxtls_return_t rc = noxtls_hmac_init(&hmac, NOXTLS_HASH_SHA_256, key, key_len);
+
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_update(&hmac, label, (uint32_t)sizeof(label));
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_update(&hmac, &len8, 1U);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_update(&hmac, addr, addr_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_update(&hmac, cookie, ST_COOKIE_MAC_OFFSET);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_hmac_final(&hmac, mac, &mac_len);
+    }
+    (void)noxtls_hmac_free(&hmac);
+    return rc;
+}
+
+/**
+ * @brief Build an address-bound, expiring cookie for noxtls_dtls13_stateless_hrr(): time, suite, group and ClientHello1 hash, authenticated with HMAC-SHA-256 together with the peer's transport address. Nothing is stored.
+ *
+ * @param[in] key Server secret, at least 32 bytes; rotate it from time to time.
+ * @param[in] key_len Length of @p key.
+ * @param[in] addr Peer transport address, for example IP address and port bytes.
+ * @param[in] addr_len 1 to 255.
+ * @param[in] now_s Current time in seconds from any steady clock.
+ * @param[in] cipher_suite Suite that will be given to noxtls_dtls13_stateless_hrr().
+ * @param[in] group Group that will be given to it, or 0.
+ * @param[in] ch1 ClientHello1 datagram.
+ * @param[in] ch1_len Its length.
+ * @param[out] cookie NOXTLS_DTLS13_COOKIE_LEN bytes.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_INVALID_PARAM; NOXTLS_RETURN_BAD_DATA for a malformed ClientHello1.
+ */
+noxtls_return_t noxtls_dtls13_cookie_build(const uint8_t *key, uint32_t key_len,
+                                           const uint8_t *addr, uint32_t addr_len,
+                                           uint32_t now_s, uint16_t cipher_suite, uint16_t group,
+                                           const uint8_t *ch1, uint32_t ch1_len,
+                                           uint8_t cookie[NOXTLS_DTLS13_COOKIE_LEN])
+{
+    noxtls_return_t rc;
+
+    if((key == NULL) || (key_len < ST_COOKIE_KEY_MIN) || (addr == NULL) || (addr_len == 0U) ||
+       (addr_len > ST_COOKIE_ADDR_MAX) || (ch1 == NULL) || (cookie == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    cookie[0] = (uint8_t)(now_s >> 24U);
+    cookie[1] = (uint8_t)(now_s >> 16U);
+    cookie[2] = (uint8_t)(now_s >> 8U);
+    cookie[3] = (uint8_t)now_s;
+    cookie[ST_COOKIE_SUITE_OFFSET] = (uint8_t)(cipher_suite >> 8U);
+    cookie[ST_COOKIE_SUITE_OFFSET + 1U] = (uint8_t)cipher_suite;
+    cookie[ST_COOKIE_GROUP_OFFSET] = (uint8_t)(group >> 8U);
+    cookie[ST_COOKIE_GROUP_OFFSET + 1U] = (uint8_t)group;
+    rc = noxtls_dtls13_client_hello_hash(ch1, ch1_len, &cookie[ST_COOKIE_HASH_OFFSET]);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = st_cookie_mac(key, key_len, addr, addr_len, cookie, &cookie[ST_COOKIE_MAC_OFFSET]);
+    }
+    return rc;
+}
+
+/**
+ * @brief Check the cookie of a second ClientHello made by noxtls_dtls13_cookie_build(), and return the values noxtls_dtls13_accept_after_stateless_hrr() needs.
+ *
+ * @param[in] key Key.
+ * @param[in] key_len Key length.
+ * @param[in] addr Addr.
+ * @param[in] addr_len Addr length.
+ * @param[in] now_s Now s.
+ * @param[in] lifetime_s Largest accepted age in seconds.
+ * @param[in] ch2 ClientHello2 datagram.
+ * @param[in] ch2_len Ch2 length.
+ * @param[out] cipher_suite Suite of the HelloRetryRequest.
+ * @param[out] group Group of the HelloRetryRequest.
+ * @param[out] ch1_hash Hash of ClientHello1.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_AUTH_FAILED for a forged or expired cookie or another address; NOXTLS_RETURN_BAD_DATA for a ClientHello without such a cookie; NOXTLS_RETURN_INVALID_PARAM.
+ */
+noxtls_return_t noxtls_dtls13_cookie_check(const uint8_t *key, uint32_t key_len,
+                                           const uint8_t *addr, uint32_t addr_len,
+                                           uint32_t now_s, uint32_t lifetime_s,
+                                           const uint8_t *ch2, uint32_t ch2_len,
+                                           uint16_t *cipher_suite, uint16_t *group,
+                                           uint8_t ch1_hash[32])
+{
+    dtls13_ch_view_t view;
+    const uint8_t *cookie = NULL;
+    uint16_t cookie_len = 0U;
+    uint8_t mac[32];
+    uint32_t issued = 0U;
+    noxtls_return_t rc;
+
+    if((key == NULL) || (key_len < ST_COOKIE_KEY_MIN) || (addr == NULL) || (addr_len == 0U) ||
+       (addr_len > ST_COOKIE_ADDR_MAX) || (ch2 == NULL) || (cipher_suite == NULL) ||
+       (group == NULL) || (ch1_hash == NULL)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    rc = dtls13_parse_client_hello_datagram(ch2, ch2_len, &view);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = dtls13_ch_cookie(&view, &cookie, &cookie_len);
+    }
+    if((rc != NOXTLS_RETURN_SUCCESS) || (cookie_len != NOXTLS_DTLS13_COOKIE_LEN)) {
+        return NOXTLS_RETURN_BAD_DATA;
+    }
+    rc = st_cookie_mac(key, key_len, addr, addr_len, cookie, mac);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(noxtls_secret_memcmp(mac, &cookie[ST_COOKIE_MAC_OFFSET], sizeof(mac)) != 0) {
+            rc = NOXTLS_RETURN_AUTH_FAILED;
+        }
+    }
+    noxtls_secure_zero(mac, sizeof(mac));
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    issued = ((uint32_t)cookie[0] << 24U) | ((uint32_t)cookie[1] << 16U) |
+             ((uint32_t)cookie[2] << 8U) | (uint32_t)cookie[3];
+    /* Unsigned difference: a time from the future is as old as the clock is wide. */
+    if((uint32_t)(now_s - issued) > lifetime_s) {
+        return NOXTLS_RETURN_AUTH_FAILED;
+    }
+    *cipher_suite = st_u16(&cookie[ST_COOKIE_SUITE_OFFSET]);
+    *group = st_u16(&cookie[ST_COOKIE_GROUP_OFFSET]);
+    noxtls_copy_u8(ch1_hash, 32U, &cookie[ST_COOKIE_HASH_OFFSET], 32U);
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 #endif /* NOXTLS_FEATURE_DTLS */

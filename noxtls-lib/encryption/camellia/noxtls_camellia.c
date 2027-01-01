@@ -529,34 +529,25 @@ static void camellia_print_block_hex(const uint8_t *label, const uint8_t *block)
 }
 
 /**
- * @brief Camellia Encrypt Block (RFC 3713)
+ * @brief Encrypt one block with subkeys from noxtls_camellia_key_schedule().
  *
- * @param[in] key The key value.
- * @param[in] data The data value.
- * @param[out] output The output value.
- * @param[in] type The type value.
- * @return The return value.
-*/
-/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-noxtls_return_t noxtls_camellia_encrypt_block_internal(const uint8_t* key, const uint8_t* data, uint8_t* output, noxtls_camellia_type_t type)
-/* NOLINTEND(bugprone-easily-swappable-parameters) */
+ * @param[in] kw Whitening subkeys.
+ * @param[in] ke FL/FLINV subkeys.
+ * @param[in] k Round subkeys.
+ * @param[in] type Key size the schedule was built for.
+ * @param[in] data 16-byte input block.
+ * @param[out] output 16-byte output block (may equal @p data).
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NULL.
+ */
+noxtls_return_t noxtls_camellia_encrypt_block_scheduled(const uint64_t* kw, const uint64_t* ke, const uint64_t* k,
+                                                        noxtls_camellia_type_t type,
+                                                        const uint8_t* data, uint8_t* output)
 {
-    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
-    uint64_t kw[4];
-    uint64_t ke[6];
-    uint64_t k[24];
     uint64_t D1 = 0ULL;
     uint64_t D2 = 0ULL;
-    if ((key == NULL) || (data == NULL) || (output == NULL)) {
-        return NOXTLS_RETURN_NULL;
-    }
 
-    rc = noxtls_camellia_key_schedule(key, kw, ke, k, type);
-    if (rc != NOXTLS_RETURN_SUCCESS) {
-        noxtls_secure_zero(kw, sizeof(kw));
-        noxtls_secure_zero(ke, sizeof(ke));
-        noxtls_secure_zero(k, sizeof(k));
-        return rc;
+    if ((kw == NULL) || (ke == NULL) || (k == NULL) || (data == NULL) || (output == NULL)) {
+        return NOXTLS_RETURN_NULL;
     }
     (void)load_block_be(data, &D1, &D2);
 
@@ -622,10 +613,38 @@ noxtls_return_t noxtls_camellia_encrypt_block_internal(const uint8_t* key, const
     D2 ^= kw[2];
     D1 ^= kw[3];
     (void)store_block_be(output, D1, D2);
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @brief Camellia Encrypt Block (RFC 3713)
+ *
+ * @param[in] key The key value.
+ * @param[in] data The data value.
+ * @param[out] output The output value.
+ * @param[in] type The type value.
+ * @return The return value.
+*/
+/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+noxtls_return_t noxtls_camellia_encrypt_block_internal(const uint8_t* key, const uint8_t* data, uint8_t* output, noxtls_camellia_type_t type)
+/* NOLINTEND(bugprone-easily-swappable-parameters) */
+{
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint64_t kw[4];
+    uint64_t ke[6];
+    uint64_t k[24];
+    if ((key == NULL) || (data == NULL) || (output == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+
+    rc = noxtls_camellia_key_schedule(key, kw, ke, k, type);
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_camellia_encrypt_block_scheduled(kw, ke, k, type, data, output);
+    }
     noxtls_secure_zero(kw, sizeof(kw));
     noxtls_secure_zero(ke, sizeof(ke));
     noxtls_secure_zero(k, sizeof(k));
-    return NOXTLS_RETURN_SUCCESS;
+    return rc;
 }
 
 /**
@@ -675,7 +694,9 @@ noxtls_return_t noxtls_camellia_decrypt_block_internal(const uint8_t* key, const
         ke_dec[1] = ke[2];
         ke_dec[2] = ke[1];
         ke_dec[3] = ke[0];
-        for (i = 0U; i < 18U; i += 1U) { k_dec[i] = k[17U - i]; }  /* k1<->k18: k_dec[0]=k18, k_dec[17]=k1 */
+        for (i = 0U; i < 18U; i += 1U) {
+            k_dec[i] = k[17U - i];  /* k1<->k18: k_dec[0]=k18, k_dec[17]=k1 */
+        }
     } else {
         ke_dec[0] = ke[5];
         ke_dec[1] = ke[4];
@@ -683,7 +704,9 @@ noxtls_return_t noxtls_camellia_decrypt_block_internal(const uint8_t* key, const
         ke_dec[3] = ke[2];
         ke_dec[4] = ke[1];
         ke_dec[5] = ke[0];
-        for (i = 0U; i < 24U; i += 1U) { k_dec[i] = k[23U - i]; }
+        for (i = 0U; i < 24U; i += 1U) {
+            k_dec[i] = k[23U - i];
+        }
     }
 
     (void)load_block_be(data, &D1, &D2);
@@ -941,23 +964,26 @@ noxtls_return_t noxtls_camellia_init(noxtls_camellia_context_t *ctx,
         case (uint32_t)NOXTLS_CAMELLIA_ECB:
             break;
         case (uint32_t)NOXTLS_CAMELLIA_CBC:
-            if (iv != NULL) {
-                noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)NOXTLS_CAMELLIA_BLOCK_LENGTH);
-            } else {
-                /* MISRA 15.7: final else path */
-                noxtls_secure_zero((ctx->feedback), (size_t)(NOXTLS_CAMELLIA_BLOCK_LENGTH));
+            if (iv == NULL) {
+                /* An implied all-zero IV would repeat the first block under one key. */
+                noxtls_secure_zero(ctx, sizeof(*ctx));
+                return NOXTLS_RETURN_INVALID_PARAM;
             }
+            noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)NOXTLS_CAMELLIA_BLOCK_LENGTH);
             break;
         case (uint32_t)NOXTLS_CAMELLIA_CTR:
         case (uint32_t)NOXTLS_CAMELLIA_CFB:
         case (uint32_t)NOXTLS_CAMELLIA_OFB:
             if (iv == NULL) {
+                /* The key material is already in ctx: do not leave it behind. */
+                noxtls_secure_zero(ctx, sizeof(*ctx));
                 return NOXTLS_RETURN_INVALID_PARAM;
             }
             noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), iv, (size_t)NOXTLS_CAMELLIA_BLOCK_LENGTH);
             ctx->partial_len = NOXTLS_CAMELLIA_BLOCK_LENGTH;
             break;
         default:
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_MODE;
     }
     }
@@ -1015,11 +1041,13 @@ noxtls_return_t noxtls_camellia_update(noxtls_camellia_context_t *ctx,
                     if (ctx->mode == NOXTLS_CAMELLIA_ECB) {
                         if (ctx->op == NOXTLS_CAMELLIA_OP_ENCRYPT) {
                             if (noxtls_camellia_encrypt_block_internal(ctx->key, ctx->partial, &output[produced], ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                                noxtls_secure_zero(ctx, sizeof(*ctx));
                                 return NOXTLS_RETURN_FAILED;
                             }
                         } else {
                             /* MISRA 15.7: final else path */
                             if (noxtls_camellia_decrypt_block_internal(ctx->key, ctx->partial, &output[produced], ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                                noxtls_secure_zero(ctx, sizeof(*ctx));
                                 return NOXTLS_RETURN_FAILED;
                             }
                         }
@@ -1030,6 +1058,7 @@ noxtls_return_t noxtls_camellia_update(noxtls_camellia_context_t *ctx,
                                 block[i] = (uint8_t)(ctx->partial[i] ^ ctx->feedback[i]);
                             }
                             if (noxtls_camellia_encrypt_block_internal(ctx->key, block, &output[produced], ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                                noxtls_secure_zero(ctx, sizeof(*ctx));
                                 return NOXTLS_RETURN_FAILED;
                             }
                             noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), &output[produced], (size_t)NOXTLS_CAMELLIA_BLOCK_LENGTH);
@@ -1037,6 +1066,7 @@ noxtls_return_t noxtls_camellia_update(noxtls_camellia_context_t *ctx,
                             /* MISRA 15.7: final else path */
                             uint8_t block[NOXTLS_CAMELLIA_BLOCK_LENGTH];
                             if (noxtls_camellia_decrypt_block_internal(ctx->key, ctx->partial, block, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                                noxtls_secure_zero(ctx, sizeof(*ctx));
                                 return NOXTLS_RETURN_FAILED;
                             }
                             for (i = 0U; i < NOXTLS_CAMELLIA_BLOCK_LENGTH; i += 1U) {
@@ -1054,16 +1084,19 @@ noxtls_return_t noxtls_camellia_update(noxtls_camellia_context_t *ctx,
                 if (ctx->partial_len == NOXTLS_CAMELLIA_BLOCK_LENGTH) {
                     if (ctx->mode == NOXTLS_CAMELLIA_CTR) {
                         if (noxtls_camellia_encrypt_block_internal(ctx->key, ctx->feedback, ctx->partial, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                            noxtls_secure_zero(ctx, sizeof(*ctx));
                             return NOXTLS_RETURN_FAILED;
                         }
                         noxtls_camellia_counter_inc(ctx->feedback);
                     } else if (ctx->mode == NOXTLS_CAMELLIA_CFB) {
                         if (noxtls_camellia_encrypt_block_internal(ctx->key, ctx->feedback, ctx->partial, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                            noxtls_secure_zero(ctx, sizeof(*ctx));
                             return NOXTLS_RETURN_FAILED;
                         }
                     } else {
                         /* MISRA 15.7: final else path */
                         if (noxtls_camellia_encrypt_block_internal(ctx->key, ctx->feedback, ctx->partial, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                            noxtls_secure_zero(ctx, sizeof(*ctx));
                             return NOXTLS_RETURN_FAILED;
                         }
                         noxtls_copy_u8(ctx->feedback, sizeof(ctx->feedback), ctx->partial, (size_t)NOXTLS_CAMELLIA_BLOCK_LENGTH);
@@ -1120,6 +1153,7 @@ noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx,
     *output_len = 0U;
 
     if (ctx->initialized == 0U) {
+        noxtls_secure_zero(ctx, sizeof(*ctx));
         return NOXTLS_RETURN_NOT_INITIALIZED;
     }
 
@@ -1130,6 +1164,8 @@ noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx,
 
     if (ctx->op == NOXTLS_CAMELLIA_OP_DECRYPT) {
         if (ctx->partial_len != 0U) {
+            /* Truncated ciphertext ends the operation: drop the key. */
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
         }
         noxtls_secure_zero(ctx, sizeof(*ctx)); /* done: drop key material */
@@ -1141,6 +1177,7 @@ noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx,
         uint32_t i = 0U;
 
         if (output == NULL) {
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_NULL;
         }
 
@@ -1149,6 +1186,8 @@ noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx,
 
         if (ctx->mode == NOXTLS_CAMELLIA_ECB) {
             if (noxtls_camellia_encrypt_block_internal(ctx->key, block, output, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(block, sizeof(block));
+                noxtls_secure_zero(ctx, sizeof(*ctx));
                 return NOXTLS_RETURN_FAILED;
             }
         } else if (ctx->mode == NOXTLS_CAMELLIA_CBC) {
@@ -1156,13 +1195,18 @@ noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx,
                 block[i] ^= ctx->feedback[i];
             }
             if (noxtls_camellia_encrypt_block_internal(ctx->key, block, output, ctx->type) != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(block, sizeof(block));
+                noxtls_secure_zero(ctx, sizeof(*ctx));
                 return NOXTLS_RETURN_FAILED;
             }
         } else {
              /* MISRA 15.7: final else path */
+            noxtls_secure_zero(block, sizeof(block));
+            noxtls_secure_zero(ctx, sizeof(*ctx));
             return NOXTLS_RETURN_INVALID_MODE;
         }
 
+        noxtls_secure_zero(block, sizeof(block));
         *output_len = NOXTLS_CAMELLIA_BLOCK_LENGTH;
     }
 

@@ -1,0 +1,311 @@
+---
+sidebar_position: 2
+title: Nordic nRF52840 DK (Cortex-M4F)
+description: "Benchmarks measured on Nordic nRF52840 DK (64 MHz Cortex-M4F + CryptoCell-310) comparing NoxTLS 0.5.50 (software and clean-room CC310 DMA + PKA) against anonymized reference libraries."
+keywords:
+  - noxtls
+  - nrf52840
+  - cortex-m4
+  - cc310
+  - benchmarks
+  - post-quantum
+---
+
+import BenchmarkChart from '@site/src/components/BenchmarkChart';
+
+# Nordic nRF52840 DK (64 MHz Cortex-M4F + CC310)
+
+Bare-metal benchmarks measured directly on a **Nordic nRF52840 DK (`PCA10056`)**, comparing five isolated firmware builds:
+
+- **`NoxTLS-SW`** - Pure Cortex-M4 Thumb-2 / `UMAAL` / DSP software build
+- **`NoxTLS-HW`** - Clean-room CryptoCell-310 Bulk DMA + PKA (RSA CRT & Jacobian ECC) + Thumb-2 `fe25519`
+- **`Library A (SW)`** - Open-source C reference library (classical suite only)
+- **`Vendor HW SDK`** - Official CryptoCell-310 binary hardware driver
+- **`Library B (SW ASM)`** - Cortex-M4 single-precision ASM + ML-KEM-768 + ML-DSA-65
+
+## Test Platform & Build Conditions
+
+| Parameter | Value |
+|---|---|
+| Target Hardware | Nordic nRF52840 DK (`PCA10056`), ARM Cortex-M4F @ **64.000 MHz** (external 32 MHz HFCLK XTAL, NVMC I-Cache ON) |
+| Cycle Timer | nRF52840 hardware `TIMER0` (32-bit @ 16.000 MHz HFCLK, ×4 to exact 64 MHz CPU cycles, SWD-independent) |
+| Console | `UARTE0` (P0.06/P0.08) @ 115200 8N1 via Segger J-Link |
+| Compiler | `arm-none-eabi-gcc` 14.2.1 (`-mcpu=cortex-m4 -mthumb -mfloat-abi=soft -O2 -ffunction-sections -fdata-sections`) |
+| `NoxTLS-SW` | NoxTLS `0.5.50` pure SW (Cortex-M4 Thumb-2 + `UMAAL` P-256/P-384/RSA/X25519/Ed25519/ChaCha20-Poly1305, DSP ML-KEM-768/ML-DSA-65, RAM AES T-tables) |
+| `NoxTLS-HW` | NoxTLS `0.5.50` clean-room CC310 Bulk DMA (AES-CBC/CTR/GCM-CTR/CCM/CMAC, SHA-256, HMAC-SHA256) + CC310 PKA (fused 3-session blinded + Bellcore fault-checked RSA-2048 CRT, PKA Jacobian `a=-3` P-256/P-384 `muladd` & P-384 scalar multiply, ECDSA scalar `MOD_INV`/`MOD_MUL`) + tightened Thumb-2 `fe25519` X25519/Ed25519; small 16B/64B ops and P-256 keygen/ECDH stay on faster SW |
+| `Library A (SW)` | Open-source C reference embedded TLS/crypto library (classical suite only; no Ed25519, no PQC) |
+| `Vendor HW SDK` | Silicon vendor's official binary CryptoCell-310 hardware crypto driver (soft-float, polling/no-interrupts; supports AES-ECB/CBC/CTR/CCM/CMAC, ChaCha20-Poly1305, SHA-256, HMAC-SHA256, CTR-DRBG, P-256/P-384, X25519, Ed25519 + SW SHA-512 shim, RSA-2048; does not support AES-GCM, SHA-384/512, SHA-3, or PQC) |
+| `Library B (SW ASM)` | Commercial/dual-licensed embedded crypto library with Cortex-M4 SP ASM + ML-KEM-768 + ML-DSA-65 |
+| On-Board Validation | **PASS** on all 5 isolated single-library ELFs |
+
+## Flash & Static RAM Footprint (Isolated Single-Library ELFs)
+
+<BenchmarkChart
+  title="nRF52840 Flash & Static RAM Footprint"
+  subtitle="Isolated single-library bare-metal ELFs (note: Library A and Vendor HW SDK omit PQC)"
+  unit="KB"
+  higherIsBetter={false}
+  defaultScale="linear"
+  allowLogToggle={false}
+  showBarLabels={true}
+  decimals={1}
+  series={[
+    { key: 'flash', label: 'Flash', shortLabel: 'Flash', color: '#00aaff' },
+    { key: 'ram', label: 'Static RAM', shortLabel: 'RAM', color: '#0ea5a4' },
+  ]}
+  data={[
+    { name: 'NoxTLS-SW', sublabel: 'Classical + PQC', flash: 189.9, ram: 23.2 },
+    { name: 'NoxTLS-HW', sublabel: 'Classical + PQC + CC310', flash: 216.8, ram: 23.3 },
+    { name: 'Library B (SW ASM)', sublabel: 'Classical + PQC', flash: 299.1, ram: 21.3 },
+    { name: 'Vendor HW SDK', sublabel: 'CC310 only, no GCM/PQC', flash: 100.9, ram: 9.4 },
+    { name: 'Library A (SW)', sublabel: 'Classical only, no Ed25519/PQC', flash: 82.6, ram: 11.6 },
+  ]}
+/>
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 194,028 | 464 | 23,308 | 194,492 B (**189.9 KB**) | 23,772 B (23.2 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (100% SW) |
+| **`NoxTLS-HW`** | 221,524 | 464 | 23,348 | 221,988 B (**216.8 KB**) | 23,812 B (23.3 KB) | Same full classical + PQC + **clean-room CC310 Bulk DMA + PKA RSA CRT & Jacobian P-256/P-384** |
+| `Library A (SW)` | 84,140 | 468 | 11,392 | 84,608 B (82.6 KB) | 11,860 B (11.6 KB) | Classical SW only *(no Ed25519, no PQC)* |
+| `Vendor HW SDK` | 102,668 | 604 | 8,984 | 103,272 B (100.9 KB) | 9,588 B (9.4 KB) | Binary CC310 HW *(no GCM, no SHA-384/512/SHA-3, no PQC)* |
+| `Library B (SW ASM)` | 305,812 | 492 | 21,312 | 306,304 B (299.1 KB) | 21,804 B (21.3 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (SP Cortex-M4 ASM) |
+
+With identical full classical + PQC coverage **plus** complete clean-room CC310 Bulk DMA + PKA hardware acceleration, **`NoxTLS-SW` uses 36.5% less Flash** (`109.2 KB` saved) and **`NoxTLS-HW` uses 27.5% less Flash** (`82.3 KB` saved) than `Library B (SW ASM)`.
+
+## Symmetric & AEAD
+
+<BenchmarkChart
+  title="Symmetric & AEAD Throughput (1 KB Buffer, KB/s)"
+  subtitle="64 MHz Cortex-M4F + CryptoCell-310 DMA vs pure software builds"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'libA', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'AES-128-CBC (1KB)', noxHw: 18502.5, noxSw: 1104.7, vendorHw: 5132.5, libA: 798.4, libB: 585.8 },
+    { name: 'AES-128-CTR (1KB)', noxHw: 19093.4, noxSw: 1144.4, vendorHw: 5171.0, libA: 754.3, libB: 597.7 },
+    { name: 'AES-128-GCM (1KB)', noxHw: 1028.6, noxSw: 540.8, vendorHw: null, libA: 348.4, libB: 361.1 },
+    { name: 'AES-128-CCM (1KB)', noxHw: 7911.3, noxSw: 515.4, vendorHw: 3157.6, libA: 306.2, libB: 283.8 },
+    { name: 'AES-128-CMAC (1KB)', noxHw: 18807.6, noxSw: 1041.0, vendorHw: 2973.1, libA: 624.5, libB: 438.9 },
+    { name: 'ChaCha20-Poly1305 (1KB)', noxHw: 2644.2, noxSw: 2644.3, vendorHw: 1204.3, libA: 1279.5, libB: 1552.7 },
+  ]}
+  note="Click any library pill above to filter specific comparisons, or switch between Per-row, Shared, and Log scales."
+/>
+
+| Metric | Unit | NoxTLS-SW | NoxTLS-HW | Library A (SW) | Vendor HW SDK | Library B (SW ASM) | Nox-SW / Lib A | Nox-SW / Lib B | Nox-HW / SW | **Nox-HW / Vendor HW** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| AES-128-ECB (16B) | ops/s | **24.6 us / 40,683** | 25.0 us / 40,031 | 26.2 us / 38,112 | 144.8 us / 6,907 | 41.8 us / 23,895 | **1.07x** | **1.70x** | 0.98x | **5.80x** |
+| AES-128-CBC (1KB) | KB/s | 905.2 us / 1,104.7 | **54.0 us / 18,502.5** | 1.252 ms / 798.4 | 194.8 us / 5,132.5 | 1.707 ms / 585.8 | **1.38x** | **1.89x** | **16.75x** | **3.60x** |
+| AES-128-CTR (1KB) | KB/s | 873.8 us / 1,144.4 | **52.4 us / 19,093.4** | 1.326 ms / 754.3 | 193.4 us / 5,171.0 | 1.673 ms / 597.7 | **1.52x** | **1.91x** | **16.69x** | **3.69x** |
+| AES-128-GCM (1KB) | KB/s | 1.849 ms / 540.8 | **972.2 us / 1,028.6** | 2.870 ms / 348.4 | N/A | 2.770 ms / 361.1 | **1.55x** | **1.50x** | **1.90x** | - |
+| AES-128-CCM (1KB) | KB/s | 1.940 ms / 515.4 | **126.4 us / 7,911.3** | 3.265 ms / 306.2 | 316.7 us / 3,157.6 | 3.524 ms / 283.8 | **1.68x** | **1.82x** | **15.35x** | **2.51x** |
+| AES-128-CMAC (1KB) | KB/s | 960.6 us / 1,041.0 | **53.2 us / 18,807.6** | 1.601 ms / 624.5 | 336.3 us / 2,973.1 | 2.279 ms / 438.9 | **1.67x** | **2.37x** | **18.07x** | **6.33x** |
+| ChaCha20-Poly1305 (1KB) | KB/s | **378.2 us / 2,644.3** | **378.2 us / 2,644.2** | 781.6 us / 1,279.5 | 830.4 us / 1,204.3 | 644.0 us / 1,552.7 | **2.07x** | **1.70x** | 1.00x | **2.20x** |
+
+## Hash, MAC & DRBG
+
+<BenchmarkChart
+  title="Hash & HMAC Throughput (1 KB Buffer, KB/s)"
+  subtitle="CC310 DMA SHA-256 / HMAC vs Thumb-2 SW SHA-2 / SHA-3"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'libA', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'SHA-256 (1KB)', noxHw: 11069.8, noxSw: 1409.5, vendorHw: 5972.3, libA: 712.8, libB: 1220.0 },
+    { name: 'HMAC-SHA256 (1KB)', noxHw: 3560.9, noxSw: 1109.8, vendorHw: 2472.0, libA: 560.5, libB: 881.8 },
+    { name: 'SHA-384 (1KB)', noxHw: 517.6, noxSw: 516.7, vendorHw: null, libA: 406.8, libB: 375.4 },
+    { name: 'SHA-512 (1KB)', noxHw: 517.4, noxSw: 516.4, vendorHw: null, libA: 406.8, libB: 376.9 },
+    { name: 'SHA3-256 (1KB)', noxHw: 414.6, noxSw: 414.0, vendorHw: null, libA: 168.3, libB: 305.0 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | NoxTLS-HW | Library A (SW) | Vendor HW SDK | Library B (SW ASM) | Nox-SW / Lib A | Nox-SW / Lib B | Nox-HW / SW | **Nox-HW / Vendor HW** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SHA-256 (64B) | KB/s | **99.3 us / 629.5** | 100.4 us / 622.3 | 184.9 us / 338.1 | 146.2 us / 427.5 | 114.0 us / 548.2 | **1.86x** | **1.15x** | 0.99x | **1.46x** |
+| SHA-256 (1KB) | KB/s | 709.5 us / 1,409.5 | **90.3 us / 11,069.8** | 1.403 ms / 712.8 | 167.4 us / 5,972.3 | 819.6 us / 1,220.0 | **1.98x** | **1.16x** | **7.85x** | **1.85x** |
+| SHA-384 (64B) | KB/s | 238.4 us / 262.2 | **238.3 us / 262.2** | 310.2 us / 201.4 | N/A | 330.9 us / 188.9 | **1.30x** | **1.39x** | 1.00x | - |
+| SHA-384 (1KB) | KB/s | 1.935 ms / 516.7 | **1.932 ms / 517.6** | 2.458 ms / 406.8 | N/A | 2.664 ms / 375.4 | **1.27x** | **1.38x** | 1.00x | - |
+| SHA-512 (64B) | KB/s | **238.9 us / 261.6** | 239.0 us / 261.5 | 310.7 us / 201.2 | N/A | 320.5 us / 195.0 | **1.30x** | **1.34x** | 1.00x | - |
+| SHA-512 (1KB) | KB/s | 1.936 ms / 516.4 | **1.933 ms / 517.4** | 2.459 ms / 406.8 | N/A | 2.653 ms / 376.9 | **1.27x** | **1.37x** | 1.00x | - |
+| SHA3-256 (1KB) | KB/s | 2.415 ms / 414.0 | **2.412 ms / 414.6** | 5.942 ms / 168.3 | N/A | 3.279 ms / 305.0 | **2.46x** | **1.36x** | 1.00x | - |
+| HMAC-SHA256 (1KB) | KB/s | 901.1 us / 1,109.8 | **280.8 us / 3,560.9** | 1.784 ms / 560.5 | 404.5 us / 2,472.0 | 1.134 ms / 881.8 | **1.98x** | **1.26x** | **3.21x** | **1.44x** |
+| CTR-DRBG (32B) | KB/s | **139.7 us / 223.6** | 145.4 us / 214.9 | 164.4 us / 190.1 | 201.2 us / 155.3 | 229.0 us / 136.5 | **1.18x** | **1.64x** | 0.96x | **1.38x** |
+
+## Public Key (ECC, X25519, Ed25519, RSA)
+
+<BenchmarkChart
+  title="Public Key Operation Latency (ms — Lower is Better)"
+  subtitle="CC310 PKA (RSA CRT & Jacobian ECC) + Thumb-2 fe25519 vs Vendor HW SDK and SW references"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'libA', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'ECC P-256 keygen', noxHw: 14.04, noxSw: 13.92, vendorHw: 15.76, libA: 114.51, libB: 20.91 },
+    { name: 'ECDH P-256', noxHw: 23.68, noxSw: 23.61, vendorHw: 41.38, libA: 316.46, libB: 24.67 },
+    { name: 'ECDSA P-256 sign', noxHw: 15.58, noxSw: 17.73, vendorHw: 17.60, libA: 147.48, libB: 25.54 },
+    { name: 'ECDSA P-256 verify', noxHw: 20.49, noxSw: 25.42, vendorHw: 22.53, libA: 494.38, libB: 27.02 },
+    { name: 'ECDH P-384', noxHw: 50.83, noxSw: 84.49, vendorHw: 110.41, libA: 669.39, libB: 223.86 },
+    { name: 'ECDSA P-384 sign', noxHw: 32.99, noxSw: 51.32, vendorHw: 45.68, libA: 292.26, libB: 108.99 },
+    { name: 'ECDSA P-384 verify', noxHw: 48.33, noxSw: 85.28, vendorHw: 63.41, libA: 1026.87, libB: 247.88 },
+    { name: 'X25519', noxHw: 11.49, noxSw: 12.99, vendorHw: 11.72, libA: 258.50, libB: 30.55 },
+    { name: 'Ed25519 sign', noxHw: 9.93, noxSw: 10.03, vendorHw: 28.19, libA: null, libB: 11.98 },
+    { name: 'Ed25519 verify', noxHw: 14.95, noxSw: 15.22, vendorHw: 18.54, libA: null, libB: 30.20 },
+    { name: 'RSA-2048 sign', noxHw: 124.45, noxSw: 420.63, vendorHw: 126.98, libA: 1525.82, libB: 429.23 },
+    { name: 'RSA-2048 verify', noxHw: 3.36, noxSw: 10.21, vendorHw: 5.75, libA: 35.82, libB: 12.00 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | NoxTLS-HW | Library A (SW) | Vendor HW SDK | Library B (SW ASM) | Nox-SW / Lib A | Nox-SW / Lib B | Nox-HW / SW | **Nox-HW / Vendor HW** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ECC P-256 keygen | ops/s | **13.92 ms / 71.84** | 14.04 ms / 71.22 | 114.51 ms / 8.73 | 15.76 ms / 63.44 | 20.91 ms / 47.82 | **8.23x** | **1.50x** | 0.99x | **1.12x** |
+| ECDH P-256 | ops/s | **23.61 ms / 42.36** | 23.68 ms / 42.24 | 316.46 ms / 3.16 | 41.38 ms / 24.17 | 24.67 ms / 40.54 | **13.40x** | **1.04x** | 1.00x | **1.75x** |
+| ECDSA P-256 sign | ops/s | 17.73 ms / 56.40 | **15.58 ms / 64.20** | 147.48 ms / 6.78 | 17.60 ms / 56.80 | 25.54 ms / 39.15 | **8.32x** | **1.44x** | **1.14x** | **1.13x** |
+| ECDSA P-256 verify | ops/s | 25.42 ms / 39.34 | **20.49 ms / 48.79** | 494.38 ms / 2.02 | 22.53 ms / 44.38 | 27.02 ms / 37.01 | **19.45x** | **1.06x** | **1.24x** | **1.10x** |
+| ECDH P-384 | ops/s | 84.49 ms / 11.84 | **50.83 ms / 19.67** | 669.39 ms / 1.49 | 110.41 ms / 9.06 | 223.86 ms / 4.47 | **7.92x** | **2.65x** | **1.66x** | **2.17x** |
+| ECDSA P-384 sign | ops/s | 51.32 ms / 19.48 | **32.99 ms / 30.32** | 292.26 ms / 3.42 | 45.68 ms / 21.89 | 108.99 ms / 9.18 | **5.69x** | **2.12x** | **1.56x** | **1.38x** |
+| ECDSA P-384 verify | ops/s | 85.28 ms / 11.73 | **48.33 ms / 20.69** | 1,026.87 ms / 0.97 | 63.41 ms / 15.77 | 247.88 ms / 4.03 | **12.04x** | **2.91x** | **1.76x** | **1.31x** |
+| X25519 | ops/s | 12.99 ms / 76.96 | **11.49 ms / 87.04** | 258.50 ms / 3.87 | 11.72 ms / 85.33 | 30.55 ms / 32.73 | **19.90x** | **2.35x** | **1.13x** | **1.02x** |
+| Ed25519 sign | ops/s | 10.03 ms / 99.67 | **9.93 ms / 100.71** | N/A | 28.19 ms / 35.48 | 11.98 ms / 83.44 | - | **1.19x** | 1.01x | **2.84x** |
+| Ed25519 verify | ops/s | 15.22 ms / 65.69 | **14.95 ms / 66.88** | N/A | 18.54 ms / 53.93 | 30.20 ms / 33.12 | - | **1.98x** | 1.02x | **1.24x** |
+| RSA-2048 sign | ops/s | 420.63 ms / 2.38 | **124.45 ms / 8.04** | 1,525.82 ms / 0.66 | 126.98 ms / 7.88 | 429.23 ms / 2.33 | **3.63x** | **1.02x** | **3.38x** | **1.02x** |
+| RSA-2048 verify | ops/s | 10.21 ms / 97.98 | **3.355 ms / 298.07** | 35.82 ms / 27.92 | 5.746 ms / 174.03 | 12.00 ms / 83.31 | **3.51x** | **1.18x** | **3.04x** | **1.71x** |
+
+## Post-Quantum Cryptography (ML-KEM-768 & ML-DSA-65)
+
+Neither `Library A (SW)` nor `Vendor HW SDK` implements ML-KEM-768 or ML-DSA-65 (`N/A`).
+
+<BenchmarkChart
+  title="Post-Quantum Latency on nRF52840 (ms — Lower is Better)"
+  subtitle="Cortex-M4 Thumb-2 DSP ML-KEM-768 & ML-DSA-65 vs Library B (SW ASM)"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="linear"
+  decimals={2}
+  series={[
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'ML-KEM-768 keygen', noxSw: 15.85, noxHw: 15.88, libB: 18.95 },
+    { name: 'ML-KEM-768 encaps', noxSw: 16.54, noxHw: 16.55, libB: 21.31 },
+    { name: 'ML-KEM-768 decaps', noxSw: 20.29, noxHw: 20.27, libB: 25.93 },
+    { name: 'ML-DSA-65 verify', noxSw: 62.63, noxHw: 62.68, libB: 92.50 },
+    { name: 'ML-DSA-65 sign*', noxSw: 174.64, noxHw: 163.71, libB: 140.07 },
+  ]}
+  note="*ML-DSA-65 signing is stochastic (rejection sampling); 5-iteration runs span 98.7–174.6 ms."
+/>
+
+| Metric | Unit | NoxTLS-SW | NoxTLS-HW | Library B (SW ASM) | Nox-SW / Lib B | Nox-HW / Lib B |
+|---|---|---:|---:|---:|---:|---:|
+| ML-KEM-768 keygen | ops/s | **15.85 ms / 63.08** | 15.88 ms / 62.97 | 18.95 ms / 52.76 | **1.20x** | **1.19x** |
+| ML-KEM-768 encaps | ops/s | **16.54 ms / 60.48** | 16.55 ms / 60.42 | 21.31 ms / 46.92 | **1.29x** | **1.29x** |
+| ML-KEM-768 decaps | ops/s | 20.29 ms / 49.27 | **20.27 ms / 49.34** | 25.93 ms / 38.56 | **1.28x** | **1.28x** |
+| ML-DSA-65 sign* | ops/s | 174.64 ms / 5.73 | 163.71 ms / 6.11 | 140.07 ms / 7.14 | 0.80x | 0.86x |
+| ML-DSA-65 verify | ops/s | **62.63 ms / 15.97** | 62.68 ms / 15.96 | 92.50 ms / 10.81 | **1.48x** | **1.48x** |
+
+*\*ML-DSA-65 signing uses identical pure-SW code in `NoxTLS-SW` and `NoxTLS-HW`; across 5-iteration runs on nRF52840, measured latency spans `98.70 ms` (`1.42x` vs `Library B`) to `174.64 ms` (`0.80x`) due to stochastic FIPS 204 rejection-sampling count variance (~5.1 rejections average).*
+
+## Exact Cycle Counts (64 MHz Cortex-M4F, `TIMER0`)
+
+| Metric | NoxTLS-SW | NoxTLS-HW | Library A (SW) | Vendor HW SDK | Library B (SW ASM) |
+|---|---:|---:|---:|---:|---:|
+| AES-128-ECB (16B) | 1,573 | 1,598 | 1,679 | 9,266 | 2,678 |
+| AES-128-CBC (1KB) | 57,932 | 3,459 | 80,155 | 12,469 | 109,256 |
+| AES-128-CTR (1KB) | 55,925 | 3,351 | 84,843 | 12,376 | 107,074 |
+| AES-128-GCM (1KB) | 118,336 | 62,223 | 183,700 | - | 177,257 |
+| AES-128-CCM (1KB) | 124,184 | 8,089 | 208,980 | 20,268 | 225,553 |
+| AES-128-CMAC (1KB) | 61,479 | 3,402 | 102,476 | 21,526 | 145,833 |
+| ChaCha20-Poly1305 (1KB) | 24,202 | 24,203 | 50,020 | 53,143 | 41,219 |
+| SHA-256 (64B) | 6,353 | 6,427 | 11,831 | 9,356 | 7,297 |
+| SHA-256 (1KB) | 45,405 | 5,781 | 89,792 | 10,716 | 52,457 |
+| SHA-384 (1KB) | 123,872 | 123,638 | 157,315 | - | 170,478 |
+| SHA-512 (1KB) | 123,925 | 123,688 | 157,345 | - | 169,804 |
+| SHA3-256 (1KB) | 154,580 | 154,374 | 380,303 | - | 209,853 |
+| HMAC-SHA256 (1KB) | 57,670 | 17,973 | 114,184 | 25,889 | 72,575 |
+| CTR-DRBG (32B) | 8,943 | 9,306 | 10,519 | 12,878 | 14,654 |
+| ECC P-256 keygen | 890,844 | 898,618 | 7,328,677 | 1,008,772 | 1,338,297 |
+| ECDH P-256 | 1,510,880 | 1,515,337 | 20,253,678 | 2,648,085 | 1,578,849 |
+| ECDSA P-256 sign | 1,134,662 | 996,872 | 9,438,857 | 1,126,708 | 1,634,640 |
+| ECDSA P-256 verify | 1,626,938 | 1,311,662 | 31,640,358 | 1,442,045 | 1,729,328 |
+| ECDH P-384 | 5,407,325 | 3,253,212 | 42,841,002 | 7,066,362 | 14,327,325 |
+| ECDSA P-384 sign | 3,284,748 | 2,111,077 | 18,704,505 | 2,923,474 | 6,975,648 |
+| ECDSA P-384 verify | 5,457,730 | 3,093,430 | 65,719,530 | 4,058,328 | 15,864,073 |
+| X25519 | 831,638 | 735,300 | 16,544,040 | 750,004 | 1,955,237 |
+| Ed25519 sign | 642,119 | 635,467 | - | 1,803,912 | 766,976 |
+| Ed25519 verify | 974,344 | 957,000 | - | 1,186,651 | 1,932,597 |
+| RSA-2048 sign | 26,920,246 | 7,964,622 | 97,652,529 | 8,127,020 | 27,470,701 |
+| RSA-2048 verify | 653,178 | 214,716 | 2,292,564 | 367,764 | 768,169 |
+| ML-KEM-768 keygen | 1,014,569 | 1,016,329 | - | - | 1,213,049 |
+| ML-KEM-768 encaps | 1,058,291 | 1,059,236 | - | - | 1,364,140 |
+| ML-KEM-768 decaps | 1,298,877 | 1,297,197 | - | - | 1,659,680 |
+| ML-DSA-65 sign | 11,177,122 | 10,477,484 | - | - | 8,964,399 |
+| ML-DSA-65 verify | 4,008,099 | 4,011,220 | - | - | 5,920,173 |
+
+## Real-World Application Scenarios (512 KB Firmware Verify, TLS 1.3 & 64 KB OTA)
+
+End-to-end workloads measured directly on the nRF52840 DK (`TIMER0` @ 64 MHz, Flash-resident 4 KB chunk streamed `128×` = 512 KB, `VALIDATION|PASS` across all 5 builds - see [Real-World Scenarios](./real-world.mdx) for cross-platform comparisons):
+
+<BenchmarkChart
+  title="nRF52840 Real-World Latency: 512 KB Secure Boot, TLS 1.3 & 64 KB OTA (ms)"
+  subtitle="64 MHz Cortex-M4F + clean-room CC310 Bulk DMA & PKA vs reference libraries"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'libA', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: '512 KB ECDSA P-256', noxHw: 94.37, noxSw: 382.62, vendorHw: 148.63, libA: 1107.88, libB: 411.47 },
+    { name: '512 KB RSA-2048', noxHw: 76.85, noxSw: 367.24, vendorHw: 131.20, libA: 664.54, libB: 396.49 },
+    { name: '512 KB Ed25519', noxHw: 891.02, noxSw: 893.29, vendorHw: 1077.01, libA: null, libB: 1234.87 },
+    { name: '512 KB ML-DSA-65', noxHw: 932.97, noxSw: 935.57, vendorHw: null, libA: null, libB: 1295.64 },
+    { name: 'TLS 1.3 mTLS (P-256)', noxHw: 94.38, noxSw: 109.82, vendorHw: 121.56, libA: 1528.25, libB: 130.64 },
+    { name: 'TLS 1.3 Hybrid PQ', noxHw: 90.55, noxSw: 90.93, vendorHw: null, libA: null, libB: 153.55 },
+    { name: '64 KB OTA AES-GCM', noxHw: 63.15, noxSw: 118.74, vendorHw: null, libA: 178.03, libB: 178.80 },
+    { name: '64 KB OTA ChaCha20', noxHw: 24.58, noxSw: 24.77, vendorHw: 53.11, libA: 49.45, libB: 42.66 },
+  ]}
+/>
+
+| Scenario | NoxTLS-SW | **NoxTLS-HW** | Library A (SW) | Vendor HW SDK | Library B (SW ASM) | Nox-HW / Vendor HW | Nox-HW / Lib B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **512 KB ECDSA P-256** (`hash + ver`) | 382.62 ms (`356.9 + 25.8`) | **94.37 ms** (`73.5 + 20.9`) | 1,107.88 ms (`630.3 + 477.6`) | 148.63 ms (`125.8 + 22.8`) | 411.47 ms (`384.5 + 26.9`) | **1.58x** | **4.36x** |
+| **512 KB RSA-2048** (`hash + ver`) | 367.24 ms (`356.9 + 10.4`) | **76.85 ms** (`73.5 + 3.3`) | 664.54 ms (`630.3 + 34.3`) | 131.20 ms (`125.8 + 5.4`) | 396.49 ms (`384.5 + 12.0`) | **1.71x** | **5.16x** |
+| **512 KB Ed25519** (`hash + ver`) | 893.29 ms (`878.3 + 15.0`) | **891.02 ms** (`876.1 + 15.0`) | N/A | 1,077.01 ms (`1,058.9 + 18.1`) | 1,234.87 ms (`1,204.0 + 30.9`) | **1.21x** | **1.39x** |
+| **512 KB ML-DSA-65** (`hash + ver`) | 935.57 ms (`878.3 + 57.3`) | **932.97 ms** (`876.0 + 56.9`) | N/A | N/A | 1,295.64 ms (`1,204.0 + 91.7`) | - | **1.39x** |
+| **TLS 1.3 mTLS (P-256)** | 109.82 ms | **94.38 ms** | 1,528.25 ms | 121.56 ms | 130.64 ms | **1.29x** | **1.38x** |
+| **TLS 1.3 Hybrid PQ** | 90.93 ms | **90.55 ms** | N/A | N/A | 153.55 ms | - | **1.70x** |
+| **64 KB OTA AES-128-GCM** | 118.74 ms (`539 KB/s`) | **63.15 ms** (`1,014 KB/s`) | 178.03 ms (`360 KB/s`) | N/A | 178.80 ms (`358 KB/s`) | - | **2.83x** |
+| **64 KB OTA ChaCha20** | 24.77 ms (`2,584 KB/s`) | **24.58 ms** (`2,603 KB/s`) | 49.45 ms (`1,294 KB/s`) | 53.11 ms (`1,205 KB/s`) | 42.66 ms (`1,500 KB/s`) | **2.16x** | **1.74x** |
+
+## Engineering Notes & Disclosures
+
+- **Clean-Room CC310 Bulk DMA + PKA vs `Vendor HW SDK`:** Direct CC310 register/DMA and PKA dispatch yields **1.38×–6.33×** higher throughput across symmetric, AEAD, hash, MAC, and DRBG operations (led by `AES-128-CMAC` at `18.8 MB/s` = **6.33×**, `AES-128-CTR` at `19.1 MB/s` = **3.69×**, `AES-128-CBC` at `18.5 MB/s` = **3.60×**, `AES-128-CCM` at `7.9 MB/s` = **2.51×**, and `SHA-256 1KB` at `11.1 MB/s` = **1.85×**), and **1.02×–2.84×** lower latency on public-key operations (`Ed25519 sign` **2.84×**, `ECDH P-384` **2.17×**, `ECDH P-256` **1.75×**, `RSA-2048 verify` **1.71×**, `ECDSA P-384` **1.31×–1.38×**, `RSA-2048 sign` `124.45 ms` = **1.02×** with per-prime blinding and Bellcore fault check, and `X25519` `11.49 ms` = **1.02×**). `AES-128-GCM` accelerates **1.90×** via CC310 DMA CTR (not implemented in `Vendor HW SDK`).
+- **Smart SW Thresholds:** For small buffers (`16B` ECB `25.0 us`, `64B` SHA-256 `100.4 us`, `32B` CTR-DRBG `145.4 us`) and P-256 keygen/ECDH, `NoxTLS-HW` dispatches to Cortex-M4 software to avoid CC310 setup overhead (staying within 1–4% of `NoxTLS-SW`).
+- **ML-DSA-65 Rejection-Sampling Variance:** Across 5-iteration runs, `ML-DSA-65 sign` spans `98.7–174.6 ms` due to stochastic FIPS 204 rejection sampling (~5.1 rejections average), whereas deterministic `ML-DSA-65 verify` (`62.63 ms`) is **1.48×** faster than `Library B (SW ASM)` (`92.50 ms`).

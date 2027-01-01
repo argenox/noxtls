@@ -45,12 +45,14 @@ static noxtls_cc13xx_counter_t s_operations;
 static noxtls_cc13xx_counter_t s_fallbacks;
 static noxtls_return_t s_last_rc = (noxtls_return_t)NOXTLS_RETURN_NOT_SUPPORTED;
 
-/** @brief Report only actual bound callback availability.
+/**
+ * @brief Report only actual bound callback availability.
  *
  * A bound PKA may still be busy for a given request; that request then falls
  * back to software and is counted by noxtls_ecc_accel_fallback_count().
  *
- * @return One for an enabled P-256 callback, zero otherwise. */
+ * @return One for an enabled P-256 callback, zero otherwise.
+ */
 int noxtls_ecc_accel_is_ready(void)
 {
 #if NOXTLS_CC13XX_P256_ACCEL_ENABLED
@@ -60,71 +62,85 @@ int noxtls_ecc_accel_is_ready(void)
 #endif
 }
 
-/** @brief Query saturating successful validated operation count.
+/**
+ * @brief Query saturating successful validated operation count.
  *
- * @return Number of accepted finite accelerator outputs. */
+ * @return Number of accepted finite accelerator outputs.
+ */
 uint32_t noxtls_ecc_accel_operation_count(void)
 {
     return noxtls_cc13xx_counter_read(&s_operations);
 }
 
-/** @brief Query saturating software fallback count.
+/**
+ * @brief Query saturating software fallback count.
  *
  * Includes requests that found the PKA busy or unbound.
  *
- * @return Actual caller-noted software fallbacks. */
+ * @return Actual caller-noted software fallbacks.
+ */
 uint32_t noxtls_ecc_accel_fallback_count(void)
 {
     return noxtls_cc13xx_counter_read(&s_fallbacks);
 }
 
-/** @brief Record one existing dispatcher fallback without wraparound.
- *
- * @return None. */
+/**
+ * @brief Record one existing dispatcher fallback without wraparound.
+ */
 void noxtls_ecc_accel_note_fallback(void)
 {
     noxtls_cc13xx_counter_increment(&s_fallbacks);
 }
 
-/** @brief Query last scalar result code without any key or point bytes.
+/**
+ * @brief Query last scalar result code without any key or point bytes.
  *
- * @return Last actual port result. */
+ * @return Last actual port result.
+ */
 int32_t noxtls_ecc_accel_last_rc(void)
 {
     return (int32_t)s_last_rc;
 }
 
-/** @brief No device status register is exposed by this callback interface.
+/**
+ * @brief No device status register is exposed by this callback interface.
  *
- * @return Zero, explicitly unavailable. */
+ * @return Zero, explicitly unavailable.
+ */
 uint32_t noxtls_ecc_accel_last_status(void)
 {
     return 0U;
 }
 
-/** @brief No device execution stage is exposed by this callback interface.
+/**
+ * @brief No device execution stage is exposed by this callback interface.
  *
- * @return Zero, explicitly unavailable. */
+ * @return Zero, explicitly unavailable.
+ */
 uint32_t noxtls_ecc_accel_last_stage(void)
 {
     return 0U;
 }
 
-/** @brief No hardware operand echo proof is exposed by this interface.
+/**
+ * @brief No hardware operand echo proof is exposed by this interface.
  *
- * @return Zero, explicitly unavailable. */
+ * @return Zero, explicitly unavailable.
+ */
 int noxtls_ecc_accel_input_echo_ok(void)
 {
     return 0;
 }
 
-/** @brief Clear failed output and publish only a bounded return code.
+/**
+ * @brief Clear failed output and publish only a bounded return code.
  * @internal
  *
  * @param[out] result Owned output, possibly NULL.
  * @param[in] rc Actual error to propagate.
  *
- * @return Unmodified failure result. */
+ * @return Unmodified failure result.
+ */
 static noxtls_return_t reject(ecc_point_t *result, noxtls_return_t rc)
 {
     if (result != NULL) {
@@ -136,13 +152,15 @@ static noxtls_return_t reject(ecc_point_t *result, noxtls_return_t rc)
 }
 
 #if NOXTLS_CC13XX_P256_ACCEL_ENABLED
-/** @brief Compare fixed-width big-endian values in a constant iteration count.
+/**
+ * @brief Compare fixed-width big-endian values in a constant iteration count.
  * @internal
  *
  * @param[in] left First complete 32-byte value.
  * @param[in] right Second complete 32-byte value.
  *
- * @return True only when left is strictly less than right. */
+ * @return True only when left is strictly less than right.
+ */
 static bool less(const uint8_t *left, const uint8_t *right)
 {
     uint32_t index = NOXTLS_CC13XX_ECC_BYTES;
@@ -156,12 +174,14 @@ static bool less(const uint8_t *left, const uint8_t *right)
     return borrow != 0U;
 }
 
-/** @brief Test zero without data-dependent iteration count.
+/**
+ * @brief Test zero without data-dependent iteration count.
  * @internal
  *
  * @param[in] bytes Complete 32-byte scalar or coordinate.
  *
- * @return True only for zero. */
+ * @return True only for zero.
+ */
 static bool zero(const uint8_t *bytes)
 {
     uint32_t index;
@@ -173,12 +193,14 @@ static bool zero(const uint8_t *bytes)
     return combined == 0U;
 }
 
-/** @brief Require every public domain parameter, including generator/order.
+/**
+ * @brief Require every public domain parameter, including generator/order.
  * @internal
  *
  * @param[in] curve Required non-NULL domain storage.
  *
- * @return True only for the exact SEC 2 v2.0 section 2.4.2 domain. */
+ * @return True only for the exact SEC 2 v2.0 section 2.4.2 domain.
+ */
 static bool exact_domain(const ecc_curve_params_t *curve)
 {
     return curve->size == NOXTLS_CC13XX_ECC_BYTES &&
@@ -191,13 +213,15 @@ static bool exact_domain(const ecc_curve_params_t *curve)
         noxtls_ct_equal(curve->G.y, s_cc13xx_p256_gy, NOXTLS_CC13XX_ECC_BYTES);
 }
 
-/** @brief Validate finite canonical field encodings and actual curve equation.
+/**
+ * @brief Validate finite canonical field encodings and actual curve equation.
  * @internal
  *
  * @param[in] point Exact fixed-width public coordinates.
  * @param[in] curve Previously validated domain.
  *
- * @return True for a finite point in the cofactor-one P-256 group. */
+ * @return True for a finite point in the cofactor-one P-256 group.
+ */
 static bool valid_point(const ecc_point_t *point, const ecc_curve_params_t *curve)
 {
     return point->size == NOXTLS_CC13XX_ECC_BYTES &&
@@ -207,7 +231,8 @@ static bool valid_point(const ecc_point_t *point, const ecc_curve_params_t *curv
 }
 #endif
 
-/** @brief Adopt only checked finite output from an exact-domain callback.
+/**
+ * @brief Adopt only checked finite output from an exact-domain callback.
  *
  * @param[out] result Caller-owned output, erased on failure.
  * @param[in] scalar Exact 32-byte big-endian scalar in [1,n-1].

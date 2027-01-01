@@ -1,8 +1,9 @@
 # DRBG (Deterministic Random Bit Generator) library
-# Implements AES-CTR-DRBG per NIST SP 800-90A
+# CTR_DRBG, HMAC_DRBG and Hash_DRBG per NIST SP 800-90A, and the entropy framework
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/nox_noxtls_sections.cmake")
-set(NOXTLS_DRBG_SOURCES noxtls_drbg.c)
+set(NOXTLS_DRBG_SOURCES noxtls_drbg.c
+    noxtls_drbg_hmac.c noxtls_drbg_hash.c noxtls_drbg_compat.c noxtls_entropy.c)
 if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL)
     # nRF54L CRACEN TRNG as the NOXTLS_ENTROPY_SOURCE_AUTO entropy source.
     include(${NOXTLS_LIB_ROOT}/vendor/nordic/nrf54x/noxtls_nrf54_sources.cmake)
@@ -46,7 +47,11 @@ target_include_directories(noxtls_drbg PUBLIC
 
 target_link_libraries(noxtls_drbg PUBLIC
     noxtls_encryption
+    noxtls_hash
 )
+if(NOXTLS_CFG_FEATURE_HMAC_DRBG)
+    target_link_libraries(noxtls_drbg PUBLIC noxtls_mac)
+endif()
 if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL)
     target_link_libraries(noxtls_drbg PUBLIC noxtls_nrf54)
 endif()

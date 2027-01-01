@@ -12,6 +12,10 @@
 
 #include "vendor/st/noxtls_stm32_accel.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 noxtls_return_t noxtls_stm32_u5_aes_encrypt_block(const uint8_t *key,
                                                    const uint8_t *data,
                                                    uint8_t *output,
@@ -41,5 +45,9 @@ noxtls_return_t noxtls_stm32_u5_gcm_decrypt(const uint8_t *key,
                                              uint32_t ciphertext_len,
                                              const uint8_t tag[16],
                                              uint8_t *plaintext);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* _NOXTLS_STM32_U5_AES_CORE_H_ */

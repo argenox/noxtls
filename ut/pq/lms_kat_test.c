@@ -191,6 +191,19 @@ static void lms_t_seed(const char *label, uint32_t counter)
     pq_test_rng_bytes(g_id, (uint32_t)sizeof(g_id));
 }
 
+/* 1 when no byte of the working key's SEEDs (all levels) is set. */
+static uint32_t lms_t_seed_wiped(const noxtls_hss_key_t *key)
+{
+    const uint8_t *p = &key->seed[0][0];
+    uint32_t i = 0U;
+    uint8_t acc = 0U;
+
+    for(i = 0U; i < (uint32_t)sizeof(key->seed); i += 1U) {
+        acc |= p[i];
+    }
+    return (acc == 0U) ? 1U : 0U;
+}
+
 static noxtls_return_t lms_t_load(noxtls_hss_key_t *key, const uint8_t *sk, uint8_t *ws, uint32_t s, uint32_t flags)
 {
     return noxtls_hss_key_load(key, sk, NOXTLS_HSS_PRIVATE_KEY_LEN, ws, (uint32_t)sizeof(g_ws_words), s, flags,
@@ -835,14 +848,41 @@ static void lms_t_state(void)
     }
     PQ_CHECK(g_persist_last == 32U, "reservation clamped to the key size");
     PQ_CHECK(noxtls_hss_key_remaining(&g_key) == 0U, "exhausted");
+    PQ_CHECK(lms_t_seed_wiped(&g_key) != 0U, "SEED wiped from the key after the last signature");
+    {
+        uint32_t k = 0U;
+        uint8_t acc = 0U;
+        for(k = 96U; k < 128U; k += 1U) { /* SEED field of the blob */
+            acc |= g_flash[k];
+        }
+        PQ_CHECK(acc == 0U, "SEED not stored once every index is reserved");
+    }
     PQ_CHECK_RC(noxtls_hss_sign(&g_key, g_msg, 1U, g_sig, (uint32_t)sizeof(g_sig), &sig_len),
                 NOXTLS_RETURN_KEY_EXHAUSTED, "exhausted key refuses to sign");
     PQ_CHECK_RC(noxtls_hss_key_reserve(&g_key, 1U), NOXTLS_RETURN_KEY_EXHAUSTED, "exhausted reserve");
     noxtls_hss_key_free(&g_key);
     PQ_CHECK_RC(lms_t_load(&g_key, g_flash, ws, 0U, 0U), NOXTLS_RETURN_SUCCESS, "load exhausted key");
+    PQ_CHECK(lms_t_seed_wiped(&g_key) != 0U, "loaded exhausted key holds no SEED");
     PQ_CHECK_RC(noxtls_hss_sign(&g_key, g_msg, 1U, g_sig, (uint32_t)sizeof(g_sig), &sig_len),
                 NOXTLS_RETURN_KEY_EXHAUSTED, "loaded exhausted key refuses to sign");
     noxtls_hss_key_free(&g_key);
+    (void)memcpy(g_sk_old, g_sk, sizeof(g_sk));
+    lms_t_set_counter(g_sk_old, 32U);
+    PQ_CHECK_RC(lms_t_load(&g_key, g_sk_old, ws, 0U, 0U), NOXTLS_RETURN_SUCCESS, "load old exhausted blob");
+    PQ_CHECK(lms_t_seed_wiped(&g_key) != 0U, "SEED of an old exhausted blob is dropped at load");
+    noxtls_hss_key_free(&g_key);
+
+    /* child-root fault hardening is on unless explicitly declined */
+    PQ_CHECK_RC(lms_t_load(&g_key, g_sk, ws, 0U, 0U), NOXTLS_RETURN_SUCCESS, "default flags");
+    PQ_CHECK((g_key.flags & NOXTLS_HSS_KEY_FAULT_HARDENING) != 0U, "fault hardening on by default");
+    noxtls_hss_key_free(&g_key);
+    PQ_CHECK_RC(lms_t_load(&g_key, g_sk, ws, 0U, NOXTLS_HSS_KEY_NO_FAULT_HARDENING), NOXTLS_RETURN_SUCCESS,
+                "opt out of fault hardening");
+    PQ_CHECK((g_key.flags & NOXTLS_HSS_KEY_FAULT_HARDENING) == 0U, "fault hardening off when declined");
+    noxtls_hss_key_free(&g_key);
+    PQ_CHECK_RC(lms_t_load(&g_key, g_sk, ws, 0U,
+                           NOXTLS_HSS_KEY_FAULT_HARDENING | NOXTLS_HSS_KEY_NO_FAULT_HARDENING),
+                NOXTLS_RETURN_INVALID_PARAM, "contradicting hardening flags");
     noxtls_hss_key_free(NULL);
     PQ_CHECK(noxtls_hss_key_remaining(NULL) == 0U, "remaining NULL");
     PQ_CHECK_RC(noxtls_hss_key_reserve(NULL, 1U), NOXTLS_RETURN_NULL, "reserve NULL");

@@ -85,6 +85,7 @@ typedef struct
 } slhdsa_params_t;
 
 /**
+ * @internal
  * @brief Resolve fixed key and signature sizes for an SLH-DSA parameter set.
  * @param[in] param FIPS 205 SLH-DSA parameter set.
  * @param[out] sizes Output structure populated on success.
@@ -152,11 +153,12 @@ static noxtls_return_t slhdsa_get_sizes(noxtls_slhdsa_param_t param, slhdsa_size
             return NOXTLS_RETURN_INVALID_PARAM;
     }
 
-    sizes->hash_family_sha2 = ((param >= NOXTLS_SLHDSA_SHA2_128S && param <= NOXTLS_SLHDSA_SHA2_256F) != 0) ? 1U : 0U;
+    sizes->hash_family_sha2 = (param >= NOXTLS_SLHDSA_SHA2_128S && param <= NOXTLS_SLHDSA_SHA2_256F) ? 1U : 0U;
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @internal
  * @brief Resolve all FIPS 205 parameters used by the SLH-DSA core.
  * @param[in] param FIPS 205 SLH-DSA parameter set.
  * @param[out] p Output parameter metadata.
@@ -248,10 +250,10 @@ static noxtls_return_t slhdsa_get_params(noxtls_slhdsa_param_t param, slhdsa_par
 }
 
 /**
+ * @internal
  * @brief Store a 32-bit integer in big-endian form.
  * @param[out] out Output buffer.
  * @param[in] value Value to encode.
- * @return void.
  */
 static void slhdsa_store32(uint8_t out[4], uint32_t value)
 {
@@ -262,10 +264,10 @@ static void slhdsa_store32(uint8_t out[4], uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Store a 64-bit integer in big-endian form.
  * @param[out] out Output buffer.
  * @param[in] value Value to encode.
- * @return void.
  */
 static void slhdsa_store64(uint8_t out[8], uint64_t value)
 {
@@ -277,6 +279,7 @@ static void slhdsa_store64(uint8_t out[8], uint64_t value)
 }
 
 /**
+ * @internal
  * @brief Read a big-endian integer from a byte string.
  * @param[in] in Input byte string.
  * @param[in] len Number of bytes to read.
@@ -294,10 +297,10 @@ static uint64_t slhdsa_load_be(const uint8_t *in, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Set the layer address field in an ADRS object.
  * @param[in,out] adrs Address object.
  * @param[in] layer Layer value.
- * @return void.
  */
 static void slhdsa_adrs_set_layer(uint8_t *adrs, uint32_t layer)
 {
@@ -305,10 +308,10 @@ static void slhdsa_adrs_set_layer(uint8_t *adrs, uint32_t layer)
 }
 
 /**
+ * @internal
  * @brief Set the tree address field in an ADRS object.
  * @param[in,out] adrs Address object.
  * @param[in] tree Tree value.
- * @return void.
  */
 static void slhdsa_adrs_set_tree(uint8_t *adrs, uint64_t tree)
 {
@@ -316,10 +319,10 @@ static void slhdsa_adrs_set_tree(uint8_t *adrs, uint64_t tree)
 }
 
 /**
+ * @internal
  * @brief Set ADRS type and clear type-specific fields.
  * @param[in,out] adrs Address object.
  * @param[in] type Address type.
- * @return void.
  */
 static void slhdsa_adrs_set_type(uint8_t *adrs, uint32_t type)
 {
@@ -328,10 +331,10 @@ static void slhdsa_adrs_set_type(uint8_t *adrs, uint32_t type)
 }
 
 /**
+ * @internal
  * @brief Set the key-pair address field.
  * @param[in,out] adrs Address object.
  * @param[in] value Key-pair address.
- * @return void.
  */
 static void slhdsa_adrs_set_keypair(uint8_t *adrs, uint32_t value)
 {
@@ -339,10 +342,10 @@ static void slhdsa_adrs_set_keypair(uint8_t *adrs, uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Set the chain address field.
  * @param[in,out] adrs Address object.
  * @param[in] value Chain address.
- * @return void.
  */
 static void slhdsa_adrs_set_chain(uint8_t *adrs, uint32_t value)
 {
@@ -350,10 +353,10 @@ static void slhdsa_adrs_set_chain(uint8_t *adrs, uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Set the hash address field.
  * @param[in,out] adrs Address object.
  * @param[in] value Hash address.
- * @return void.
  */
 static void slhdsa_adrs_set_hash(uint8_t *adrs, uint32_t value)
 {
@@ -361,10 +364,10 @@ static void slhdsa_adrs_set_hash(uint8_t *adrs, uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Set the tree height field.
  * @param[in,out] adrs Address object.
  * @param[in] value Tree height.
- * @return void.
  */
 static void slhdsa_adrs_set_tree_height(uint8_t *adrs, uint32_t value)
 {
@@ -372,10 +375,10 @@ static void slhdsa_adrs_set_tree_height(uint8_t *adrs, uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Set the tree index field.
  * @param[in,out] adrs Address object.
  * @param[in] value Tree index.
- * @return void.
  */
 static void slhdsa_adrs_set_tree_index(uint8_t *adrs, uint32_t value)
 {
@@ -383,13 +386,18 @@ static void slhdsa_adrs_set_tree_index(uint8_t *adrs, uint32_t value)
 }
 
 /**
+ * @internal
  * @brief Get the key-pair address field.
  * @param[in] adrs Address object.
  * @return Key-pair address.
  */
-static uint32_t slhdsa_adrs_get_keypair(const uint8_t *adrs) { return (uint32_t)slhdsa_load_be(&adrs[20U], 4U); }
+static uint32_t slhdsa_adrs_get_keypair(const uint8_t *adrs)
+{
+    return (uint32_t)slhdsa_load_be(&adrs[20U], 4U);
+}
 
 /**
+ * @internal
  * @brief Squeeze SHAKE256 over up to five input fragments.
  * @param[in] a First fragment.
  * @param[in] a_len First fragment length.
@@ -449,10 +457,10 @@ static noxtls_return_t slhdsa_shake256_5(const uint8_t *a,
 }
 
 /**
+ * @internal
  * @brief Compress a 32-byte ADRS object for SHA2 SLH-DSA functions.
  * @param[in] adrs Expanded FIPS 205 address.
  * @param[out] out Compressed 22-byte address.
- * @return void.
  */
 static void slhdsa_compress_adrs(const uint8_t *adrs, uint8_t *out)
 {
@@ -463,6 +471,7 @@ static void slhdsa_compress_adrs(const uint8_t *adrs, uint8_t *out)
 }
 
 /**
+ * @internal
  * @brief Hash fragments with SHA-256.
  * @param[in] a First fragment.
  * @param[in] a_len First fragment length.
@@ -517,6 +526,7 @@ static noxtls_return_t slhdsa_sha256_5(const uint8_t *a,
 }
 
 /**
+ * @internal
  * @brief Hash fragments with SHA-512.
  * @param[in] a First fragment.
  * @param[in] a_len First fragment length.
@@ -571,6 +581,7 @@ static noxtls_return_t slhdsa_sha512_5(const uint8_t *a,
 }
 
 /**
+ * @internal
  * @brief HMAC-SHA-256 / HMAC-SHA-512 over up to four message fragments.
  *
  * Only keys up to one hash block are supported (SLH-DSA keys are n <= 32 bytes).
@@ -638,6 +649,7 @@ static noxtls_return_t slhdsa_hmac(uint8_t use_sha512,
 }
 
 /**
+ * @internal
  * @brief MGF1-SHA-256 / MGF1-SHA-512 with a three-fragment seed.
  * @param[in] use_sha512 Non-zero for SHA-512, zero for SHA-256.
  * @param[in] a First seed fragment.
@@ -691,6 +703,7 @@ static noxtls_return_t slhdsa_mgf1(uint8_t use_sha512,
 }
 
 /**
+ * @internal
  * @brief Produce DRBG random bytes.
  * @param[out] out Output buffer.
  * @param[in] out_len Output length in bytes.
@@ -713,6 +726,7 @@ static noxtls_return_t slhdsa_random(uint8_t *out, uint32_t out_len)
 static const uint8_t g_slhdsa_zero_pad[SLHDSA_SHA512_BLOCK_LEN] = { 0U };
 
 /**
+ * @internal
  * @brief Whether a SHA-2 tweakable hash with this input length uses SHA-512.
  *
  * FIPS 205 sec. 11.2: category 1 uses SHA-256 for F, H and T_l; categories 3/5
@@ -728,6 +742,7 @@ static uint8_t slhdsa_sha2_uses_512(const slhdsa_params_t *p, uint32_t in_len)
 }
 
 /**
+ * @internal
  * @brief SLH-DSA PRF(PK.seed, SK.seed, ADRS).
  * @param[in] p Parameter metadata.
  * @param[in] pk_seed Public seed.
@@ -763,6 +778,7 @@ static noxtls_return_t slhdsa_shake_prf(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief SLH-DSA tweakable hash F / H / T_l over a contiguous input.
  * @param[in] p Parameter metadata.
  * @param[in] pk_seed Public seed.
@@ -808,6 +824,7 @@ static noxtls_return_t slhdsa_shake_thash(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief SLH-DSA message randomizer PRF_msg(SK.prf, opt_rand, M').
  * @param[in] p Parameter metadata.
  * @param[in] sk_prf Secret PRF key.
@@ -844,6 +861,7 @@ static noxtls_return_t slhdsa_prf_msg(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief SLH-DSA H_msg(R, PK.seed, PK.root, M').
  * @param[in] p Parameter metadata.
  * @param[in] r Message randomizer.
@@ -886,11 +904,11 @@ static noxtls_return_t slhdsa_h_msg(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Convert an n-byte string to WOTS+ base-16 chain lengths (with checksum).
  * @param[in] p Parameter metadata.
  * @param[in] msg n-byte input.
  * @param[out] out Output WOTS+ chain lengths.
- * @return void.
  */
 static void slhdsa_chain_lengths(const slhdsa_params_t *p, const uint8_t *msg, uint8_t out[SLHDSA_MAX_WOTS_LEN])
 {
@@ -903,7 +921,7 @@ static void slhdsa_chain_lengths(const slhdsa_params_t *p, const uint8_t *msg, u
         out[(2U * i) + 1U] = (uint8_t)(msg[i] & 0x0FU);
     }
     for(i = 0U; i < len1; i += 1U) {
-        csum += (SLHDSA_WOTS_W - 1U) - out[i];
+        csum += ((uint32_t)SLHDSA_WOTS_W - 1U) - (uint32_t)out[i];
     }
     /* FIPS 205 Alg. 7: base_2b(toByte(csum << 4, 2), 4, 3) == the three low
      * nibbles of the unshifted checksum (csum < 2^12). */
@@ -913,6 +931,7 @@ static void slhdsa_chain_lengths(const slhdsa_params_t *p, const uint8_t *msg, u
 }
 
 /**
+ * @internal
  * @brief Iterate a WOTS+ hash chain.
  * @param[in] p Parameter metadata.
  * @param[out] out Output chain value (may alias in).
@@ -977,6 +996,7 @@ static noxtls_return_t slhdsa_t_stream(const slhdsa_params_t *p,
                                        uint8_t *out);
 
 /**
+ * @internal
  * @brief Generate a WOTS+ public key (FIPS 205 Alg. 6).
  * @param[in] p Parameter metadata.
  * @param[out] pk Output n-byte compressed WOTS+ public key.
@@ -1002,6 +1022,7 @@ static noxtls_return_t slhdsa_wots_pkgen(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Generate a WOTS+ signature (FIPS 205 Alg. 7).
  * @param[in] p Parameter metadata.
  * @param[out] sig Output WOTS+ signature.
@@ -1052,6 +1073,7 @@ cleanup:
 }
 
 /**
+ * @internal
  * @brief Compute a WOTS+ public key from a signature (FIPS 205 Alg. 8).
  * @param[in] p Parameter metadata.
  * @param[out] pk Output n-byte compressed WOTS+ public key.
@@ -1082,6 +1104,7 @@ static noxtls_return_t slhdsa_wots_pk_from_sig(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Compute an XMSS subtree root xmss_node(start >> height, height) (FIPS 205 Alg. 9).
  * @param[in] p Parameter metadata.
  * @param[out] root Output root.
@@ -1105,7 +1128,7 @@ static noxtls_return_t slhdsa_xmss_treehash(const slhdsa_params_t *p,
     uint8_t pair[2U * SLHDSA_MAX_N];
     uint8_t node_adrs[SLHDSA_ADRS_LEN];
     uint32_t stack_len = 0U;
-    uint32_t leaf_count = (uint32_t)(1U << height);
+    uint32_t leaf_count = (uint32_t)1U << height;
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
@@ -1149,6 +1172,7 @@ static noxtls_return_t slhdsa_xmss_treehash(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Generate an XMSS signature (FIPS 205 Alg. 10).
  * @param[in] p Parameter metadata.
  * @param[out] sig Output XMSS signature (WOTS+ signature || AUTH).
@@ -1187,6 +1211,7 @@ static noxtls_return_t slhdsa_xmss_sign(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Compute an XMSS public key from a signature (FIPS 205 Alg. 11).
  * @param[in] p Parameter metadata.
  * @param[out] root Output root.
@@ -1240,11 +1265,11 @@ static noxtls_return_t slhdsa_xmss_pk_from_sig(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Decode FORS message bits into indices (FIPS 205 Alg. 4 base_2b, MSB first).
  * @param[in] p Parameter metadata.
  * @param[out] indices Output FORS indices.
  * @param[in] msg FORS message bytes.
- * @return void.
  */
 static void slhdsa_fors_indices(const slhdsa_params_t *p,
                                 uint32_t indices[SLHDSA_MAX_K],
@@ -1265,6 +1290,7 @@ static void slhdsa_fors_indices(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Generate a FORS secret-key element (FIPS 205 Alg. 14).
  * @param[in] p Parameter metadata.
  * @param[out] sk Output FORS secret key element.
@@ -1291,6 +1317,7 @@ static noxtls_return_t slhdsa_fors_skgen(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Compute a FORS subtree root fors_node(start >> height, height) (FIPS 205 Alg. 15).
  * @param[in] p Parameter metadata.
  * @param[out] root Output root.
@@ -1314,7 +1341,7 @@ static noxtls_return_t slhdsa_fors_treehash(const slhdsa_params_t *p,
     uint8_t pair[2U * SLHDSA_MAX_N];
     uint8_t node_adrs[SLHDSA_ADRS_LEN];
     uint32_t stack_len = 0U;
-    uint32_t leaf_count = (uint32_t)(1U << height);
+    uint32_t leaf_count = (uint32_t)1U << height;
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
@@ -1368,6 +1395,7 @@ cleanup:
 }
 
 /**
+ * @internal
  * @brief FORS tree i: write SK element and AUTH path (sign) and return the tree root.
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description (sig_out, indices, seeds, address).
@@ -1402,6 +1430,7 @@ static noxtls_return_t slhdsa_fors_sign_tree(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief FORS tree i: recompute the tree root from the signature (FIPS 205 Alg. 17 inner loop).
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description (sig_in, indices, PK.seed, address).
@@ -1446,6 +1475,7 @@ static noxtls_return_t slhdsa_fors_root_from_sig(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Produce the i-th n-byte input block of a streaming T_l hash.
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description.
@@ -1485,16 +1515,16 @@ static noxtls_return_t slhdsa_t_block(const slhdsa_params_t *p,
     slhdsa_adrs_set_type(chain_adrs, SLHDSA_ADRS_TYPE_WOTS_HASH);
     slhdsa_adrs_set_keypair(chain_adrs, slhdsa_adrs_get_keypair(job->adrs));
     slhdsa_adrs_set_chain(chain_adrs, i);
-    return slhdsa_chain(p, block, &job->sig_in[(i * p->n)], job->lengths[i],
-                        (SLHDSA_WOTS_W - 1U) - job->lengths[i], job->pk_seed, chain_adrs);
+    return slhdsa_chain(p, block, &job->sig_in[(i * p->n)], (uint32_t)job->lengths[i],
+                        ((uint32_t)SLHDSA_WOTS_W - 1U) - (uint32_t)job->lengths[i], job->pk_seed, chain_adrs);
 }
 
 /**
+ * @internal
  * @brief Build the T_l address (WOTS_PK or FORS_ROOTS) from a producer's base address.
  * @param[in] job Producer description.
  * @param[in] type Address type of the T_l call.
  * @param[out] t_adrs Output address.
- * @return void.
  */
 static void slhdsa_t_adrs(const slhdsa_t_job_t *job, uint32_t type, uint8_t t_adrs[SLHDSA_ADRS_LEN])
 {
@@ -1504,6 +1534,7 @@ static void slhdsa_t_adrs(const slhdsa_t_job_t *job, uint32_t type, uint8_t t_ad
 }
 
 /**
+ * @internal
  * @brief Streaming T_l with SHA-256 (category 1 SHA-2 sets).
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description.
@@ -1555,6 +1586,7 @@ static noxtls_return_t slhdsa_t_stream_sha256(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Streaming T_l with SHA-512 (category 3/5 SHA-2 sets).
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description.
@@ -1606,6 +1638,7 @@ static noxtls_return_t slhdsa_t_stream_sha512(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Streaming T_l with SHAKE256.
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description.
@@ -1652,6 +1685,7 @@ static noxtls_return_t slhdsa_t_stream_shake(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Streaming tweakable hash T_l over `count` produced n-byte blocks.
  * @param[in] p Parameter metadata.
  * @param[in] job Producer description.
@@ -1676,6 +1710,7 @@ static noxtls_return_t slhdsa_t_stream(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Generate a FORS signature and public key (FIPS 205 Alg. 16 + 17).
  * @param[in] p Parameter metadata.
  * @param[out] sig Output FORS signature.
@@ -1709,6 +1744,7 @@ static noxtls_return_t slhdsa_fors_sign(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Compute a FORS public key from a signature (FIPS 205 Alg. 17).
  * @param[in] p Parameter metadata.
  * @param[out] pk Output FORS public key.
@@ -1739,6 +1775,7 @@ static noxtls_return_t slhdsa_fors_pk_from_sig(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Generate the SLH-DSA hypertree public root.
  * @param[in] p Parameter metadata.
  * @param[out] root Output public root.
@@ -1760,6 +1797,7 @@ static noxtls_return_t slhdsa_ht_pkgen(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Sign with the SLH-DSA hypertree.
  * @param[in] p Parameter metadata.
  * @param[out] sig Output hypertree signature.
@@ -1803,13 +1841,14 @@ static noxtls_return_t slhdsa_ht_sign(const slhdsa_params_t *p,
         }
         noxtls_copy_u8(current_msg, sizeof(current_msg), root, (size_t)p->n);
         sig = &sig[xmss_sig_len];
-        idx_leaf = (uint32_t)(idx_tree & ((1U << p->hp) - 1U));
+        idx_leaf = (uint32_t)(idx_tree & (((uint64_t)1U << p->hp) - 1U));
         idx_tree >>= p->hp;
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @internal
  * @brief Verify a hypertree signature and compute its public root.
  * @param[in] p Parameter metadata.
  * @param[out] root Output public root.
@@ -1845,13 +1884,14 @@ static noxtls_return_t slhdsa_ht_verify(const slhdsa_params_t *p,
         }
         noxtls_copy_u8(current_msg, sizeof(current_msg), root, (size_t)p->n);
         sig = &sig[xmss_sig_len];
-        idx_leaf = (uint32_t)(idx_tree & ((1U << p->hp) - 1U));
+        idx_leaf = (uint32_t)(idx_tree & (((uint64_t)1U << p->hp) - 1U));
         idx_tree >>= p->hp;
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @internal
  * @brief Extract tree and leaf indices from H_msg digest.
  * @param[in] p Parameter metadata.
  * @param[in] digest H_msg output.
@@ -1877,7 +1917,7 @@ static uint32_t slhdsa_digest_indices(const slhdsa_params_t *p,
         *idx_tree &= tree_mask;
     }
     *idx_leaf = (uint32_t)slhdsa_load_be(&digest[fors_msg_bytes + tree_bytes], leaf_bytes);
-    leaf_mask = (1U << p->hp) - 1U;
+    leaf_mask = ((uint32_t)1U << p->hp) - 1U;
     *idx_leaf &= leaf_mask;
     return fors_msg_bytes;
 }
@@ -1949,6 +1989,7 @@ uint8_t noxtls_slhdsa_is_small(noxtls_slhdsa_param_t param)
 }
 
 /**
+ * @internal
  * @brief Describe M' for the internal (external == 0) or pure external interface.
  * @param[out] m Message descriptor.
  * @param[in] external Non-zero for pure slh_sign/slh_verify (M' = 0x00 || len(ctx) || ctx || M).
@@ -1982,6 +2023,7 @@ static noxtls_return_t slhdsa_msg_init(slhdsa_msg_t *m,
 }
 
 /**
+ * @internal
  * @brief FIPS 205 Alg. 18 slh_keygen_internal.
  * @param[in] p Parameter metadata.
  * @param[in] sk_seed SK.seed (n bytes).
@@ -2015,6 +2057,7 @@ static noxtls_return_t slhdsa_keygen_core(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief FIPS 205 Alg. 19 slh_sign_internal over M'.
  * @param[in] p Parameter metadata.
  * @param[in] secret_key Serialized secret key.
@@ -2075,6 +2118,7 @@ cleanup:
 }
 
 /**
+ * @internal
  * @brief FIPS 205 Alg. 20 slh_verify_internal over M'.
  * @param[in] p Parameter metadata.
  * @param[in] public_key Serialized public key.
@@ -2125,6 +2169,7 @@ static noxtls_return_t slhdsa_verify_core(const slhdsa_params_t *p,
 }
 
 /**
+ * @internal
  * @brief Validate common sign arguments and resolve parameters.
  * @param[in] param Parameter set.
  * @param[in] secret_key Secret key.
@@ -2162,6 +2207,7 @@ static noxtls_return_t slhdsa_sign_args(noxtls_slhdsa_param_t param,
 }
 
 /**
+ * @internal
  * @brief Validate common verify arguments and resolve parameters.
  * @param[in] param Parameter set.
  * @param[in] public_key Public key.

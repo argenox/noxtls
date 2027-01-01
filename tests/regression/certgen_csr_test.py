@@ -1,6 +1,6 @@
 """Check NoxTLS-generated PKCS#10 requests with an independent parser/verifier.
 
-Usage: python tests/regression/certgen_csr_test.py --certgen binary/certgen
+Usage: python tests/regression/certgen_csr_test.py --certgen build/binary/certgen
 Requires cryptography >= 46. Generated keys are temporary test keys only.
 """
 import argparse

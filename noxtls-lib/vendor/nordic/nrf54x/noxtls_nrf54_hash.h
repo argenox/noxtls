@@ -51,10 +51,11 @@ typedef enum {
 
 /** Hash module state (DMA descriptors and buffers; defined in noxtls_nrf54_hash.c). */
 typedef struct {
-    noxtls_nrf54_desc_t fetch[3];                         /**< Config word, state, message. */
-    noxtls_nrf54_desc_t push[1];                          /**< New state. */
+    noxtls_nrf54_desc_t fetch[4];                         /**< Config word, state/key, message, tail. */
+    noxtls_nrf54_desc_t push[2];                          /**< New state / digest (+ optional discard). */
     uint32_t cfg;                                         /**< Configuration word. */
-    uint8_t state[NOXTLS_NRF54_HASH_STATE_512];           /**< Chaining value (engine byte order). */
+    uint8_t state[NOXTLS_NRF54_SHA3_STATE_BYTES];         /**< Chaining value / Keccak state. */
+    uint8_t key_buf[NOXTLS_NRF54_HASH_BLOCK_512];         /**< HMAC key bounce buffer. */
     uint8_t bounce[NOXTLS_NRF54_CONFIG_BOUNCE_SIZE];      /**< Message bounce for data outside the DMA window. */
 } noxtls_nrf54_hash_t;
 
@@ -73,6 +74,62 @@ typedef struct {
  *         @p state is unchanged.
  */
 noxtls_return_t noxtls_nrf54_hash_blocks(noxtls_nrf54_sha_t alg, uint8_t *state, const uint8_t *data, uint32_t blocks);
+
+/**
+ * @brief One-shot hardware-padded SHA-224/256/384/512 digest on CRACEN BA413.
+ *
+ * @param[in]  algo_bits  NOXTLS_NRF54_HASH_ALGO_SHA224 / 256 / 384 / 512.
+ * @param[in]  digest_len Output digest bytes (28, 32, 48, or 64).
+ * @param[in]  data       Message bytes (may be NULL when @p len is 0).
+ * @param[in]  len        Message bytes.
+ * @param[out] digest     Receives the final digest.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED (use software), or error.
+ */
+noxtls_return_t noxtls_nrf54_hash_digest(uint32_t algo_bits, uint32_t digest_len, const uint8_t *data,
+                                         uint32_t len, uint8_t *digest);
+
+/**
+ * @brief One-shot hardware HMAC-SHA-224/256/384/512 on CRACEN BA413.
+ *
+ * @param[in]  algo_bits  NOXTLS_NRF54_HASH_ALGO_SHA224 / 256 / 384 / 512.
+ * @param[in]  block_len  Hash block size (64 or 128).
+ * @param[in]  digest_len Output MAC bytes (28, 32, 48, or 64).
+ * @param[in]  key        HMAC key.
+ * @param[in]  key_len    HMAC key bytes.
+ * @param[in]  data       Message bytes (may be NULL when @p data_len is 0).
+ * @param[in]  data_len   Message bytes.
+ * @param[out] mac        Receives the MAC.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED (use software), or error.
+ */
+noxtls_return_t noxtls_nrf54_hmac(uint32_t algo_bits, uint32_t block_len, uint32_t digest_len,
+                                  const uint8_t *key, uint32_t key_len, const uint8_t *data,
+                                  uint32_t data_len, uint8_t *mac);
+
+/**
+ * @brief Absorb whole rate-sized blocks into a 200-byte Keccak state on CRACEN BA418.
+ *
+ * @param[in]     mode       NOXTLS_NRF54_SHA3_MODE_224 / 256 / 384 / 512.
+ * @param[in]     rate       Sponge rate in bytes (144, 136, 104, or 72).
+ * @param[in,out] state      200-byte Keccak state (little-endian lane bytes).
+ * @param[in]     is_initial Non-zero when @p state is all zero (skips initial-state fetch).
+ * @param[in]     data       Whole rate-sized blocks.
+ * @param[in]     blocks     Number of rate-sized blocks.
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED (use software), or error.
+ */
+noxtls_return_t noxtls_nrf54_sha3_blocks(uint32_t mode, uint32_t rate, uint8_t *state, uint8_t is_initial,
+                                         const uint8_t *data, uint32_t blocks);
+
+/**
+ * @brief Permute a 200-byte Keccak-f[1600] state in place using CRACEN BA418.
+ *
+ * @param[in,out] state 200-byte Keccak state (little-endian lane bytes).
+ *
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NOT_SUPPORTED (use software), or error.
+ */
+noxtls_return_t noxtls_nrf54_keccak_permute(uint8_t *state);
 
 #ifdef __cplusplus
 }

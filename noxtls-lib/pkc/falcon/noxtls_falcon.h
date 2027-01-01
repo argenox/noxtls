@@ -179,6 +179,11 @@ uint32_t noxtls_falcon_verify_workspace_len(noxtls_falcon_param_t param);
  *            bytes, or `NULL` to allocate it internally with `NOXTLS_MALLOC`.
  *            The buffer is wiped before return.
  * @param[in] workspace_len Size of `workspace` in bytes (ignored when `workspace` is `NULL`).
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
  * @return As noxtls_falcon_keygen(); additionally `NOXTLS_RETURN_NOT_ENOUGH_MEMORY` when the
  *         internal allocation fails and `NOXTLS_RETURN_INVALID_BLOCK_SIZE` when `workspace_len`
  *         is too small.
@@ -197,6 +202,12 @@ noxtls_return_t noxtls_falcon_keygen_ex(noxtls_falcon_param_t param,
  * @param[in] workspace Scratch buffer of at least noxtls_falcon_sign_workspace_len()
  *            bytes, or `NULL` to allocate it internally.  Wiped before return.
  * @param[in] workspace_len Size of `workspace` in bytes.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return As noxtls_falcon_sign(); additionally `NOXTLS_RETURN_NOT_ENOUGH_MEMORY` /
  *         `NOXTLS_RETURN_INVALID_BLOCK_SIZE` for workspace problems.
  */
@@ -215,6 +226,12 @@ noxtls_return_t noxtls_falcon_sign_ex(noxtls_falcon_param_t param,
  * @param[in] workspace Scratch buffer of at least noxtls_falcon_verify_workspace_len()
  *            bytes, or `NULL` to allocate it internally.
  * @param[in] workspace_len Size of `workspace` in bytes.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return As noxtls_falcon_verify(); additionally `NOXTLS_RETURN_NOT_ENOUGH_MEMORY` /
  *         `NOXTLS_RETURN_INVALID_BLOCK_SIZE` for workspace problems.
  */

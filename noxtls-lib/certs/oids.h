@@ -14,7 +14,7 @@
 * CONTACT: info@argenox.com
 *
 *
-* File:    noxtls_oids.h
+* File:    oids.h
 * Summary: NoxTLS OIDS Definitions
 *
 *****************************************************************************/
@@ -36,10 +36,10 @@ NOXTLS_MSVC_WARNING_PUSH
 NOXTLS_MSVC_DISABLE_PADDING
 typedef struct oid_item_t
 {
-	uint32_t id;
-	/* Dir 1.1: OID label text; signedness of plain char is not relied upon. */
-	const uint8_t * name;
-	const struct oid_item_t * items;
+    uint32_t id;
+    /* Dir 1.1: OID label text; signedness of plain char is not relied upon. */
+    const uint8_t * name;
+    const struct oid_item_t * items;
 
 } oid_item_t;
 NOXTLS_MSVC_WARNING_POP
@@ -51,3 +51,5 @@ extern const oid_item_t base_oids[3];
 #endif
 
 #endif /* NOXTLS_OIDS_H_ */
+
+/** @} */

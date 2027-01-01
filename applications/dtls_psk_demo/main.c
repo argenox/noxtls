@@ -119,20 +119,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace
  *
  * @param[in] p The pointer to the workspace to free
- * @return void
  */
-static void app_workspace_free(void *p) 
-{ 
-    (void)p; 
+static void app_workspace_free(void *p)
+{
+    (void)p;
 }
 
 /**
+ * @internal
  * @brief Reset the workspace
  *
- * @return void
  */
 static void app_workspace_reset(void)
 {
@@ -156,8 +156,14 @@ static void app_workspace_reset(void)
 #define DTLS_PSK_KEY        "test-key-12345"
 #define DTLS_PSK_KEY_LEN    15
 
+/* The DTLS 1.2 demo runs a real handshake with a PSK build, or with certificate data linked. */
+#if NOXTLS_FEATURE_TLS12_PSK || defined(DTLS12_DEMO_USE_CERT_DATA)
+#define DTLS12_DEMO_FULL_HANDSHAKE 1
+#endif
+#define DTLS_PSK_DEMO_SUITE ((uint16_t)0xC0A8U) /* TLS_PSK_WITH_AES_128_CCM_8 */
+
 /* Server certificate for full DTLS 1.2 handshake (from data/certs when built with cert source) */
-#ifdef DTLS12_DEMO_USE_CERT_DATA
+#ifdef DTLS12_DEMO_FULL_HANDSHAKE
 extern unsigned char ______certs_server__server_der[];
 extern unsigned int ______certs_server__server_der_len;
 #endif
@@ -196,10 +202,10 @@ typedef struct
 #endif
 
 /**
+ * @internal
  * @brief Initialize the UDP buffer
- * 
+ *
  * @param[in] buf The UDP buffer to initialize
- * @return void
  */
 static void udp_buffer_init(udp_buffer_t *buf)
 {
@@ -209,6 +215,7 @@ static void udp_buffer_init(udp_buffer_t *buf)
 }
 
 /**
+ * @internal
  * @brief Append data to UDP buffer
  *
  * @param[in] buf The UDP buffer
@@ -218,19 +225,18 @@ static void udp_buffer_init(udp_buffer_t *buf)
  */
 static noxtls_return_t udp_buffer_append(udp_buffer_t *buf, const uint8_t *data, uint32_t len)
 {
-    if(buf == NULL || data == NULL)
-    {
+    if(buf == NULL || data == NULL) {
         return NOXTLS_RETURN_NULL;
     }
     
-    if(buf->capacity < buf->len + len)
-    {
+    if(buf->capacity < buf->len + len) {
         uint32_t new_capacity = (buf->len + len) * 2;
-        if(new_capacity < 4096) new_capacity = 4096;
+        if(new_capacity < 4096) {
+            new_capacity = 4096;
+        }
         
         uint8_t *new_data = (uint8_t*)noxtls_realloc(buf->data, new_capacity);
-        if(new_data == NULL)
-        {
+        if(new_data == NULL) {
             return NOXTLS_RETURN_FAILED;
         }
         buf->data = new_data;
@@ -243,6 +249,7 @@ static noxtls_return_t udp_buffer_append(udp_buffer_t *buf, const uint8_t *data,
 }
 
 /**
+ * @internal
  * @brief Read data from UDP buffer (reads entire datagram)
  *
  * @param[in] buf The UDP buffer
@@ -252,13 +259,11 @@ static noxtls_return_t udp_buffer_append(udp_buffer_t *buf, const uint8_t *data,
  */
 static int32_t udp_buffer_read(udp_buffer_t *buf, uint8_t *data, uint32_t len)
 {
-    if(buf == NULL || data == NULL)
-    {
+    if(buf == NULL || data == NULL) {
         return -1;
     }
     
-    if(buf->len == 0)
-    {
+    if(buf->len == 0) {
         return 0;  /* No data available */
     }
     
@@ -273,26 +278,25 @@ static int32_t udp_buffer_read(udp_buffer_t *buf, uint8_t *data, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Free UDP buffer
  *
  * @param[in] buf The UDP buffer to free
- * @return void
  */
 static void udp_buffer_free(udp_buffer_t *buf)
 {
-    if(buf && buf->data)
-    {
+    if(buf && buf->data) {
         noxtls_free(buf->data);
         buf->data = NULL;
     }
-    if(buf)
-    {
+    if(buf) {
         buf->len = 0;
         buf->capacity = 0;
     }
 }
 
 /**
+ * @internal
  * @brief Server send callback
  *
  * @param[in] user_data The user data
@@ -303,13 +307,11 @@ static void udp_buffer_free(udp_buffer_t *buf)
 static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32_t len)
 {
     udp_connection_t *conn = (udp_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
-    if(udp_buffer_append(&conn->server_to_client, data, len) != NOXTLS_RETURN_SUCCESS)
-    {
+    if(udp_buffer_append(&conn->server_to_client, data, len) != NOXTLS_RETURN_SUCCESS) {
         return -1;
     }
     
@@ -317,6 +319,7 @@ static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32
 }
 
 /**
+ * @internal
  * @brief Server receive callback
  *
  * @param[in] user_data The user data
@@ -327,8 +330,7 @@ static int32_t server_send_callback(void *user_data, const uint8_t *data, uint32
 static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len)
 {
     udp_connection_t *conn = (udp_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
@@ -336,6 +338,7 @@ static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len
 }
 
 /**
+ * @internal
  * @brief Client send callback
  *
  * @param[in] user_data The user data
@@ -346,13 +349,11 @@ static int32_t server_recv_callback(void *user_data, uint8_t *data, uint32_t len
 static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32_t len)
 {
     udp_connection_t *conn = (udp_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
-    if(udp_buffer_append(&conn->client_to_server, data, len) != NOXTLS_RETURN_SUCCESS)
-    {
+    if(udp_buffer_append(&conn->client_to_server, data, len) != NOXTLS_RETURN_SUCCESS) {
         return -1;
     }
     
@@ -360,6 +361,7 @@ static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32
 }
 
 /**
+ * @internal
  * @brief Client receive callback
  *
  * @param[in] user_data The user data
@@ -370,15 +372,14 @@ static int32_t client_send_callback(void *user_data, const uint8_t *data, uint32
 static int32_t client_recv_callback(void *user_data, uint8_t *data, uint32_t len)
 {
     udp_connection_t *conn = (udp_connection_t*)user_data;
-    if(conn == NULL || data == NULL)
-    {
+    if(conn == NULL || data == NULL) {
         return -1;
     }
     
     return udp_buffer_read(&conn->server_to_client, data, len);
 }
 
-#ifdef DTLS12_DEMO_USE_CERT_DATA
+#ifdef DTLS12_DEMO_FULL_HANDSHAKE
 /* User data for thread-safe full DTLS 1.2 callbacks */
 typedef struct
 {
@@ -387,6 +388,7 @@ typedef struct
 } ts_io_user_data_t;
 
 /**
+ * @internal
  * @brief Thread-safe client send: append to client_to_server, signal server
  *
  * @param[in] user_data The user data
@@ -421,6 +423,7 @@ static int32_t client_send_ts_callback(void *user_data, const uint8_t *data, uin
 }
 
 /**
+ * @internal
  * @brief Thread-safe client recv: wait for server_to_client, then read
  *
  * @param[in] user_data The user data
@@ -452,6 +455,7 @@ static int32_t client_recv_ts_callback(void *user_data, uint8_t *data, uint32_t 
 }
 
 /**
+ * @internal
  * @brief Thread-safe server send: append to server_to_client, signal client
  *
  * @param[in] user_data The user data
@@ -486,6 +490,7 @@ static int32_t server_send_ts_callback(void *user_data, const uint8_t *data, uin
 }
 
 /**
+ * @internal
  * @brief Thread-safe server recv: wait for client_to_server, then read
  *
  * @param[in] user_data The user data
@@ -517,6 +522,7 @@ static int32_t server_recv_ts_callback(void *user_data, uint8_t *data, uint32_t 
 }
 
 /**
+ * @internal
  * @brief Generate PSK key from identity (simplified - in real implementation, use proper key derivation)
  *
  * @param[in] identity The identity
@@ -526,16 +532,13 @@ static int32_t server_recv_ts_callback(void *user_data, uint8_t *data, uint32_t 
  */
 static noxtls_return_t dtls_psk_get_key(const uint8_t *identity, uint8_t *key, uint32_t *key_len)
 {
-    if(identity == NULL || key == NULL || key_len == NULL)
-    {
+    if(identity == NULL || key == NULL || key_len == NULL) {
         return NOXTLS_RETURN_NULL;
     }
     
     /* For demo: use fixed PSK key */
-    if(noxtls_u8_strcmp(identity, DTLS_PSK_IDENTITY) == 0)
-    {
-        if(*key_len < DTLS_PSK_KEY_LEN)
-        {
+    if(noxtls_u8_strcmp(identity, DTLS_PSK_IDENTITY) == 0) {
+        if(*key_len < DTLS_PSK_KEY_LEN) {
             return NOXTLS_RETURN_FAILED;
         }
         memcpy(key, DTLS_PSK_KEY, DTLS_PSK_KEY_LEN);
@@ -548,25 +551,31 @@ static noxtls_return_t dtls_psk_get_key(const uint8_t *identity, uint8_t *key, u
 #endif /* DTLS12_DEMO_USE_CERT_DATA */
 
 /**
+ * @internal
  * @brief Print hex data
  *
  * @param[in] data The data to print
  * @param[in] len The length of the data to print
- * @return void
  */
 static void print_hex(const uint8_t *data, uint32_t len)
 {
     uint32_t i;
-    for(i = 0; i < len; i++)
-    {
+    for(i = 0; i < len; i++) {
         printf("%02x", data[i]);
-        if(((i + 1) & 15) == 0) printf("\n");
-        else if((i + 1) % 8 == 0) printf(" ");
+        if(((i + 1) & 15) == 0) {
+            printf("\n");
+        }
+        else if((i + 1) % 8 == 0) {
+            printf(" ");
+        }
     }
-    if((len & 15) != 0) printf("\n");
+    if((len & 15) != 0) {
+        printf("\n");
+    }
 }
 
 /**
+ * @internal
  * @brief DTLS roundtrip record
  *
  * @param[in] sender The sender context
@@ -618,6 +627,7 @@ static noxtls_return_t dtls_roundtrip_record(dtls_context_t *sender,
 }
 
 /**
+ * @internal
  * @brief DTLS handshake exchange
  *
  * @param[in] client The client context
@@ -677,7 +687,7 @@ static noxtls_return_t dtls_handshake_exchange(dtls_context_t *client,
     return NOXTLS_RETURN_SUCCESS;
 }
 
-#ifdef DTLS12_DEMO_USE_CERT_DATA
+#ifdef DTLS12_DEMO_FULL_HANDSHAKE
 /**
  * @brief Full DTLS 1.2 handshake (ECDHE + server cert): client and server thread args
  *
@@ -735,7 +745,19 @@ static void *dtls12_client_thread_fn(void *arg)
         return NULL;
 #endif
     }
+#if NOXTLS_FEATURE_TLS12_PSK
+    {
+        static const uint16_t suite = DTLS_PSK_DEMO_SUITE;
+        noxtls_tls12_set_client_cipher_suites(&ctx, &suite, 1U);
+        rc = noxtls_tls12_set_psk(&ctx, (const uint8_t *)DTLS_PSK_IDENTITY, (uint16_t)(sizeof(DTLS_PSK_IDENTITY) - 1U),
+                                  (const uint8_t *)DTLS_PSK_KEY, (uint16_t)(sizeof(DTLS_PSK_KEY) - 1U));
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_tls12_connect(&ctx);
+    }
+#else
     rc = noxtls_tls12_connect(&ctx);
+#endif
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_tls12_context_free(&ctx);
         args->rc = rc;
@@ -811,8 +833,10 @@ static void *dtls12_server_thread_fn(void *arg)
 #else
         return NULL;
 #endif
+#if !NOXTLS_FEATURE_TLS12_PSK
     ctx.server_cert = ______certs_server__server_der;
     ctx.server_cert_len = ______certs_server__server_der_len;
+#endif
     rc = noxtls_tls_set_io_callbacks(&ctx.base.base, server_send_ts_callback, server_recv_ts_callback, &server_io);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_tls12_context_free(&ctx);
@@ -823,7 +847,15 @@ static void *dtls12_server_thread_fn(void *arg)
         return NULL;
 #endif
     }
+#if NOXTLS_FEATURE_TLS12_PSK
+    rc = noxtls_tls12_set_psk(&ctx, (const uint8_t *)DTLS_PSK_IDENTITY, (uint16_t)(sizeof(DTLS_PSK_IDENTITY) - 1U),
+                              (const uint8_t *)DTLS_PSK_KEY, (uint16_t)(sizeof(DTLS_PSK_KEY) - 1U));
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_tls12_accept(&ctx);
+    }
+#else
     rc = noxtls_tls12_accept(&ctx);
+#endif
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_tls12_context_free(&ctx);
         args->rc = rc;
@@ -833,7 +865,7 @@ static void *dtls12_server_thread_fn(void *arg)
         return NULL;
 #endif
     }
-    printf("[Server] DTLS 1.2 handshake complete (ClientHello, HelloVerifyRequest?, ServerHello, Certificate, ServerKeyExchange, ServerHelloDone, ClientKeyExchange, CCS, Finished, CCS, Finished).\n");
+    printf("[Server] DTLS 1.2 handshake complete.\n");
     recv_len = sizeof(recv_buf);
     rc = noxtls_tls12_recv(&ctx, recv_buf, &recv_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -859,6 +891,7 @@ static void *dtls12_server_thread_fn(void *arg)
 
 /* DTLS 1.2 Handshake Demo: full handshake when cert data available, else simplified */
 /**
+ * @internal
  * @brief DTLS 1.2 PSK handshake demo
  *
  * @param[in] network The network context
@@ -871,7 +904,7 @@ static noxtls_return_t dtls12_psk_handshake_demo(udp_connection_t *network)
     printf("DTLS 1.2 Handshake Demo\n");
     printf("========================================\n\n");
 
-#ifdef DTLS12_DEMO_USE_CERT_DATA
+#ifdef DTLS12_DEMO_FULL_HANDSHAKE
     {
         thread_safe_udp_t ts;
         dtls12_thread_args_t client_args = { &ts, NOXTLS_RETURN_FAILED };
@@ -893,10 +926,15 @@ static noxtls_return_t dtls12_psk_handshake_demo(udp_connection_t *network)
         udp_buffer_init(&ts.net.server_to_client);
         udp_buffer_init(&ts.net.client_to_server);
 
+#if NOXTLS_FEATURE_TLS12_PSK
+        printf("Running full DTLS 1.2 handshake (TLS_PSK_WITH_AES_128_CCM_8, identity %s).\n\n",
+               DTLS_PSK_IDENTITY);
+#else
         printf("Running full DTLS 1.2 handshake (ECDHE + server certificate):\n");
         printf("  ClientHello, (optional HelloVerifyRequest), ServerHello, Certificate,\n");
         printf("  Server Key Exchange, Server Hello Done, Client Key Exchange,\n");
         printf("  Change Cipher Spec, Finished (both sides), then encrypted app data.\n\n");
+#endif
 
 #if defined(_WIN32) || defined(_WIN64)
         th_server = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)dtls12_server_thread_fn, &server_args, 0, NULL);
@@ -1012,6 +1050,7 @@ static noxtls_return_t dtls12_psk_handshake_demo(udp_connection_t *network)
 
 /* DTLS 1.3 PSK Handshake Demo. prefer_chacha20: 0 = prefer AES-GCM, 1 = prefer ChaCha20-Poly1305 (for full handshake use noxtls_tls13_set_prefer_chacha20). */
 /**
+ * @internal
  * @brief DTLS 1.3 PSK handshake demo
  *
  * @param[in] network The network context
@@ -1030,7 +1069,7 @@ static noxtls_return_t dtls13_psk_handshake_demo(udp_connection_t *network, int 
     printf("  - PSK can be used for 0-RTT data\n");
     printf("  - Simplified handshake with fewer messages\n");
     printf("  - Always uses AEAD encryption (ChaCha20-Poly1305 or AES-GCM)\n");
-    printf("  - No Change Cipher Spec noxtls_message\n");
+    printf("  - No Change Cipher Spec message\n");
     printf("  - Handshake messages encrypted after Server Hello\n\n");
     
     printf("PSK Configuration:\n");
@@ -1051,7 +1090,7 @@ static noxtls_return_t dtls13_psk_handshake_demo(udp_connection_t *network, int 
     noxtls_tls_set_io_callbacks(&server_ctx.base, server_send_callback, server_recv_callback, network);
 
     printf("[Client] Sending Client Hello (DTLS 1.3)...\n");
-    printf("  Handshake noxtls_message would include:\n");
+    printf("  Handshake message would include:\n");
     printf("    - Supported Versions extension (DTLS 1.3)\n");
     printf("    - PSK Key Exchange Modes extension\n");
     printf("    - Pre-Shared Key extension (PSK identity)\n");
@@ -1083,7 +1122,7 @@ static noxtls_return_t dtls13_psk_handshake_demo(udp_connection_t *network, int 
     printf("\nDTLS 1.3 Handshake completed (simplified demo)\n");
     printf("In a full DTLS 1.3 implementation, this would continue with:\n");
     printf("  - Encrypted Extensions (encrypted after Server Hello)\n");
-    printf("  - Finished noxtls_message (encrypted, includes handshake hash)\n");
+    printf("  - Finished message (encrypted, includes handshake hash)\n");
     printf("  - Application Data (can use 0-RTT if PSK is available)\n");
     printf("  - All messages after Server Hello are encrypted with AEAD\n\n");
     
@@ -1112,7 +1151,7 @@ int main(int argc, char **argv)
     printf("Supports DTLS 1.2 and DTLS 1.3\n");
     printf("========================================\n\n");
 
-    /* Parse command line arguments: [--chacha|--aes] [1.2|1.3] */
+    /* Parse command line arguments: [--chacha|--aes] [1.2|1.3] [-h|--help] */
     for(int i = 1; i < argc; i++) {
         if(noxtls_u8_strcmp(argv[i], "--chacha") == 0) {
             prefer_chacha20 = 1;
@@ -1122,13 +1161,25 @@ int main(int argc, char **argv)
             demo_version = 1;
         } else if(noxtls_u8_strcmp(argv[i], "1.3") == 0 || noxtls_u8_strcmp(argv[i], "13") == 0) {
             demo_version = 2;
-        } else {
+        } else if(noxtls_u8_strcmp(argv[i], "-h") == 0 || noxtls_u8_strcmp(argv[i], "--help") == 0) {
             printf("Usage: %s [--chacha|--aes] [1.2|1.3]\n", argv[0]);
-            printf("  --chacha     Prefer ChaCha20-Poly1305 for TLS/DTLS 1.3 (call noxtls_tls13_set_prefer_chacha20(ctx,1) before handshake)\n");
-            printf("  --aes       Prefer AES-GCM for TLS/DTLS 1.3 (default)\n");
-            printf("  No argument: Run both DTLS 1.2 and DTLS 1.3 demos\n");
+            printf("  --chacha     Prefer ChaCha20-Poly1305 for DTLS 1.3 (call noxtls_tls13_set_prefer_chacha20(ctx,1) before handshake)\n");
+            printf("  --aes        Prefer AES-GCM for DTLS 1.3 (default)\n");
+            printf("  No argument: Run both DTLS 1.2 and DTLS 1.3 demos (interactive pause between demos)\n");
             printf("  1.2 or 12:   Run DTLS 1.2 demo only\n");
-            printf("  1.3 or 13:   Run DTLS 1.3 demo only\n\n");
+            printf("  1.3 or 13:   Run DTLS 1.3 demo only\n");
+            printf("  -h, --help:  Show this help message and exit\n\n");
+            return 0;
+        } else {
+            printf("ERROR: Unknown argument '%s'\n", argv[i]);
+            printf("Usage: %s [--chacha|--aes] [1.2|1.3]\n", argv[0]);
+            printf("  --chacha     Prefer ChaCha20-Poly1305 for DTLS 1.3 (call noxtls_tls13_set_prefer_chacha20(ctx,1) before handshake)\n");
+            printf("  --aes        Prefer AES-GCM for DTLS 1.3 (default)\n");
+            printf("  No argument: Run both DTLS 1.2 and DTLS 1.3 demos (interactive pause between demos)\n");
+            printf("  1.2 or 12:   Run DTLS 1.2 demo only\n");
+            printf("  1.3 or 13:   Run DTLS 1.3 demo only\n");
+            printf("  -h, --help:  Show this help message and exit\n\n");
+            return 1;
         }
     }
     
@@ -1138,17 +1189,14 @@ int main(int argc, char **argv)
     
     do {
         /* Run DTLS 1.2 PSK handshake demo */
-        if(demo_version == 0 || demo_version == 1)
-        {
+        if(demo_version == 0 || demo_version == 1) {
             rc = dtls12_psk_handshake_demo(&network);
-            if(rc != NOXTLS_RETURN_SUCCESS)
-            {
+            if(rc != NOXTLS_RETURN_SUCCESS) {
                 printf("ERROR: DTLS 1.2 handshake demo failed: %d\n", rc);
                 break;
             }
             
-            if(demo_version == 0)
-            {
+            if(demo_version == 0) {
                 printf("\n");
                 printf("========================================\n");
                 printf("Press Enter to continue to DTLS 1.3 demo...\n");
@@ -1159,8 +1207,7 @@ int main(int argc, char **argv)
         }
         
         /* Run DTLS 1.3 PSK handshake demo */
-        if(demo_version == 0 || demo_version == 2)
-        {
+        if(demo_version == 0 || demo_version == 2) {
             /* Reinitialize buffers for second demo */
             udp_buffer_free(&network.server_to_client);
             udp_buffer_free(&network.client_to_server);
@@ -1168,8 +1215,7 @@ int main(int argc, char **argv)
             udp_buffer_init(&network.client_to_server);
             
             rc = dtls13_psk_handshake_demo(&network, prefer_chacha20);
-            if(rc != NOXTLS_RETURN_SUCCESS)
-            {
+            if(rc != NOXTLS_RETURN_SUCCESS) {
                 printf("ERROR: DTLS 1.3 handshake demo failed: %d\n", rc);
                 break;
             }

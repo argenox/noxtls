@@ -1,52 +1,33 @@
 ---
 sidebar_position: 2
 title: Base64 utility
-description: "NoxTLS Base64 utility sample application: build, usage, and command-line options."
+description: "NoxTLS streaming Base64 / Base64url encode and decode utility (`noxtls-base64` / `noxtls base64`)."
 ---
 
 # Base64 utility
 
-Base64 encode/decode command-line utility.
-
-Encode strings or hex to Base64, or decode Base64 to hex.
-Parameters: one switch (-s, -x, -d, -D) then input as needed.
-Options:
-  -s    Encode string to Base64
-  -x    Encode hex to Base64
-  -d    Decode Base64 to hex (lowercase)
-  -D    Decode Base64 to hex (uppercase)
-  -v    Version
-  -h    Help
-
-Command-line tool for Base64 encoding and decoding using the NoxTLS library.
+Streaming Base64 and RFC 4648 Base64url encoder/decoder (`noxtls-base64`, also embedded as `noxtls base64`).
 
 ## Building
 
-Built as part of the main project when `BUILD_APPLICATIONS` is ON:
-
-```bash
-cmake -B build
-cmake --build build
-# Executable: binary/noxtls-base64 (noxtls-base64.exe on Windows)
-```
+Built as part of the main project when `BUILD_APPLICATIONS=ON` (default). Output binary: `./build/binary/noxtls-base64` (Make/Ninja) or `.\build\binary\Release\noxtls-base64.exe` (Windows Visual Studio).
 
 ## Usage
 
-- **Encode string to Base64:** `base64 -s "Hello World"`
-- **Encode hex to Base64:** `base64 -x <hex_string>`
-- **Decode Base64:** `base64 -d` or `base64 -D` (decode to hex)
-- **Help:** `base64 -h`
-- **Version:** `base64 -v`
-
-See the source and Doxygen comments for full option details.
+- `-e` - Encode (default)
+- `-d` - Decode
+- `-in <file>` / `-f <file>` - Read input from file (defaults to stdin when no positional input is given)
+- `-out <file>` / `-o <file>` - Write output to file (defaults to stdout)
+- `-A` - Single-line output (disable 64-character line wrapping)
+- `-url` - Use RFC 4648 Base64url alphabet
+- `-s <text>` / `-x <hex>` - Legacy inline string / hex encode switches
+- `-h` / `--help`, `-v` / `--version`
 
 ## Examples
 
-Encode a string:
-  base64 -s "Hello World"
-Encode hex to Base64:
-  base64 -x 48656c6c6f
-Decode Base64:
-  base64 -d SGVsbG8=
-  base64 -h
-
+```bash
+printf "hello" | ./build/binary/noxtls-base64 -A
+printf "aGVsbG8=" | ./build/binary/noxtls-base64 -d
+./build/binary/noxtls-base64 -e -in firmware.bin -out firmware.b64
+./build/binary/noxtls-base64 -d -in firmware.b64 -out firmware.bin
+```

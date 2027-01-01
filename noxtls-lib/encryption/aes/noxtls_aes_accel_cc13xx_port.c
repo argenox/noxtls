@@ -121,7 +121,9 @@ noxtls_return_t noxtls_aes_gcm_encrypt_accel_port(const uint8_t *key,
     uint8_t *ciphertext, uint8_t tag[16])
 {
     const uint32_t length = cc13xx_key_length(type);
-    if (length == 0U) { return NOXTLS_RETURN_INVALID_KEY_SIZE; }
+    if (length == 0U) {
+        return NOXTLS_RETURN_INVALID_KEY_SIZE;
+    }
 
     const noxtls_cc13xx_gcm_request_t request = {key, length, nonce, aad, aad_len,
         plaintext, ciphertext, plaintext_len, tag, NULL, false};
@@ -135,14 +137,27 @@ noxtls_return_t noxtls_aes_gcm_decrypt_accel_port(const uint8_t *key,
     const uint8_t tag[16], uint8_t *plaintext)
 {
     const uint32_t length = cc13xx_key_length(type);
-    if (length == 0U) { return NOXTLS_RETURN_INVALID_KEY_SIZE; }
+    if (length == 0U) {
+        return NOXTLS_RETURN_INVALID_KEY_SIZE;
+    }
 
     const noxtls_cc13xx_gcm_request_t request = {key, length, nonce, aad, aad_len,
         ciphertext, plaintext, ciphertext_len, NULL, tag, true};
     return noxtls_cc13xx_aes_gcm(&request);
 }
 
-/** @copydoc noxtls_aes_mode_accel_port */
+/**
+ * @brief CC13xx port stub for hardware-accelerated AES modes (unsupported).
+ * @param mode AES mode identifier.
+ * @param decrypt Non-zero for decryption, zero for encryption.
+ * @param key Pointer to the key bytes.
+ * @param type AES key size selector.
+ * @param iv Pointer to the initialization vector.
+ * @param input Pointer to the input buffer.
+ * @param len Input length in bytes.
+ * @param output Pointer to the output buffer.
+ * @return NOXTLS_RETURN_NOT_SUPPORTED.
+ */
 noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode, uint8_t decrypt,
     const uint8_t *key, noxtls_aes_type_t type, const uint8_t *iv,
     const uint8_t *input, uint32_t len, uint8_t *output)
@@ -152,7 +167,21 @@ noxtls_return_t noxtls_aes_mode_accel_port(noxtls_aes_accel_mode_t mode, uint8_t
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
-/** @copydoc noxtls_aes_ccm_encrypt_accel_port */
+/**
+ * @brief CC13xx port implementation for hardware-accelerated AES-CCM encryption.
+ * @param key Pointer to the key bytes.
+ * @param type AES key size selector.
+ * @param nonce Pointer to the nonce bytes.
+ * @param nonce_len Nonce length in bytes.
+ * @param aad Pointer to additional authenticated data.
+ * @param aad_len Length of additional authenticated data in bytes.
+ * @param plaintext Pointer to the plaintext buffer.
+ * @param plaintext_len Length of plaintext in bytes.
+ * @param ciphertext Pointer to the output ciphertext buffer.
+ * @param tag Pointer to the output authentication tag buffer.
+ * @param tag_len Length of the authentication tag in bytes.
+ * @return Status code from the CC13xx AES-CCM driver.
+ */
 noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
     const uint8_t *nonce, uint32_t nonce_len, const uint8_t *aad, uint32_t aad_len,
     const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint8_t *tag, uint32_t tag_len)
@@ -162,7 +191,21 @@ noxtls_return_t noxtls_aes_ccm_encrypt_accel_port(const uint8_t *key, noxtls_aes
     return noxtls_cc13xx_aes_ccm(&request);
 }
 
-/** @copydoc noxtls_aes_ccm_decrypt_accel_port */
+/**
+ * @brief CC13xx port implementation for hardware-accelerated AES-CCM decryption.
+ * @param key Pointer to the key bytes.
+ * @param type AES key size selector.
+ * @param nonce Pointer to the nonce bytes.
+ * @param nonce_len Nonce length in bytes.
+ * @param aad Pointer to additional authenticated data.
+ * @param aad_len Length of additional authenticated data in bytes.
+ * @param ciphertext Pointer to the ciphertext buffer.
+ * @param ciphertext_len Length of ciphertext in bytes.
+ * @param tag Pointer to the expected authentication tag buffer.
+ * @param tag_len Length of the authentication tag in bytes.
+ * @param plaintext Pointer to the output plaintext buffer.
+ * @return Status code from the CC13xx AES-CCM driver.
+ */
 noxtls_return_t noxtls_aes_ccm_decrypt_accel_port(const uint8_t *key, noxtls_aes_type_t type,
     const uint8_t *nonce, uint32_t nonce_len, const uint8_t *aad, uint32_t aad_len,
     const uint8_t *ciphertext, uint32_t ciphertext_len, const uint8_t *tag, uint32_t tag_len,

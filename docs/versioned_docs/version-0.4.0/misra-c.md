@@ -35,7 +35,7 @@ NoxTLS 0.3.0 was the first release built against MISRA C:2025, and later release
 
 ### 0.3.15 (CodeNox scan)
 
-From 0.3.15 on, MISRA C:2025 analysis is part of the regular checks. `scripts/misra/run_codenox.py` runs the CodeNox analyzer over every library source in an Arm Cortex-M4 build (arm-gnu 14.2, `-std=gnu99`, all post-quantum features enabled, 119 translation units). Each `noxtls-oem` release package includes the resulting report. See `misra/README.md` in the repository.
+From 0.3.15 on, MISRA C:2025 analysis is part of the regular checks. `scripts/misra/run_codenox.py` runs the CodeNox analyzer over every library source in an Arm Cortex-M4 build (arm-gnu 14.2, `-std=gnu99`, all post-quantum features enabled, 119 translation units). Each commercial release package includes the resulting report. See `misra/README.md` in the repository.
 
 | Category | Findings | Of which inconclusive |
 |---|---:|---:|

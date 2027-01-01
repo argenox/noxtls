@@ -279,12 +279,18 @@ static int t_key_update_flood(void)
 /* ---- Ticket binding, suite allowlist and store clear ------------------------------------ */
 
 /** Full handshake under cfg that leaves a resumption ticket in *session. */
+/** 0-RTT opt-in of the server that issues the next ticket_connection() ticket (0 = none). */
+static uint32_t s_issuer_early_data = 0U;
+
 static int ticket_connection(const lb_cfg_t *cfg, noxtls_tls13_session_t *session)
 {
     static const uint8_t msg[] = "ticket please";
     lb_pair_t pair;
 
     LB_RUN(lb_pair_init(&pair, cfg));
+    if(s_issuer_early_data != 0U) {
+        LB_CHECK_OK(noxtls_tls13_set_max_early_data_size(pair.server.t13, s_issuer_early_data));
+    }
     LB_CHECK_EQ(lb_pair_handshake(&pair), 0);
     LB_RUN(lb_transfer(&pair, 0, msg, sizeof(msg), TLS_MAX_RECORD_SIZE, sizeof(msg)));
     LB_CHECK(lb_field_tls13_ticket_stored(pair.client.t13) != 0);
@@ -653,9 +659,31 @@ static int t_r2_early_data_optin_and_replay(void)
     noxtls_tls13_psk_ticket_store_clear();
     LB_RUN(lb_trust_ec_root());
 
-    /* 1. Issue ticket and attempt 0-RTT WITHOUT server opt-in -> must reject 0-RTT. */
+    /* 1a. Ticket issued without early_data (RFC 8446 4.2.10): client MUST NOT offer early_data. */
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     LB_RUN(ticket_connection(&cfg, &session));
+    LB_CHECK_EQ(session.max_early_data_size, 0U);
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    cfg.tls13_session = &session;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    rc = lb_end_step(&pair.client);
+    LB_CHECK((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE));
+    LB_CHECK(noxtls_tls13_send_early_data(pair.client.t13, early, sizeof(early)) != NOXTLS_RETURN_SUCCESS);
+    (void)lb_end_flush(&pair.client);
+    pair.client.last_rc = NOXTLS_RETURN_SUCCESS;
+    LB_CHECK_EQ(lb_pair_handshake(&pair), 0);
+    LB_CHECK_EQ(lb_field_tls13_early_accepted(pair.client.t13), 0);
+    LB_CHECK_EQ(pair.server.t13->client_offered_early_data, 0U);
+    LB_CHECK_EQ(pair.server.t13->early_data_accepted, 0U);
+    LB_RUN(small_exchange(&pair));
+    lb_pair_free(&pair);
+
+    /* 1b. Issue 0-RTT ticket and attempt 0-RTT WITHOUT resuming server opt-in -> must reject 0-RTT. */
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    s_issuer_early_data = 16384U;
+    LB_RUN(ticket_connection(&cfg, &session));
+    s_issuer_early_data = 0U;
 
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
@@ -673,7 +701,9 @@ static int t_r2_early_data_optin_and_replay(void)
 
     /* 2. Issue fresh ticket, opt in on server -> first 0-RTT succeeds; exact replay MUST fail 0-RTT & PSK. */
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    s_issuer_early_data = 16384U;
     LB_RUN(ticket_connection(&cfg, &session));
+    s_issuer_early_data = 0U;
 
     lb_cfg_default(&cfg, LB_PROTO_TLS13);
     cfg.tls13_session = &session;
@@ -747,7 +777,7 @@ static int t_r2_plaintext_alert_and_empty_records(void)
         tls_record_t rec;
         memset(&rec, 0, sizeof(rec));
         rc = noxtls_tls_recv_record(&pair.server.t13->base.base, &rec);
-        LB_CHECK((rc == NOXTLS_RETURN_BAD_DATA) || (rc == NOXTLS_RETURN_FAILED));
+        LB_CHECK_EQ(rc, NOXTLS_RETURN_TLS_EMPTY_HANDSHAKE_RECORD);
     }
     LB_RUN(r2_send_raw_record(&pair, 0, TLS_RECORD_ALERT, TLS_VERSION_1_2, NULL, 0U));
     {
@@ -818,6 +848,421 @@ static int t_r2_nst_role_and_validation(void)
 
     lb_trust_clear();
     return lb_expect_no_leak(base, "r2 NST role & validation");
+}
+
+/* ---- #283: an extension in a message RFC 8446 4.2 does not list it for ----------------------- */
+
+/* Encrypt handshake message @p msg under @p from's write keys and queue it for the peer. */
+static int ext_send_forged(lb_pair_t *pair, tls13_context_t *from, int from_server, const uint8_t *msg,
+                           uint32_t len)
+{
+    static uint8_t inner[2048];
+    static uint8_t sealed[2100];
+    uint32_t sealed_len = sizeof(sealed);
+
+    LB_CHECK(len < sizeof(inner));
+    memcpy(inner, msg, len);
+    inner[len] = TLS_RECORD_HANDSHAKE;
+    LB_CHECK_OK(noxtls_tls13_encrypt_record(from, TLS_RECORD_APPLICATION_DATA, inner, len + 1U, sealed,
+                                            &sealed_len));
+    LB_RUN(r2_send_raw_record(pair, from_server, TLS_RECORD_APPLICATION_DATA, TLS_VERSION_1_2, sealed, sealed_len));
+    return 0;
+}
+
+static int ext_expect_alert(lb_end_t *end, noxtls_return_t rc, uint8_t expected, const char *what)
+{
+    noxtls_tls_alert_info_t alert;
+
+    memset(&alert, 0, sizeof(alert));
+    (void)noxtls_tls_get_last_alert_sent(lb_end_base(end), &alert);
+    if((rc == NOXTLS_RETURN_SUCCESS) || (rc == NOXTLS_RETURN_WANT_READ) || (alert.valid == 0U) ||
+       (alert.description != expected)) {
+        lb_log("%s: rc %d, alert %u (valid %u)", what, (int)rc, (unsigned)alert.description, (unsigned)alert.valid);
+        return 1;
+    }
+    return 0;
+}
+
+static int ext_expect_illegal(lb_end_t *end, noxtls_return_t rc, const char *what)
+{
+    return ext_expect_alert(end, rc, TLS_ALERT_ILLEGAL_PARAMETER, what);
+}
+
+/* oid_filters appended to a genuine ClientHello. */
+static int ext_client_hello(void)
+{
+    static uint8_t hello[4096];
+    static const uint8_t oid_filters[6] = { 0x00U, 0x30U, 0x00U, 0x02U, 0x00U, 0x00U };
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    uint32_t off;
+    uint32_t ext_at;
+    uint32_t len;
+    uint32_t n;
+    int result;
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    (void)lb_end_step(&pair.client);
+    (void)lb_end_flush(&pair.client);
+    len = (uint32_t)lb_io_recv(&pair.link->server_port, hello, sizeof(hello) - sizeof(oid_filters));
+    off = 5U + 4U + 2U + 32U;
+    off += 1U + hello[off];
+    off += 2U + (((uint32_t)hello[off] << 8U) | hello[off + 1U]);
+    off += 1U + hello[off];
+    ext_at = off;
+    LB_CHECK((off + 2U) < len);
+    LB_CHECK_EQ(5U + (((uint32_t)hello[3] << 8U) | hello[4]), len); /* one record, nothing after */
+    memcpy(&hello[len], oid_filters, sizeof(oid_filters));
+    len += (uint32_t)sizeof(oid_filters);
+    n = len - 5U;
+    hello[3] = (uint8_t)(n >> 8U);
+    hello[4] = (uint8_t)n;
+    n -= 4U;
+    hello[7] = (uint8_t)(n >> 8U);
+    hello[8] = (uint8_t)n;
+    n = len - ext_at - 2U;
+    hello[ext_at] = (uint8_t)(n >> 8U);
+    hello[ext_at + 1U] = (uint8_t)n;
+    LB_CHECK_EQ(lb_io_send(&pair.link->client_port, hello, len), (int32_t)len);
+    result = ext_expect_illegal(&pair.server, lb_end_step(&pair.server), "ClientHello");
+    lb_pair_free(&pair);
+    return result;
+}
+
+/* Lets the server's first protected record (EncryptedExtensions) out, keeping the keys that
+ * sealed it, and discards the rest of the flight. */
+static struct
+{
+    const tls13_context_t *server;
+    uint32_t protected_records;
+    uint8_t key[sizeof(((tls13_context_t *)0)->server_write_key)];
+    uint8_t iv[sizeof(((tls13_context_t *)0)->server_write_iv)];
+} s_ext;
+
+static int32_t ext_server_send(void *user, const uint8_t *data, uint32_t len)
+{
+    if((len > 0U) && (data[0] == TLS_RECORD_APPLICATION_DATA)) {
+        s_ext.protected_records++;
+        if(s_ext.protected_records == 1U) {
+            memcpy(s_ext.key, s_ext.server->server_write_key, sizeof(s_ext.key));
+            memcpy(s_ext.iv, s_ext.server->server_write_iv, sizeof(s_ext.iv));
+        }
+    }
+    if(s_ext.protected_records > 1U) {
+        return (int32_t)len;
+    }
+    return lb_io_send(user, data, len);
+}
+
+/* The server answers the ClientHello up to EncryptedExtensions, then sends @p msg. */
+static int ext_from_server_alert(const uint8_t *msg, uint32_t len, uint8_t expected, const char *what)
+{
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc = NOXTLS_RETURN_WANT_READ;
+    uint32_t i;
+    int result;
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    (void)lb_end_step(&pair.client);
+    (void)lb_end_flush(&pair.client);
+    memset(&s_ext, 0, sizeof(s_ext));
+    s_ext.server = pair.server.t13;
+    LB_CHECK_OK(noxtls_tls_set_io_callbacks(&pair.server.t13->base.base, ext_server_send, lb_io_recv,
+                                            &pair.link->server_port));
+    LB_CHECK_EQ(noxtls_tls13_accept(pair.server.t13), NOXTLS_RETURN_WANT_READ);
+    memcpy(pair.server.t13->server_write_key, s_ext.key, sizeof(s_ext.key));
+    memcpy(pair.server.t13->server_write_iv, s_ext.iv, sizeof(s_ext.iv));
+    pair.server.t13->server_seq_num = 1U; /* what follows EncryptedExtensions */
+    LB_RUN(ext_send_forged(&pair, pair.server.t13, 1, msg, len));
+    for(i = 0U; (i < 8U) && (rc == NOXTLS_RETURN_WANT_READ); i++) {
+        rc = lb_end_step(&pair.client);
+    }
+    result = ext_expect_alert(&pair.client, rc, expected, what);
+    lb_pair_free(&pair);
+    return result;
+}
+
+static int ext_from_server(const uint8_t *msg, uint32_t len, const char *what)
+{
+    return ext_from_server_alert(msg, len, TLS_ALERT_ILLEGAL_PARAMETER, what);
+}
+
+/* A Certificate message with @p leaf whose entry carries an empty extension of type @p type. */
+static uint32_t ext_certificate_list(uint8_t *out, const uint8_t *leaf, uint32_t leaf_len,
+                                     const uint16_t *types, uint32_t count)
+{
+    const uint32_t list = 3U + leaf_len + 2U + (count * 4U);
+    const uint32_t body = 1U + 3U + list;
+    uint32_t n = 0U;
+
+    out[n++] = TLS_HANDSHAKE_CERTIFICATE;
+    out[n++] = 0U;
+    out[n++] = (uint8_t)(body >> 8U);
+    out[n++] = (uint8_t)body;
+    out[n++] = 0U; /* certificate_request_context */
+    out[n++] = 0U;
+    out[n++] = (uint8_t)(list >> 8U);
+    out[n++] = (uint8_t)list;
+    out[n++] = 0U;
+    out[n++] = (uint8_t)(leaf_len >> 8U);
+    out[n++] = (uint8_t)leaf_len;
+    memcpy(&out[n], leaf, leaf_len);
+    n += leaf_len;
+    out[n++] = 0U;
+    out[n++] = (uint8_t)(count * 4U);
+    for(uint32_t i = 0U; i < count; i++) {
+        out[n++] = (uint8_t)(types[i] >> 8U);
+        out[n++] = (uint8_t)types[i];
+        out[n++] = 0U;
+        out[n++] = 0U;
+    }
+    return n;
+}
+
+static uint32_t ext_certificate(uint8_t *out, const uint8_t *leaf, uint32_t leaf_len, uint16_t type)
+{
+    return ext_certificate_list(out, leaf, leaf_len, &type, 1U);
+}
+
+/* The client reads the server flight by hand and answers with a forged Certificate. */
+static int ext_from_client_alert(uint16_t type, uint8_t expected)
+{
+    static uint8_t msg[1500];
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    tls13_context_t *c;
+    noxtls_return_t rc;
+    uint32_t len;
+    int result;
+
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    cfg.client_auth = 2;
+    cfg.client_cert = LB_AUTH_ECDSA;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    c = pair.client.t13;
+    (void)lb_end_step(&pair.client);
+    (void)lb_end_flush(&pair.client);
+    (void)lb_end_step(&pair.server);
+    (void)lb_end_flush(&pair.server);
+    LB_CHECK_OK(noxtls_tls13_recv_server_hello(c));
+    LB_CHECK_OK(noxtls_tls13_recv_encrypted_extensions(c));
+    LB_CHECK_OK(noxtls_tls13_recv_certificate_request(c));
+    LB_CHECK_OK(noxtls_tls13_recv_certificate(c));
+    LB_CHECK_OK(noxtls_tls13_recv_certificate_verify(c));
+    LB_CHECK_OK(noxtls_tls13_recv_finished(c));
+    len = ext_certificate(msg, lb_ec_client_cert, lb_ec_client_cert_len, type);
+    LB_RUN(ext_send_forged(&pair, c, 0, msg, len));
+    rc = lb_end_step(&pair.server);
+    result = ext_expect_alert(&pair.server, rc, expected, "client Certificate");
+    lb_pair_free(&pair);
+    return result;
+}
+
+static int ext_from_client(void)
+{
+    return ext_from_client_alert(TLS_EXTENSION_KEY_SHARE, TLS_ALERT_ILLEGAL_PARAMETER);
+}
+
+/* A NewSessionTicket carrying one extension of type @p type; @p refused: the client must abort. */
+static int ext_new_session_ticket(uint16_t type, int refused)
+{
+    uint8_t nst[] = { TLS_HANDSHAKE_NEW_SESSION_TICKET, 0U, 0U, 21U, 0U, 0U, 0U, 60U, 0U, 0U, 0U, 0U, 0U,
+                      0U, 4U, 0xAAU, 0xBBU, 0xCCU, 0xDDU, 0U, 4U, 0U, 0U, 0U, 0U };
+    uint8_t rx[32];
+    uint32_t rx_len = sizeof(rx);
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+    int result;
+
+    nst[21] = (uint8_t)(type >> 8U);
+    nst[22] = (uint8_t)type;
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_EQ(lb_pair_handshake(&pair), 0);
+    LB_RUN(ext_send_forged(&pair, pair.server.t13, 1, nst, (uint32_t)sizeof(nst)));
+    rc = noxtls_tls13_recv(pair.client.t13, rx, &rx_len);
+    if(refused != 0) {
+        result = ext_expect_illegal(&pair.client, rc, "NewSessionTicket");
+    } else {
+        result = (pair.client.t13->base.base.state == TLS_STATE_CONNECTED) ? 0 : 1;
+    }
+    lb_pair_free(&pair);
+    return result;
+}
+
+/* A NewSessionTicket with @p count empty extensions of the given types. */
+static int ext_new_session_ticket_list(const uint16_t *types, uint32_t count, int refused)
+{
+    static const uint8_t head[] = { TLS_HANDSHAKE_NEW_SESSION_TICKET, 0U, 0U, 0U, 0U, 0U, 0U, 60U,
+                                    0U, 0U, 0U, 0U, 0U, 0U, 4U, 0xAAU, 0xBBU, 0xCCU, 0xDDU };
+    static uint8_t nst[sizeof(head) + 2U + (40U * 4U)];
+    uint32_t n = (uint32_t)sizeof(head);
+    uint32_t i;
+    uint8_t rx[32];
+    uint32_t rx_len = sizeof(rx);
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+    int result;
+
+    LB_CHECK(count <= 40U);
+    memcpy(nst, head, sizeof(head));
+    nst[n++] = 0U;
+    nst[n++] = (uint8_t)(count * 4U);
+    for(i = 0U; i < count; i++) {
+        nst[n++] = (uint8_t)(types[i] >> 8U);
+        nst[n++] = (uint8_t)types[i];
+        nst[n++] = 0U;
+        nst[n++] = 0U;
+    }
+    nst[3] = (uint8_t)(n - 4U);
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_EQ(lb_pair_handshake(&pair), 0);
+    LB_RUN(ext_send_forged(&pair, pair.server.t13, 1, nst, n));
+    rc = noxtls_tls13_recv(pair.client.t13, rx, &rx_len);
+    if(refused != 0) {
+        result = ext_expect_illegal(&pair.client, rc, "NewSessionTicket list");
+    } else {
+        result = (pair.client.t13->base.base.state == TLS_STATE_CONNECTED) ? 0 : 1;
+    }
+    lb_pair_free(&pair);
+    return result;
+}
+
+/* #295: a duplicate after the 32nd distinct extension type must not be missed. */
+static int t_nst_duplicate_extensions(void)
+{
+    uint16_t types[34];
+    uint32_t i;
+    int failures = 0;
+
+    LB_RUN(lb_trust_all_roots());
+    for(i = 0U; i < 34U; i++) {
+        types[i] = (uint16_t)(0xFA00U + i);
+    }
+    failures += ext_new_session_ticket_list(types, 32U, 0);
+    failures += ext_new_session_ticket_list(types, 33U, 1); /* more than can be checked */
+    types[33] = types[32];
+    failures += ext_new_session_ticket_list(types, 34U, 1); /* the duplicate of the issue */
+    types[31] = types[0];
+    failures += ext_new_session_ticket_list(types, 32U, 1);
+    LB_CHECK_EQ(failures, 0);
+    lb_trust_clear();
+    return 0;
+}
+
+/* #283: repeated, TLS 1.2 only and unsolicited extensions (RFC 8446 4.2 and 4.4.2). */
+static int t_extension_placement(void)
+{
+    /* CertificateRequest: signature_algorithms, then an unknown type twice. */
+    static const uint8_t cr_dup[] = { TLS_HANDSHAKE_CERTIFICATE_REQUEST, 0U, 0U, 19U, 0U, 0U, 16U,
+                                      0x00U, 0x0DU, 0x00U, 0x04U, 0x00U, 0x02U, 0x04U, 0x03U,
+                                      0xFAU, 0xFAU, 0x00U, 0x00U, 0xFAU, 0xFAU, 0x00U, 0x00U };
+    /* CertificateRequest: signature_algorithms, then renegotiation_info. */
+    static const uint8_t cr_tls12[] = { TLS_HANDSHAKE_CERTIFICATE_REQUEST, 0U, 0U, 15U, 0U, 0U, 12U,
+                                        0x00U, 0x0DU, 0x00U, 0x04U, 0x00U, 0x02U, 0x04U, 0x03U,
+                                        0xFFU, 0x01U, 0x00U, 0x00U };
+    static const uint16_t twice[2] = { 0xFAFAU, 0xFAFAU };
+    static const uint16_t status[1] = { TLS_EXTENSION_STATUS_REQUEST };
+    static const uint16_t sct[1] = { TLS_EXTENSION_SIGNED_CERTIFICATE_TIMESTAMP };
+    static uint8_t cert[1500];
+    uint32_t len;
+    int failures = 0;
+
+    LB_RUN(lb_trust_all_roots());
+    failures += ext_from_server(cr_dup, (uint32_t)sizeof(cr_dup), "CertificateRequest duplicate");
+    failures += ext_from_server(cr_tls12, (uint32_t)sizeof(cr_tls12), "CertificateRequest TLS 1.2 type");
+    len = ext_certificate_list(cert, lb_ec_server_cert, lb_ec_server_cert_len, twice, 2U);
+    failures += ext_from_server(cert, len, "server Certificate duplicate");
+    len = ext_certificate_list(cert, lb_ec_server_cert, lb_ec_server_cert_len, status, 1U);
+    failures += ext_from_server_alert(cert, len, TLS_ALERT_UNSUPPORTED_EXTENSION, "unsolicited status_request");
+    len = ext_certificate_list(cert, lb_ec_server_cert, lb_ec_server_cert_len, sct, 1U);
+    failures += ext_from_server_alert(cert, len, TLS_ALERT_UNSUPPORTED_EXTENSION, "unsolicited SCT");
+    failures += ext_from_client_alert(TLS_EXTENSION_STATUS_REQUEST, TLS_ALERT_UNSUPPORTED_EXTENSION);
+    failures += ext_from_client_alert(TLS_EXTENSION_SIGNED_CERTIFICATE_TIMESTAMP, TLS_ALERT_UNSUPPORTED_EXTENSION);
+    failures += ext_new_session_ticket(TLS_EXTENSION_RENEGOTIATION_INFO, 1);
+    LB_CHECK_EQ(failures, 0);
+    lb_trust_clear();
+    return 0;
+}
+
+/* A ServerHello without supported_versions and with @p count unknown extensions. */
+static int server_hello_with_extensions(uint32_t count, noxtls_return_t expected)
+{
+    static uint8_t sh[64U + (200U * 4U)];
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    uint32_t off = 4U;
+    uint32_t i;
+    noxtls_return_t rc;
+
+    LB_CHECK(count <= 200U);
+    lb_cfg_default(&cfg, LB_PROTO_TLS13);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    rc = lb_end_step(&pair.client);
+    LB_CHECK((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE));
+    (void)lb_end_flush(&pair.client);
+    memset(sh, 0, sizeof(sh));
+    sh[off++] = 0x03U; sh[off++] = 0x03U; /* legacy_version */
+    lb_fill_pattern(&sh[off], 32U, 7U); off += 32U;
+    sh[off++] = 0U;                       /* session_id */
+    sh[off++] = 0xC0U; sh[off++] = 0x2FU; /* a TLS 1.2 suite */
+    sh[off++] = 0x00U;                    /* compression_method */
+    sh[off++] = (uint8_t)((count * 4U) >> 8U);
+    sh[off++] = (uint8_t)(count * 4U);
+    for(i = 0U; i < count; i++) {
+        sh[off++] = 0xFAU;
+        sh[off++] = (uint8_t)i;
+        sh[off++] = 0U;
+        sh[off++] = 0U;
+    }
+    sh[0] = TLS_HANDSHAKE_SERVER_HELLO;
+    sh[2] = (uint8_t)((off - 4U) >> 8U);
+    sh[3] = (uint8_t)(off - 4U);
+    LB_RUN(r2_send_raw_record(&pair, 1, TLS_RECORD_HANDSHAKE, TLS_VERSION_1_2, sh, off));
+    rc = noxtls_tls13_recv_server_hello(pair.client.t13);
+    lb_pair_free(&pair);
+    LB_CHECK_EQ(rc, expected);
+    return 0;
+}
+
+/* #298: the ServerHello extension list is bounded like every other extension block. */
+static int t_server_hello_extension_count(void)
+{
+    LB_RUN(lb_trust_ec_root());
+    LB_RUN(server_hello_with_extensions(TLS_MAX_EXTENSIONS_PER_BLOCK, NOXTLS_RETURN_NEGOTIATED_TLS12));
+    LB_RUN(server_hello_with_extensions(TLS_MAX_EXTENSIONS_PER_BLOCK + 1U,
+                                        NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER));
+    lb_trust_clear();
+    return 0;
+}
+
+static int t_extension_messages(void)
+{
+    /* CertificateRequest: signature_algorithms, then an empty key_share. */
+    static const uint8_t cr[] = { TLS_HANDSHAKE_CERTIFICATE_REQUEST, 0U, 0U, 15U, 0U, 0U, 12U,
+                                  0x00U, 0x0DU, 0x00U, 0x04U, 0x00U, 0x02U, 0x04U, 0x03U,
+                                  0x00U, 0x33U, 0x00U, 0x00U };
+    static uint8_t cert[1500];
+    uint32_t cert_len;
+    int failures = 0;
+
+    LB_RUN(lb_trust_all_roots());
+    failures += ext_client_hello();
+    failures += ext_from_server(cr, (uint32_t)sizeof(cr), "CertificateRequest");
+    cert_len = ext_certificate(cert, lb_ec_server_cert, lb_ec_server_cert_len, TLS_EXTENSION_KEY_SHARE);
+    failures += ext_from_server(cert, cert_len, "server Certificate");
+    failures += ext_from_client();
+    failures += ext_new_session_ticket(TLS_EXTENSION_KEY_SHARE, 1);
+    failures += ext_new_session_ticket(0xFAFAU, 0); /* unknown extensions are still ignored */
+    LB_CHECK_EQ(failures, 0);
+    lb_trust_clear();
+    return 0;
 }
 
 /* NX-B13: PSK resumption skips CertificateRequest and binds client_auth policy in ticket_binding. */
@@ -1170,6 +1615,108 @@ static int t_r2_dtls13_cid_epoch_and_stateless(void)
     lb_trust_clear();
     return lb_expect_no_leak(base, "r2 dtls13 cid/epoch/stateless");
 }
+
+static int dtls13_psk_wrong_key_cookie_case(uint8_t ke_mode)
+{
+    static const uint8_t psk_id[] = "coap-device";
+    static const uint8_t server_psk[16] = {
+        0x10U, 0x11U, 0x12U, 0x13U, 0x14U, 0x15U, 0x16U, 0x17U,
+        0x18U, 0x19U, 0x1AU, 0x1BU, 0x1CU, 0x1DU, 0x1EU, 0x1FU
+    };
+    static const uint8_t wrong_psk[16] = {
+        0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU, 0x00U, 0x11U,
+        0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U, 0x88U, 0x99U
+    };
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    noxtls_return_t rc;
+    uint64_t before_ch2;
+    size_t base = lb_alloc_live_bytes();
+
+    /* 1. Wrong PSK with DTLS 1.3 cookie exchange enabled (default):
+     *    CH1 MUST elicit HRR with cookie (no PSK oracle, never 0 bytes), and
+     *    CH2 (validated cookie + wrong PSK binder) MUST send DECRYPT_ERROR
+     *    and return NOXTLS_RETURN_FAILED (never NOXTLS_RETURN_TIMEOUT). */
+    lb_cfg_default(&cfg, LB_PROTO_DTLS13);
+    cfg.server_auth = LB_AUTH_NONE;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(tls13_set_external_psk(pair.client.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       wrong_psk, (uint16_t)sizeof(wrong_psk), ke_mode));
+    LB_CHECK_OK(tls13_set_external_psk(pair.server.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       server_psk, (uint16_t)sizeof(server_psk), ke_mode));
+
+    /* Client sends CH1 without cookie (may fragment if ML-KEM key shares are enabled). */
+    (void)lb_end_step(&pair.client);
+    LB_CHECK(pair.link->to_server.dgram_count >= 1U);
+
+    /* Server MUST answer CH1 with HRR + cookie without verifying PSK binder yet. */
+    rc = lb_end_step(&pair.server);
+    LB_CHECK_EQ(rc, NOXTLS_RETURN_TIMEOUT);
+    LB_CHECK_EQ(pair.server.t13->sent_hrr, 1U);
+    LB_CHECK_EQ(pair.server.t13->base.validated, 0U);
+    LB_CHECK(pair.link->to_client.dgram_count >= 1U);
+    LB_CHECK(pair.link->to_client.total > 0U);
+    LB_CHECK_EQ(pair.link->to_client.data[pair.link->to_client.rd], TLS_RECORD_HANDSHAKE);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.valid, 0U);
+
+    /* Client consumes HRR and sends CH2 with cookie + wrong PSK binder. */
+    (void)lb_end_step(&pair.client);
+    LB_CHECK(pair.link->to_server.dgram_count >= 1U);
+
+    /* Server validates cookie, verifies PSK binder, emits DECRYPT_ERROR and fails. */
+    before_ch2 = pair.link->to_client.total;
+    rc = lb_end_step(&pair.server);
+    LB_CHECK_EQ(rc, NOXTLS_RETURN_FAILED);
+    LB_CHECK_EQ(pair.server.t13->base.validated, 1U);
+    LB_CHECK_EQ(pair.server.t13->base.base.state, TLS_STATE_CLOSED);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.valid, 1U);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.level, TLS_ALERT_LEVEL_FATAL);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.description, TLS_ALERT_DECRYPT_ERROR);
+    LB_CHECK(pair.link->to_client.total > before_ch2);
+    LB_CHECK_EQ(pair.link->to_client.data[pair.link->to_client.rd], TLS_RECORD_ALERT);
+    lb_pair_free(&pair);
+
+    /* 2. Valid PSK with DTLS 1.3 cookie exchange enabled still succeeds cleanly. */
+    lb_cfg_default(&cfg, LB_PROTO_DTLS13);
+    cfg.server_auth = LB_AUTH_NONE;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(tls13_set_external_psk(pair.client.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       server_psk, (uint16_t)sizeof(server_psk), ke_mode));
+    LB_CHECK_OK(tls13_set_external_psk(pair.server.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       server_psk, (uint16_t)sizeof(server_psk), ke_mode));
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_CHECK_EQ(pair.server.t13->sent_hrr, 1U);
+    LB_CHECK_EQ(pair.server.t13->psk_in_use, 1U);
+    LB_RUN(small_exchange(&pair));
+    lb_pair_free(&pair);
+
+    /* 3. Cookie exchange disabled: wrong PSK on CH1 fails immediately with DECRYPT_ERROR. */
+    lb_cfg_default(&cfg, LB_PROTO_DTLS13);
+    cfg.server_auth = LB_AUTH_NONE;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(noxtls_dtls13_set_cookie_exchange(pair.server.t13, 0U));
+    LB_CHECK_OK(tls13_set_external_psk(pair.client.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       wrong_psk, (uint16_t)sizeof(wrong_psk), ke_mode));
+    LB_CHECK_OK(tls13_set_external_psk(pair.server.t13, psk_id, (uint16_t)(sizeof(psk_id) - 1U),
+                                       server_psk, (uint16_t)sizeof(server_psk), ke_mode));
+    (void)lb_end_step(&pair.client);
+    rc = lb_end_step(&pair.server);
+    LB_CHECK_EQ(rc, NOXTLS_RETURN_FAILED);
+    LB_CHECK_EQ(pair.server.t13->sent_hrr, 0U);
+    LB_CHECK_EQ(pair.server.t13->base.base.state, TLS_STATE_CLOSED);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.valid, 1U);
+    LB_CHECK_EQ(pair.server.t13->base.base.last_alert_sent.description, TLS_ALERT_DECRYPT_ERROR);
+    lb_pair_free(&pair);
+
+    return lb_expect_no_leak(base, "dtls13 psk cookie before binder");
+}
+
+static int t_dtls13_psk_cookie_before_binder(void)
+{
+    LB_RUN(dtls13_psk_wrong_key_cookie_case(TLS13_PSK_KE_MODE_PSK_DHE_KE));
+    LB_RUN(dtls13_psk_wrong_key_cookie_case(TLS13_PSK_KE_MODE_PSK_KE));
+    return 0;
+}
 #endif
 
 static const lb_test_case_t k_cases[] = {
@@ -1190,6 +1737,10 @@ static const lb_test_case_t k_cases[] = {
 #endif
     { "tls13_r2_early_data_optin_and_replay", t_r2_early_data_optin_and_replay },
     { "tls13_r2_plaintext_alert_and_empty_records", t_r2_plaintext_alert_and_empty_records },
+    { "tls13_extension_messages", t_extension_messages },
+    { "tls13_server_hello_extension_count", t_server_hello_extension_count },
+    { "tls13_extension_placement", t_extension_placement },
+    { "tls13_nst_duplicate_extensions", t_nst_duplicate_extensions },
     { "tls13_r2_nst_role_and_validation", t_r2_nst_role_and_validation },
     { "tls13_r2_mtls_resumption_binding", t_r2_mtls_resumption_binding },
     { "tls13_r2_server_hello_validation", t_r2_server_hello_validation },
@@ -1197,6 +1748,7 @@ static const lb_test_case_t k_cases[] = {
     { "tls13_r2_alpn_and_extensions_strict", t_r2_alpn_and_extensions_strict },
 #if NOXTLS_FEATURE_DTLS
     { "dtls13_r2_cid_epoch_and_stateless", t_r2_dtls13_cid_epoch_and_stateless },
+    { "dtls13_psk_cookie_before_binder", t_dtls13_psk_cookie_before_binder },
 #endif
 };
 

@@ -31,6 +31,10 @@
 
 #include "noxtls_spake2p_config.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief CRYPTO_PBKDF_ITERATIONS_MIN (Matter Core section 3.9). */
 #define NOXTLS_MATTER_PASE_PBKDF_ITERATIONS_MIN (1000U)
 
@@ -69,5 +73,10 @@
 
 /** @brief Number of 16-byte outputs from the SessionKeys KDF: I2RKey, R2IKey, AttestationChallenge. */
 #define NOXTLS_MATTER_PASE_SESSION_KEY_COUNT (3U)
+
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* _NOXTLS_MATTER_PASE_CONFIG_H_ */

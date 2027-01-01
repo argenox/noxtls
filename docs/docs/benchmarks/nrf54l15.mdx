@@ -1,0 +1,281 @@
+---
+sidebar_position: 3
+title: Nordic nRF54L15 DK (Cortex-M33F)
+description: "Benchmarks measured on Nordic nRF54L15 DK (128 MHz Cortex-M33F + CRACEN) comparing NoxTLS 0.5.50 (software and clean-room CRACEN hardware) against Vendor HW SDK and Vendor SW ASM."
+keywords:
+  - noxtls
+  - nrf54l15
+  - cortex-m33
+  - cracen
+  - benchmarks
+  - post-quantum
+---
+
+import BenchmarkChart from '@site/src/components/BenchmarkChart';
+
+# Nordic nRF54L15 DK (128 MHz Cortex-M33F + CRACEN)
+
+Zephyr RTOS benchmarks measured directly on a **Nordic nRF54L15 DK (`PCA10156`)**, comparing four isolated firmware builds:
+
+- **`NoxTLS-SW`** - Pure Cortex-M33 Thumb-2 / `UMAAL` / DSP software build
+- **`NoxTLS-HW`** - Full clean-room CRACEN suite (`BA411` AES/AEAD/CMAC, `BA413` SHA-2/HMAC, `BA417` ChaCha20-Poly1305, `BA418` SHA-3/Keccak powering PQC, `BA414EP` PKE)
+- **`Vendor HW SDK`** - Official CRACEN PSA Crypto hardware driver
+- **`Vendor SW ASM`** - Official hand-tuned Cortex-M33 assembly software library (including ML-KEM-768 + ML-DSA-65)
+
+## Test Platform & Build Conditions
+
+| Parameter | Value |
+|---|---|
+| Target Hardware | Nordic nRF54L15 DK (`PCA10156`, `NRF54L15_xxAA_ENGB`), ARM Cortex-M33F @ **128.000 MHz** (PLL `CK128M`, I-Cache ON) + CRACEN HW Accelerator |
+| Cycle Timer | Cortex-M33 `DWT->CYCCNT` @ 128.000 MHz, runtime-calibrated at boot against 1 MHz `GRTC` (`127.53–127.64 MHz` verified across all 4 images) |
+| RTOS & Compiler | Zephyr `v4.4.2` (`nrf54l15dk/nrf54l15/cpuapp`), `arm-zephyr-eabi-gcc` 14.3.0 (`-mcpu=cortex-m33 -mthumb -O2 -ffunction-sections -fdata-sections`) |
+| `NoxTLS-SW` | NoxTLS `0.5.50` pure SW (Cortex-M33 Thumb-2 + `UMAAL`/DSP ASM) |
+| `NoxTLS-HW` | NoxTLS `0.5.50` clean-room `noxtls-lib/vendor/nordic/nrf54x` full CRACEN suite: `BA411` AES-CBC/CTR/GCM/CCM/CMAC, `BA417` ChaCha20-Poly1305, `BA413` HW-padded SHA-224/256/384/512 & single-job HMAC, `BA418` HW SHA-3 / Keccak-f[1600] (also accelerating ML-KEM-768 & ML-DSA-65), and `BA414EP` PKE (P-256, P-384, X25519, Ed25519, RSA-2048) with `NOXTLS_NRF54_CONFIG_PTMUL_DOUBLE_CHECK=1` fault-injection hardening enabled by default |
+| `Vendor HW SDK` | Silicon vendor's official CRACEN PSA Crypto HW driver (interrupt-driven default; classical suite only, no lattice PQC) |
+| `Vendor SW ASM` | Silicon vendor's official Cortex-M33 assembly software crypto library + CRACEN TRNG seed (full classical + ML-KEM-768 + ML-DSA-65 using expanded-key APIs for apples-to-apples timing) |
+| On-Board Validation | **`VALIDATION|PASS`** on all 4 isolated Zephyr ELFs |
+| CRACEN HW Proof (`NoxTLS-HW`) | `acquires=10644`, `cm_jobs=10511`, `cm_err=0`, `timeouts=0`; `pke_cmds=103`, `pke_errors=0`, `ucode_loads=1`, `ecc_ops=19`, **`ecc_fb=0`** (zero ECC fallbacks) |
+
+## Flash & Static RAM Footprint (Isolated Single-Library Zephyr ELFs)
+
+All 4 images share identical Zephyr RTOS + console + 96 KB benchmark pools (`32 KB` main stack + `32 KB` heap pool + `32 KB` libc arena):
+
+<BenchmarkChart
+  title="nRF54L15 Flash & Static RAM Footprint"
+  subtitle="Isolated single-library Zephyr ELFs (Vendor HW SDK omits lattice PQC)"
+  unit="KB"
+  higherIsBetter={false}
+  defaultScale="linear"
+  allowLogToggle={false}
+  showBarLabels={true}
+  decimals={1}
+  series={[
+    { key: 'flash', label: 'Flash', shortLabel: 'Flash', color: '#00aaff' },
+    { key: 'ram', label: 'Static RAM', shortLabel: 'RAM', color: '#0ea5a4' },
+  ]}
+  data={[
+    { name: 'NoxTLS-SW', sublabel: 'Classical + PQC', flash: 213.7, ram: 122.8 },
+    { name: 'NoxTLS-HW', sublabel: 'Classical + PQC + CRACEN', flash: 237.7, ram: 127.0 },
+    { name: 'Vendor SW ASM', sublabel: 'Classical + PQC', flash: 131.9, ram: 145.8 },
+    { name: 'Vendor HW SDK', sublabel: 'Classical only, no PQC', flash: 92.8, ram: 123.0 },
+  ]}
+/>
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Algorithm Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 218,280 | 512 | 125,286 | 218,792 B (**213.7 KB**) | 125,798 B (**122.8 KB**) | Full classical + **ML-KEM-768 + ML-DSA-65** |
+| **`NoxTLS-HW`** | 242,784 | 600 | 129,495 | 243,384 B (**237.7 KB**) | 130,095 B (**127.0 KB**) | Same full classical + PQC + **full clean-room CRACEN suite** (`BA411`/`413`/`417`/`418`/`414EP`) |
+| `Vendor HW SDK` | 94,256 | 744 | 125,168 | 95,000 B (92.8 KB) | 125,912 B (123.0 KB) | Classical suite only via PSA Crypto + CRACEN HW *(no ML-KEM-768, no ML-DSA-65)* |
+| `Vendor SW ASM` | 134,464 | 552 | 148,728 | 135,016 B (131.9 KB) | 149,280 B (145.8 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (Cortex-M33 ASM) |
+
+With full classical + PQC + full CRACEN acceleration, `NoxTLS-SW` (`122.8 KB`) and `NoxTLS-HW` (`127.0 KB`) use **18.8–23.0 KB less static RAM** than `Vendor SW ASM` (`145.8 KB`), while `Vendor SW ASM` is more compact in Flash (`131.9 KB` vs `213.7 KB`).
+
+## Symmetric & AEAD
+
+<BenchmarkChart
+  title="Symmetric & AEAD Throughput (1 KB Buffer, KB/s)"
+  subtitle="128 MHz Cortex-M33F + CRACEN BA411 / BA417 vs Vendor HW SDK and SW builds"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorSw', label: 'Vendor SW ASM' },
+  ]}
+  data={[
+    { name: 'AES-128-CBC (1KB)', noxHw: 43668, vendorHw: 9646, noxSw: 2420, vendorSw: 828 },
+    { name: 'AES-128-CTR (1KB)', noxHw: 43975, vendorHw: 9684, noxSw: 2441, vendorSw: 810 },
+    { name: 'AES-128-GCM (1KB)', noxHw: 32310, vendorHw: 9440, noxSw: 1238, vendorSw: 505 },
+    { name: 'AES-128-CCM (1KB)', noxHw: 21978, vendorHw: 8898, noxSw: 1131, vendorSw: 417 },
+    { name: 'AES-128-CMAC (1KB)', noxHw: 51813, vendorHw: 5037, noxSw: 2315, vendorSw: 772 },
+    { name: 'ChaCha20-Poly1305 (1KB)', noxHw: 32300, vendorHw: 10374, noxSw: 3979, vendorSw: 2745 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW** | Vendor HW SDK | Vendor SW ASM | **Nox-HW / Vendor HW** | Nox-HW / Nox-SW | Nox-SW / Vendor SW |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| AES-128-ECB (16B) | ops/s | 11.02 us / 90,744 | **10.32 us / 96,899** | 51.59 us / 19,379 | 49.86 us / 20,054 | **5.00x** | **1.07x** | **4.52x** |
+| AES-128-CBC (1KB) | KB/s | 413.28 us / 2,420 | **22.90 us / 43,668** | 103.67 us / 9,646 | 1.21 ms / 828 | **4.53x** | **18.05x** | **2.93x** |
+| AES-128-CTR (1KB) | KB/s | 409.62 us / 2,441 | **22.74 us / 43,975** | 103.26 us / 9,684 | 1.23 ms / 810 | **4.54x** | **18.01x** | **3.02x** |
+| AES-128-GCM (1KB) | KB/s | 807.98 us / 1,238 | **30.95 us / 32,310** | 105.93 us / 9,440 | 1.98 ms / 505 | **3.42x** | **26.11x** | **2.45x** |
+| AES-128-CCM (1KB) | KB/s | 884.48 us / 1,131 | **45.50 us / 21,978** | 112.38 us / 8,898 | 2.40 ms / 417 | **2.47x** | **19.44x** | **2.71x** |
+| AES-128-CMAC (1KB) | KB/s | 432.05 us / 2,315 | **19.30 us / 51,813** | 198.52 us / 5,037 | 1.30 ms / 772 | **10.29x** | **22.39x** | **3.00x** |
+| ChaCha20-Poly1305 (1KB) | KB/s | 251.31 us / 3,979 | **30.96 us / 32,300** | 96.39 us / 10,374 | 364.36 us / 2,745 | **3.11x** | **8.12x** | **1.45x** |
+
+## Hash, MAC & DRBG
+
+<BenchmarkChart
+  title="Hash & HMAC Throughput (1 KB Buffer, KB/s)"
+  subtitle="CRACEN BA413 / BA418 hardware vs software builds"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorSw', label: 'Vendor SW ASM' },
+  ]}
+  data={[
+    { name: 'HMAC-SHA256 (1KB)', noxHw: 45558, vendorHw: 5320, noxSw: 2021, vendorSw: 2059 },
+    { name: 'SHA-256 (1KB)*', noxHw: 25714, vendorHw: 30435, noxSw: 2535, vendorSw: 2622 },
+    { name: 'SHA-384 (1KB)*', noxHw: 23381, vendorHw: 30690, noxSw: 1109, vendorSw: 1386 },
+    { name: 'SHA-512 (1KB)*', noxHw: 23154, vendorHw: 30440, noxSw: 1107, vendorSw: 1427 },
+    { name: 'SHA3-256 (1KB)*', noxHw: 27473, vendorHw: 48461, noxSw: 1202, vendorSw: 1417 },
+  ]}
+  note="*NoxTLS benchmarks streaming 2-job init/update/final vs Vendor HW SDK 1-shot psa_hash_compute; on 64B messages NoxTLS-HW leads 1.37x–1.46x."
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW** | Vendor HW SDK | Vendor SW ASM | **Nox-HW / Vendor HW** | Nox-HW / Nox-SW | Nox-SW / Vendor SW |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| SHA-256 (64B) | KB/s | 56.32 us / 1,110 | **13.50 us / 4,630** | 19.70 us / 3,172 | 46.84 us / 1,334 | **1.46x** | **4.17x** | 0.84x |
+| SHA-256 (1KB)* | KB/s | 394.41 us / 2,535 | 38.89 us / 25,714 | **32.85 us / 30,435** | 381.43 us / 2,622 | 0.84x* | **10.14x** | 0.97x |
+| SHA-384 (64B) | KB/s | 125.38 us / 498 | **13.54 us / 4,616** | 19.63 us / 3,185 | 89.64 us / 697 | **1.45x** | **9.26x** | 0.72x |
+| SHA-384 (1KB)* | KB/s | 902.09 us / 1,109 | 42.77 us / 23,381 | **32.58 us / 30,690** | 721.59 us / 1,386 | 0.76x* | **21.09x** | 0.80x |
+| SHA-512 (64B) | KB/s | 126.30 us / 495 | **14.46 us / 4,322** | 19.79 us / 3,157 | 84.77 us / 737 | **1.37x** | **8.73x** | 0.67x |
+| SHA-512 (1KB)* | KB/s | 902.94 us / 1,107 | 43.19 us / 23,154 | **32.84 us / 30,440** | 700.88 us / 1,427 | 0.76x* | **20.91x** | 0.78x |
+| SHA3-256 (1KB)* | KB/s | 831.88 us / 1,202 | 36.40 us / 27,473 | **20.63 us / 48,461** | 705.72 us / 1,417 | 0.57x* | **22.85x** | 0.85x |
+| HMAC-SHA256 (1KB) | KB/s | 494.81 us / 2,021 | **21.95 us / 45,558** | 187.98 us / 5,320 | 485.75 us / 2,059 | **8.56x** | **22.54x** | 0.98x |
+| CTR-DRBG (32B) | KB/s | **59.53 us / 525** | 67.16 us / 465 | 63.88 us / 489 | 162.23 us / 193 | 0.95x | 0.89x | **2.72x** |
+
+*\*Streaming 2-job API (`init`/`update`/`final`) vs 1-shot PSA API (`psa_hash_compute`); see disclosure below.*
+
+## Public Key (ECC, X25519, Ed25519, RSA)
+
+For apples-to-apples `ECC P-256 keygen` (`d` + `Q = d·G`), PSA builds measure `psa_generate_key` + `psa_export_public_key` because PSA defers `Q = d·G` until public-key export.
+
+<BenchmarkChart
+  title="Public Key Operation Latency on nRF54L15 (ms — Lower is Better)"
+  subtitle="CRACEN BA414EP PKE vs Vendor HW SDK and Cortex-M33 SW"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorSw', label: 'Vendor SW ASM' },
+  ]}
+  data={[
+    { name: 'ECDSA P-256 sign', noxHw: 1.29, vendorHw: 1.29, noxSw: 8.04, vendorSw: 14.23 },
+    { name: 'ECDSA P-256 verify', noxHw: 1.26, vendorHw: 1.22, noxSw: 10.99, vendorSw: 26.30 },
+    { name: 'ECDSA P-384 sign', noxHw: 2.98, vendorHw: 2.97, noxSw: 25.09, vendorSw: 35.13 },
+    { name: 'ECDSA P-384 verify', noxHw: 3.21, vendorHw: 3.17, noxSw: 33.00, vendorSw: 67.23 },
+    { name: 'X25519', noxHw: 0.94, vendorHw: 0.95, noxSw: 6.00, vendorSw: 5.29 },
+    { name: 'Ed25519 sign', noxHw: 1.85, vendorHw: 1.99, noxSw: 5.02, vendorSw: 7.57 },
+    { name: 'Ed25519 verify', noxHw: 1.43, vendorHw: 1.38, noxSw: 7.16, vendorSw: 6.56 },
+    { name: 'RSA-2048 sign', noxHw: 20.70, vendorHw: 46.42, noxSw: 189.43, vendorSw: 321.53 },
+    { name: 'RSA-2048 verify', noxHw: 0.92, vendorHw: 0.85, noxSw: 4.53, vendorSw: 7.08 },
+    { name: 'ECDH P-256*', noxHw: 2.52, vendorHw: 1.26, noxSw: 10.10, vendorSw: 11.70 },
+    { name: 'ECDH P-384*', noxHw: 5.94, vendorHw: 2.87, noxSw: 32.82, vendorSw: 30.69 },
+  ]}
+  note="*NoxTLS-HW enables fault-injection double-check (2x blinded BA414EP point multiplications) by default on keygen/ECDH."
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW** | Vendor HW SDK | Vendor SW ASM | **Nox-HW / Vendor HW** | Nox-HW / Nox-SW | Nox-SW / Vendor SW |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| ECC P-256 keygen* | ops/s | 5.68 ms / 176.1 | 2.82 ms / 354.6 | **1.26 ms / 794.0** | 11.88 ms / 84.2 | 0.45x* | **2.01x** | **2.09x** |
+| ECDH P-256* | ops/s | 10.10 ms / 99.0 | 2.52 ms / 396.8 | **1.26 ms / 793.3** | 11.70 ms / 85.5 | 0.50x* | **4.01x** | **1.16x** |
+| ECDSA P-256 sign | ops/s | 8.04 ms / 124.4 | **1.29 ms / 774** | **1.29 ms / 778** | 14.23 ms / 70.3 | **1.00x (parity)** | **6.23x** | **1.77x** |
+| ECDSA P-256 verify | ops/s | 10.99 ms / 91.0 | 1.26 ms / 796 | **1.22 ms / 817** | 26.30 ms / 38.0 | **0.97x (parity)** | **8.72x** | **2.39x** |
+| ECDH P-384* | ops/s | 32.82 ms / 30.5 | 5.94 ms / 168.4 | **2.87 ms / 348.5** | 30.69 ms / 32.6 | 0.48x* | **5.53x** | 0.94x |
+| ECDSA P-384 sign | ops/s | 25.09 ms / 39.9 | 2.98 ms / 336 | **2.97 ms / 337** | 35.13 ms / 28.5 | **1.00x (parity)** | **8.42x** | **1.40x** |
+| ECDSA P-384 verify | ops/s | 33.00 ms / 30.3 | 3.21 ms / 311 | **3.17 ms / 315** | 67.23 ms / 14.9 | **0.99x (parity)** | **10.28x** | **2.04x** |
+| X25519 | ops/s | 6.00 ms / 166.6 | **937.4 us / 1,067** | 948.5 us / 1,054 | 5.29 ms / 188.9 | **1.01x** | **6.40x** | 0.88x |
+| Ed25519 sign | ops/s | 5.02 ms / 199.0 | **1.85 ms / 540** | 1.99 ms / 503 | 7.57 ms / 132.1 | **1.07x** | **2.71x** | **1.51x** |
+| Ed25519 verify | ops/s | 7.16 ms / 139.7 | 1.43 ms / 699 | **1.38 ms / 723** | 6.56 ms / 152.5 | **0.97x (parity)** | **5.01x** | 0.92x |
+| RSA-2048 sign | ops/s | 189.43 ms / 5.28 | **20.70 ms / 48.3** | 46.42 ms / 21.5 | 321.53 ms / 3.11 | **2.24x** | **9.15x** | **1.70x** |
+| RSA-2048 verify | ops/s | 4.53 ms / 221.0 | 921.3 us / 1,085 | **845.0 us / 1,183** | 7.08 ms / 141.2 | 0.92x | **4.92x** | **1.56x** |
+
+*\*`NOXTLS_NRF54_CONFIG_PTMUL_DOUBLE_CHECK=1` fault-injection double-check runs two independently blinded BA414EP point multiplications; see disclosure below.*
+
+## Post-Quantum Cryptography (ML-KEM-768 & ML-DSA-65)
+
+`Vendor HW SDK` (pure CRACEN HW) does not implement lattice PQC (`N/A`); the vendor SDK routes PQC to `Vendor SW ASM`. In `NoxTLS-HW`, NoxTLS's clean-room **`BA418` HW Keccak-f[1600]** accelerates SHAKE128/SHAKE256 inside ML-KEM-768 and ML-DSA-65, delivering **1.62×–2.43× faster PQC** than `Vendor SW ASM`.
+
+<BenchmarkChart
+  title="Post-Quantum Latency on nRF54L15 (ms — Lower is Better)"
+  subtitle="BA418 HW-Keccak-accelerated ML-KEM-768 & ML-DSA-65 vs pure SW builds"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="linear"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW (BA418 Keccak)' },
+    { key: 'vendorSw', label: 'Vendor SW ASM' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+  ]}
+  data={[
+    { name: 'ML-KEM-768 keygen', noxHw: 2.30, vendorSw: 4.79, noxSw: 6.16 },
+    { name: 'ML-KEM-768 encaps', noxHw: 2.61, vendorSw: 4.99, noxSw: 6.57 },
+    { name: 'ML-KEM-768 decaps', noxHw: 3.33, vendorSw: 5.39, noxSw: 8.09 },
+    { name: 'ML-DSA-65 verify', noxHw: 8.06, vendorSw: 19.56, noxSw: 23.28 },
+    { name: 'ML-DSA-65 sign*', noxHw: 66.15, vendorSw: 124.76, noxSw: 103.84 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW (BA418 Keccak)** | Vendor SW ASM | Nox-SW / Vendor SW | **Nox-HW / Vendor SW** | Nox-HW / Nox-SW |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ML-KEM-768 keygen | ops/s | 6.16 ms / 162.4 | **2.30 ms / 435** | 4.79 ms / 208.9 | 0.78x | **2.08x** | **2.68x** |
+| ML-KEM-768 encaps | ops/s | 6.57 ms / 152.2 | **2.61 ms / 382** | 4.99 ms / 200.5 | 0.76x | **1.91x** | **2.52x** |
+| ML-KEM-768 decaps | ops/s | 8.09 ms / 123.6 | **3.33 ms / 301** | 5.39 ms / 185.4 | 0.67x | **1.62x** | **2.43x** |
+| ML-DSA-65 sign* | ops/s | 103.84 ms / 9.63 | **66.15 ms / 15.1** | 124.76 ms / 8.02 | 1.20x | **1.89x** | **1.57x** |
+| ML-DSA-65 verify | ops/s | 23.28 ms / 43.0 | **8.06 ms / 124** | 19.56 ms / 51.1 | 0.84x | **2.43x** | **2.89x** |
+
+*\*ML-DSA-65 signing uses stochastic rejection sampling (~5.1 rejections average).*
+
+## Real-World Application Scenarios (512 KB Firmware Verify, TLS 1.3 & 64 KB OTA)
+
+End-to-end workloads measured directly on the nRF54L15 DK (`DWT->CYCCNT` @ 128 MHz, `VALIDATION|PASS`, CRACEN `cm_jobs=5577, pke_cmds=77, ecc_fb=0` - see [Real-World Scenarios](./real-world.mdx) for cross-platform comparisons):
+
+<BenchmarkChart
+  title="nRF54L15 Real-World Latency: 512 KB Secure Boot, TLS 1.3 & 64 KB OTA (ms)"
+  subtitle="128 MHz Cortex-M33F + full clean-room CRACEN vs Vendor HW SDK and Vendor SW ASM"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'vendorHw', label: 'Vendor HW SDK' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'vendorSw', label: 'Vendor SW ASM' },
+  ]}
+  data={[
+    { name: '512 KB ECDSA P-256', noxHw: 7.64, vendorHw: 7.35, noxSw: 177.15, vendorSw: 211.04 },
+    { name: '512 KB RSA-2048', noxHw: 7.33, vendorHw: 6.97, noxSw: 170.66, vendorSw: 192.13 },
+    { name: '512 KB Ed25519', noxHw: 7.31, vendorHw: 7.68, noxSw: 414.48, vendorSw: 338.60 },
+    { name: '512 KB ML-DSA-65', noxHw: 14.34, vendorHw: null, noxSw: 429.96, vendorSw: 351.61 },
+    { name: 'TLS 1.3 mTLS (P-256)*', noxHw: 9.11, vendorHw: 7.46, noxSw: 48.05, vendorSw: 92.77 },
+    { name: 'TLS 1.3 Hybrid PQ', noxHw: 12.17, vendorHw: null, noxSw: 37.56, vendorSw: 32.75 },
+    { name: '64 KB OTA AES-GCM', noxHw: 2.15, vendorHw: 7.50, noxSw: 52.33, vendorSw: 127.09 },
+    { name: '64 KB OTA ChaCha20', noxHw: 2.15, vendorHw: 6.30, noxSw: 16.22, vendorSw: 23.48 },
+  ]}
+  note="*NoxTLS-HW enables fault-injection double-check by default on P-256 keygen + ECDH (+2.58 ms; ~6.53 ms single-pass)."
+/>
+
+| Scenario | NoxTLS-SW | **NoxTLS-HW** | Vendor HW SDK | Vendor SW ASM | Nox-HW / Vendor HW | Nox-HW / Vendor SW |
+|---|---:|---:|---:|---:|---:|---:|
+| **512 KB ECDSA P-256** (`hash + ver`) | 177.15 ms (`166.2 + 11.0`) | 7.64 ms (`6.38 + 1.26`) | **7.35 ms** (`6.12 + 1.22`) | 211.04 ms (`184.7 + 26.3`) | 0.96x | **27.62x** |
+| **512 KB RSA-2048** (`hash + ver`) | 170.66 ms (`166.1 + 4.6`) | 7.33 ms (`6.39 + 0.94`) | **6.97 ms** (`6.12 + 0.84`) | 192.13 ms (`184.8 + 7.4`) | 0.95x | **26.20x** |
+| **512 KB Ed25519** (`hash + ver`) | 414.48 ms (`407.5 + 7.0`) | **7.31 ms** (`5.90 + 1.41`) | 7.68 ms (`6.28 + 1.40`) | 338.60 ms (`331.9 + 6.6`) | **1.05x** | **46.35x** |
+| **512 KB ML-DSA-65** (`hash + ver`) | 429.96 ms (`407.4 + 22.6`) | **14.34 ms** (`5.91 + 8.43`) | N/A | 351.61 ms (`332.0 + 19.6`) | - | **24.52x** |
+| **TLS 1.3 mTLS (P-256)*** | 48.05 ms | 9.11 ms* | **7.46 ms** | 92.77 ms | 0.82x* | **10.18x** |
+| **TLS 1.3 Hybrid PQ** | 37.56 ms | **12.17 ms** | N/A | 32.75 ms | - | **2.69x** |
+| **64 KB OTA AES-128-GCM** | 52.33 ms (`1,223 KB/s`) | **2.15 ms** (`29,775 KB/s`) | 7.50 ms (`8,538 KB/s`) | 127.09 ms (`504 KB/s`) | **3.49x** | **59.13x** |
+| **64 KB OTA ChaCha20** | 16.22 ms (`3,945 KB/s`) | **2.15 ms** (`29,746 KB/s`) | 6.30 ms (`10,161 KB/s`) | 23.48 ms (`2,726 KB/s`) | **2.93x** | **10.91x** |
+
+## Engineering Notes & Disclosures
+
+1. **Hardware Acceleration Summary (`NoxTLS-HW` vs `Vendor HW SDK` & `Vendor SW ASM`):**
+   - **Symmetric / AEAD / MAC:** `AES-128-CMAC` (**10.29×**, `19.30 us`), `HMAC-SHA256` (**8.56×**, `21.95 us`), `AES-128-ECB 16B` (**5.00×**, `10.32 us` via SW fast path), `AES-128-CTR` (**4.54×**, `44.0 MB/s`), `AES-128-CBC` (**4.53×**, `43.7 MB/s`), `AES-128-GCM` (**3.42×**, `32.3 MB/s`), `ChaCha20-Poly1305` (**3.11×**, `32.3 MB/s`), `AES-128-CCM` (**2.47×**, `22.0 MB/s`), and 64B `SHA-256/384/512` (**1.37×–1.46×**).
+   - **Public Key (`ecc_fb=0`):** `RSA-2048 sign` (**2.24×**, `20.70 ms` vs `46.42 ms`), `Ed25519 sign` (**1.07×**), `X25519` (**1.01×**), and hardware-bound parity (`0.97×–1.00×`) on `ECDSA P-256/P-384 sign & verify` and `Ed25519 verify`.
+   - **Post-Quantum (`BA418` HW Keccak):** `ML-KEM-768` (**1.62×–2.08×** faster than `Vendor SW ASM`, down to `2.30 ms` keygen) and `ML-DSA-65` (**1.89×** sign / **2.43×** verify, `8.06 ms`).
+2. **Disclosures Where `Vendor HW SDK` Leads:**
+   - **Streaming 2-job 1 KB SHA-2 & SHA3-256 (`0.57×–0.84×`):** NoxTLS's benchmark calls the streaming `init`/`update`/`final` API, which executes two CRACEN transactions (`update` + padded `final`), whereas `Vendor HW SDK` uses one-shot `psa_hash_compute` in a single hardware transaction. (For 64B messages where NoxTLS defers the single block to `final`, `NoxTLS-HW` is **1.37×–1.46×** faster than `Vendor HW SDK`.)
+   - **Fault-Injection Hardening (`NOXTLS_NRF54_CONFIG_PTMUL_DOUBLE_CHECK=1`):** For `ECC P-256 keygen`, `ECDH P-256`, and `ECDH P-384`, NoxTLS deliberately executes **two** independently blinded BA414EP point multiplications and compares them to detect fault injection (`2.52 ms` / `5.94 ms` vs single-pass `Vendor HW SDK` `1.26 ms` / `2.87 ms`, ~`0.45×–0.50×`, matching `~1.26 ms` / `~2.97 ms` per single pass).
+   - **`RSA-2048 verify` (`0.92×`, `921.3 us` vs `845.0 us`)** and **`CTR-DRBG (32B)` (`0.95×`, `67.16 us` vs `63.88 us`)**: Near hardware parity.
+3. **Pure SW-vs-SW (`NoxTLS-SW` vs `Vendor SW ASM`):** `NoxTLS-SW` leads on AES (`2.45×–4.52×`), ChaCha20-Poly1305 (`1.45×`), CTR-DRBG (`2.72×`), P-256 (`1.16×–2.39×`), P-384 sign/verify (`1.40×–2.04×`), Ed25519 sign (`1.51×`), and RSA-2048 (`1.56×–1.70×`). `Vendor SW ASM` leads pure `NoxTLS-SW` on SHA-2/SHA-3 SW (`0.67×–0.97×`), X25519 (`0.88×`), Ed25519 verify (`0.92×`), and SW-only ML-KEM-768 (`0.67×–0.78×`) / ML-DSA-65 verify (`0.84×`).

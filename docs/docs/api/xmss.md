@@ -339,7 +339,7 @@ noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
 ```
 
 - `noxtls_xmss_keygen()` draws the seeds from an AES-256 CTR_DRBG seeded from the configured entropy
-  source (see [DRBG](./drbg.md)). Use it in production.
+  source (see [DRBG](/docs/api/drbg)). Use it in production.
 - `noxtls_xmss_keygen_from_seed()` is deterministic, for known answer tests: `seed` = SK_SEED ||
   SK_PRF || PUB_SEED, n bytes each (`seed_len` = 3n), as in the XMSS reference implementation. Never
   reuse a seed for a second key.
@@ -419,7 +419,7 @@ BDS traversal keeps authentication-path state in a caller buffer and cuts this t
 (h/d - bds_k)/2 + d leaf computations per signature.
 
 - `noxtls_xmss_traversal_state_len()` returns the buffer size, or 0 when the combination is invalid.
-  `bds_k` must satisfy 0 ≤ bds_k ≤ h/d with (h/d - bds_k) even. Larger k keeps more nodes
+  `bds_k` must satisfy `0 <= bds_k <= h/d` with `(h/d - bds_k)` even. Larger k keeps more nodes
   (2^k - k - 1 per tree) and does fewer leaf computations per signature.
 - `noxtls_xmss_signer_attach_traversal()` attaches the buffer and builds the state for the key's
   current index. That costs about (2d - 1) * 2^(h/d) leaf computations, roughly one key generation.

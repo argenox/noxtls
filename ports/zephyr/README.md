@@ -86,6 +86,9 @@ west build -b native_sim modules/crypto/noxtls/ports/zephyr/samples/tls_client
 west build -t run
 ```
 
+`native_sim` needs a Linux host. On Windows, build for a board, for example
+`west build --no-sysbuild -b nrf52840dk/nrf52840`.
+
 The sample prints `NoxTLS TLS sample ready` by default (TLS context init only). To attempt a live TLS 1.3 handshake, add to `prj.conf`:
 
 ```ini
@@ -101,6 +104,36 @@ You must configure a trust anchor (X.509 CA) for production handshakes; see the 
 twister -T modules/crypto/noxtls/ports/zephyr -p native_sim
 twister -T modules/crypto/noxtls/ports/zephyr -p qemu_x86
 ```
+
+## TLS sockets (SOL_TLS)
+
+`CONFIG_NOXTLS_ZEPHYR_SOCKETS=y` provides TLS stream sockets. Supported options:
+`TLS_SEC_TAG_LIST`, `TLS_HOSTNAME`, `TLS_PEER_VERIFY`, `TLS_ALPN_LIST`,
+`TLS_CIPHERSUITE_USED`, `TLS_SESSION_CACHE`, `TLS_SESSION_CACHE_PURGE` and
+`TLS_CERT_VERIFY_RESULT`.
+
+- Peer verification is on by default. `TLS_PEER_VERIFY_NONE` or `OPTIONAL` on a
+  client, and `OPTIONAL` on a server, need
+  `CONFIG_NOXTLS_FEATURE_TLS_APP_CALLBACKS=y`; otherwise they fail with
+  `ENOTSUP`. `TLS_CERT_VERIFY_RESULT` is 0 for a verified peer.
+- PSK: register `TLS_CREDENTIAL_PSK` and `TLS_CREDENTIAL_PSK_ID` under one
+  security tag and enable `CONFIG_NOXTLS_FEATURE_TLS12_PSK` or
+  `CONFIG_NOXTLS_FEATURE_TLS13_PSK_CALLBACK`. A client with only a PSK uses TLS
+  1.2 on an `IPPROTO_TLS_1_2` socket when TLS 1.2 PSK is enabled, else TLS 1.3.
+- Sessions: with `TLS_SESSION_CACHE` enabled, TLS 1.3 tickets of verified
+  connections are kept (`CONFIG_NOXTLS_ZEPHYR_SOCKETS_SESSION_CACHE` entries),
+  keyed by peer address, security tags and server name. TLS 1.2 client
+  resumption is handled inside the library.
+- DTLS sockets (`IPPROTO_DTLS_1_2`, `TLS_DTLS_ROLE`) are not provided; keep the
+  native provider or use the NoxTLS DTLS API.
+
+## Windows path length
+
+Ninja and the Arm toolchain fail on Windows once an object file path passes the
+260 character limit (`CMAKE_OBJECT_PATH_MAX` warnings, then "No such file or
+directory"). The module nests several directories below the build folder, so
+keep both short, for example the module at `C:\nx\noxtls` and
+`west build -d C:\nx\b`.
 
 ## Kconfig and `noxtls_config.h`
 

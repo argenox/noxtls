@@ -115,14 +115,14 @@ int main(void)
 noxtls_return_t noxtls_poly1305_init(noxtls_poly1305_context_t *ctx, const uint8_t *key);
 ```
 
-Initialize a Poly1305 one-time authenticator context (RFC 8439 section 2.5).
+Initialize Poly1305 context
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated context. Holds the one-time key. Wipe it with noxtls_secure_zero after noxtls_poly1305_final.
-- `key` (in): 32-byte one-time key (r followed by s). A Poly1305 key must authenticate exactly one message; reuse allows forgeries. Copied into ctx.
+- `ctx`: Poly1305 context to initialize
+- `key`: MAC key (32 bytes)
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or key is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_poly1305_update`
 
@@ -130,17 +130,15 @@ Initialize a Poly1305 one-time authenticator context (RFC 8439 section 2.5).
 noxtls_return_t noxtls_poly1305_update(noxtls_poly1305_context_t *ctx, const uint8_t *data, uint32_t data_len);
 ```
 
-Add message bytes to a Poly1305 computation.
-
-Can be called any number of times with chunks of any size.
+Update Poly1305 with data
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_poly1305_init.
-- `data` (in): Message chunk, data_len bytes. May be NULL only when data_len is 0.
-- `data_len` (in): Chunk length in bytes.
+- `ctx`: Poly1305 context (must be initialized)
+- `data`: Data to authenticate
+- `data_len`: Length of data in bytes
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with data_len greater than 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_poly1305_final`
 
@@ -148,16 +146,16 @@ Can be called any number of times with chunks of any size.
 noxtls_return_t noxtls_poly1305_final(noxtls_poly1305_context_t *ctx, uint8_t *tag);
 ```
 
-Finish a Poly1305 computation and write the 16-byte tag.
-
-The context is not wiped and still holds key material: wipe it with noxtls_secure_zero. Call noxtls_poly1305_init with a fresh key before reuse. Compare tags with noxtls_ct_memcmp, not memcmp.
+Finalize Poly1305 and generate tag
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_poly1305_init.
-- `tag` (out): Receives the 16-byte tag. Caller-allocated.
+- `ctx`: Poly1305 context (must be initialized and updated)
+- `tag`: Output tag (16 bytes)
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or tag is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
+
+**Note:** The context (key r, s and the accumulator) is zeroed on return, also on failure; call noxtls_poly1305_init() before reusing it.
 
 ### `noxtls_poly1305_mac`
 
@@ -165,16 +163,16 @@ The context is not wiped and still holds key material: wipe it with noxtls_secur
 noxtls_return_t noxtls_poly1305_mac(const uint8_t *key, const uint8_t *data, uint32_t data_len, uint8_t *tag);
 ```
 
-Compute a Poly1305 tag over a complete message in one call.
+Compute Poly1305 MAC (convenience function)
 
 **Parameters:**
 
-- `key` (in): 32-byte one-time key (r followed by s). Use each key for one message only. Not retained.
-- `data` (in): Message, data_len bytes. May be NULL only when data_len is 0.
-- `data_len` (in): Message length in bytes.
-- `tag` (out): Receives the 16-byte tag. Caller-allocated.
+- `key`: MAC key (32 bytes)
+- `data`: Data to authenticate
+- `data_len`: Length of data in bytes
+- `tag`: Output tag (16 bytes)
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key or tag is NULL, or data is NULL with data_len greater than 0. NOXTLS_RETURN_FAILED if an internal step fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_chacha20_poly1305_encrypt`
 
@@ -182,22 +180,20 @@ Compute a Poly1305 tag over a complete message in one call.
 noxtls_return_t noxtls_chacha20_poly1305_encrypt(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint8_t *tag);
 ```
 
-Encrypt and authenticate with ChaCha20-Poly1305 (RFC 8439 AEAD).
-
-One-shot AEAD: the Poly1305 key is derived from ChaCha20 block 0, the payload is encrypted from block 1, and the tag covers the AAD, the ciphertext and both lengths.
+Encrypt and authenticate data using ChaCha20-Poly1305
 
 **Parameters:**
 
-- `key` (in): 32-byte (256-bit) key. Not retained.
-- `nonce` (in): 12-byte nonce. Must never repeat under the same key.
-- `aad` (in): Additional authenticated data, aad_len bytes. Authenticated, not encrypted. May be NULL when aad_len is 0.
-- `aad_len` (in): AAD length in bytes.
-- `plaintext` (in): Plaintext, plaintext_len bytes. May be NULL when plaintext_len is 0.
-- `plaintext_len` (in): Plaintext length in bytes.
-- `ciphertext` (out): Caller-allocated buffer of plaintext_len bytes. May be exactly plaintext (in place); partially overlapping buffers are not supported. May be NULL when plaintext_len is 0.
-- `tag` (out): Receives the 16-byte authentication tag. Caller-allocated.
+- `key`: Encryption key (32 bytes)
+- `nonce`: Nonce (12 bytes)
+- `aad`: Additional authenticated data (can be NULL if aad_len is 0)
+- `aad_len`: Length of AAD in bytes
+- `plaintext`: Plaintext to encrypt (can be NULL if plaintext_len is 0)
+- `plaintext_len`: Length of plaintext in bytes
+- `ciphertext`: Output buffer for ciphertext (must be at least plaintext_len bytes). May be exactly the plaintext buffer (in-place encryption, ciphertext == plaintext); partially overlapping buffers are not supported. The tag is computed over the ciphertext after it has been written.
+- `tag`: Output buffer for authentication tag (must be at least 16 bytes)
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, nonce or tag is NULL, if aad, plaintext or ciphertext is NULL with a non-zero length, or if an internal cipher or MAC step fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_chacha20_poly1305_decrypt`
 
@@ -205,22 +201,20 @@ One-shot AEAD: the Poly1305 key is derived from ChaCha20 block 0, the payload is
 noxtls_return_t noxtls_chacha20_poly1305_decrypt(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *ciphertext, uint32_t ciphertext_len, const uint8_t *tag, uint8_t *plaintext);
 ```
 
-Verify and decrypt with ChaCha20-Poly1305 (RFC 8439 AEAD).
-
-The tag is computed over the AAD and ciphertext and compared in constant time before any byte is decrypted. On mismatch the plaintext buffer is left untouched.
+Decrypt and verify data using ChaCha20-Poly1305
 
 **Parameters:**
 
-- `key` (in): 32-byte (256-bit) key. Not retained.
-- `nonce` (in): 12-byte nonce used for encryption.
-- `aad` (in): Additional authenticated data, identical to the encryption call. May be NULL when aad_len is 0.
-- `aad_len` (in): AAD length in bytes.
-- `ciphertext` (in): Ciphertext, ciphertext_len bytes (without the tag). May be NULL when ciphertext_len is 0.
-- `ciphertext_len` (in): Ciphertext length in bytes.
-- `tag` (in): 16-byte authentication tag to verify.
-- `plaintext` (out): Caller-allocated buffer of ciphertext_len bytes. May be exactly ciphertext (in place); partially overlapping buffers are not supported. May be NULL when ciphertext_len is 0.
+- `key`: Encryption key (32 bytes)
+- `nonce`: Nonce (12 bytes)
+- `aad`: Additional authenticated data (can be NULL if aad_len is 0)
+- `aad_len`: Length of AAD in bytes
+- `ciphertext`: Ciphertext to decrypt (can be NULL if ciphertext_len is 0)
+- `ciphertext_len`: Length of ciphertext in bytes
+- `tag`: Authentication tag to verify (16 bytes)
+- `plaintext`: Output buffer for plaintext (must be at least ciphertext_len bytes). May be exactly the ciphertext buffer (in-place decryption, plaintext == ciphertext); partially overlapping buffers are not supported. The tag is verified over the ciphertext before any byte is decrypted; on mismatch the buffer is left untouched.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when the tag is valid and plaintext is written. NOXTLS_RETURN_BAD_DATA on tag mismatch. NOXTLS_RETURN_NULL if key, nonce or tag is NULL, if aad, ciphertext or plaintext is NULL with a non-zero length, or if an internal cipher or MAC step fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success (authentication verified), NOXTLS_RETURN_BAD_DATA on auth failure
 
 ### `noxtls_chacha20_poly1305_self_test`
 
@@ -228,7 +222,97 @@ The tag is computed over the AAD and ciphertext and compared in constant time be
 noxtls_return_t noxtls_chacha20_poly1305_self_test(void);
 ```
 
-Run the ChaCha20-Poly1305 known-answer self-test (RFC 8439 vectors).
+Self-test function
 
-**Returns:** NOXTLS_RETURN_SUCCESS if every vector matches. Any other value means a failure.
+**Returns:** NOXTLS_RETURN_SUCCESS on success (all tests passed)
+
+### `noxtls_chacha20_poly1305_encrypt_accel_port`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_encrypt_accel_port(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint8_t *tag);
+```
+
+Optional platform hardware hook for one-shot ChaCha20-Poly1305 encryption.
+
+### `noxtls_chacha20_poly1305_decrypt_accel_port`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_decrypt_accel_port(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *ciphertext, uint32_t ciphertext_len, const uint8_t *tag, uint8_t *plaintext);
+```
+
+Optional platform hardware hook for one-shot ChaCha20-Poly1305 decryption.
+
+### `noxtls_xchacha20_poly1305_encrypt`
+
+```c
+noxtls_return_t noxtls_xchacha20_poly1305_encrypt(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint8_t *tag);
+```
+
+One-shot XChaCha20-Poly1305 encryption (24-byte nonce). Buffer rules are those of noxtls_chacha20_poly1305_encrypt().
+
+### `noxtls_xchacha20_poly1305_decrypt`
+
+```c
+noxtls_return_t noxtls_xchacha20_poly1305_decrypt(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, uint32_t aad_len, const uint8_t *ciphertext, uint32_t ciphertext_len, const uint8_t *tag, uint8_t *plaintext);
+```
+
+One-shot XChaCha20-Poly1305 decryption; the tag is checked first.
+
+### `noxtls_chacha20_poly1305_abort`
+
+```c
+void noxtls_chacha20_poly1305_abort(noxtls_chacha20_poly1305_context_t *ctx);
+```
+
+Abandon an operation: wipe the context and unverified plaintext.
+
+### `noxtls_chacha20_poly1305_init`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_init(noxtls_chacha20_poly1305_context_t *ctx, const uint8_t *key, const uint8_t *nonce, uint32_t nonce_len, noxtls_aead_dir_t dir);
+```
+
+Start an operation.
+
+**Parameters:**
+
+- `ctx`: Context to initialize.
+- `key`: 32-byte key.
+- `nonce`: Nonce; never reuse it with the same key.
+- `nonce_len`: 12 (ChaCha20-Poly1305) or, with NOXTLS_FEATURE_XCHACHA20_POLY1305, 24 (XChaCha20-Poly1305).
+- `dir`: NOXTLS_AEAD_ENCRYPT, NOXTLS_AEAD_DECRYPT or NOXTLS_AEAD_DECRYPT_UNVERIFIED.
+
+### `noxtls_chacha20_poly1305_update_aad`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_update_aad(noxtls_chacha20_poly1305_context_t *ctx, const uint8_t *aad, uint32_t aad_len);
+```
+
+Add associated data, before the first noxtls_chacha20_poly1305_update().
+
+### `noxtls_chacha20_poly1305_update`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_update(noxtls_chacha20_poly1305_context_t *ctx, const uint8_t *in, uint32_t len, uint8_t *out);
+```
+
+Encrypt or decrypt the next `len` bytes (`out` may equal `in`). With NOXTLS_AEAD_DECRYPT the `out` pointers must form one contiguous buffer whose content must not be used before verification succeeds.
+
+### `noxtls_chacha20_poly1305_finish`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_finish(noxtls_chacha20_poly1305_context_t *ctx, uint8_t *tag);
+```
+
+Finish an encryption and write the 16-byte tag.
+
+### `noxtls_chacha20_poly1305_verify_finish`
+
+```c
+noxtls_return_t noxtls_chacha20_poly1305_verify_finish(noxtls_chacha20_poly1305_context_t *ctx, const uint8_t *tag);
+```
+
+Finish a decryption with a constant-time comparison of the 16-byte tag.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA on tag mismatch, or an error.
 

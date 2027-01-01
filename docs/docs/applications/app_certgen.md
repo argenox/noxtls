@@ -1,115 +1,84 @@
 ---
 sidebar_position: 5
 title: Certgen utility
-description: "NoxTLS Certgen utility sample application: build, usage, and command-line options."
+description: "OpenSSL-compatible key, CSR, X.509 certificate, CA, and CRL generator (`certgen` / `noxtls req`, `genpkey`, `ca`)."
 ---
 
 # Certgen utility
 
-Key and certificate generation (genrsa, req) using NoxTLS.
+OpenSSL-compatible key, CSR, X.509 certificate, CA issuance, and CRL generator (`certgen`, also embedded directly in `noxtls` as `noxtls req`, `noxtls genpkey`, `noxtls ca`, `noxtls genrsa`, `noxtls genec`, `noxtls gened25519`, `noxtls gened448`, `noxtls genmldsa`, and `noxtls genslhdsa`).
 
-Commands: genrsa (generate RSA key), genec (generate EC key), req (certificate request / self-signed cert).
-genrsa options: -out &lt;name&gt; (writes &lt;name&gt;.key and &lt;name&gt;.pub), -outform DER|PEM, -bits 1024|2048|3072|4096.
-genec options: -out &lt;name&gt; (writes &lt;name&gt;.key and &lt;name&gt;.pub), -outform DER|PEM, -curve prime256v1|secp384r1|secp521r1.
-req options (for -new -x509): -key &lt;file&gt;, -out &lt;file&gt;, -days &lt;n&gt;, -subj &lt;name&gt;.
+## Building
 
-OpenSSL-like utility for generating keys and self-signed certificates using the NOXTLS library. Uses the certificate write/generate APIs when built with `NOXTLS_HAVE_CERT_WRITE`.
+Built as part of the main project when `BUILD_APPLICATIONS=ON` (default). Output binary: `./build/binary/certgen` (Make/Ninja) or `.\build\binary\Release\certgen.exe` (Windows Visual Studio).
+
+For CA issuance (`ca`), CRL generation (`crl`), CSR inspection (`req -in`), and encrypted PKCS#8 output (`-passout`), enable:
+
+```bash
+cmake -S . -B build -D BUILD_TESTS=OFF \
+  -D NOXTLS_CFG_FEATURE_X509_CA=ON \
+  -D NOXTLS_CFG_FEATURE_KEY_WRITE=ON \
+  -D NOXTLS_CFG_FEATURE_PBKDF2=ON
+cmake --build build --config Release
+```
 
 ## Commands
 
-### genrsa: Generate RSA key pair
+### `genpkey` / `genrsa` / `genec` / `gened25519` / `gened448` / `genmldsa` / `genslhdsa`
 
-Generates an RSA key pair and writes the private key to `<name>.key` and the public key (SubjectPublicKeyInfo PEM) to `<name>.pub`.
-
-**Options:**
-
-- `-out <name>`: Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
-- `-outform DER|PEM`: Format for the private key file (default: PEM). The `.pub` file is always PEM.
-- `-bits <n>`: Key size: 1024, 2048, 3072, 4096 (default: 2048)
-
-**Examples:**
+Generates private keys in PEM or DER (with optional encrypted PKCS#8 via `-passout pass:...`).
 
 ```bash
-certgen genrsa -out server -bits 2048       # writes server.key and server.pub
-certgen genrsa -out key -outform DER -bits 2048   # key.key (DER), key.pub (PEM)
+./build/binary/certgen genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out server.key
+./build/binary/certgen genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.key
+./build/binary/certgen genpkey -algorithm ED25519 -out ed.key
+./build/binary/certgen genpkey -algorithm X25519 -out x25519.key
+./build/binary/certgen genpkey -algorithm ML-DSA-65 -out pqc.key   # requires NOXTLS_CFG_FEATURE_ML_DSA=ON
 ```
 
-### genec: Generate EC key pair
+### `req` - CSR & self-signed X.509 certificate creation and inspection
 
-Generates an ECC key pair (P-256, P-384, or P-521) and writes the private key to `<name>.key` and the public key (SubjectPublicKeyInfo PEM) to `<name>.pub`. Use the `.key` file with `req -new -x509 -key` for self-signed certificate generation.
-
-**Options:**
-
-- `-out <name>`: Base name for output files: private key `<name>.key`, public key `<name>.pub`. If omitted, only the private key is written to stdout.
-- `-outform DER|PEM`: Format for the private key file (default: PEM). The `.pub` file is always PEM.
-- `-curve <name>`: Curve: `prime256v1`, `secp384r1`, or `secp521r1` (default: prime256v1)
-
-**Examples:**
+Supports **RSA, ECDSA (P-256/P-384/P-521), Ed25519, Ed448, ML-DSA, and SLH-DSA** for both self-signed certificates (`-x509`) and CSRs (`-new`), full DNs (`-subj "/C=US/ST=CA/O=Argenox/CN=localhost"`), CSPRNG 16-byte random serials (or `-set_serial`), hash selection (`-sha256`/`-sha384`/`-sha512`), inline `-newkey ... -keyout ... -nodes`, and repeatable OpenSSL-compatible `-addext` extensions (`subjectAltName`, `basicConstraints`, `keyUsage`, `extendedKeyUsage`).
 
 ```bash
-certgen genec -out client -curve prime256v1   # writes client.key and client.pub
-certgen genec -out eckey -outform DER -curve secp384r1
+# Self-signed leaf certificate with SAN (drop-in replacement for openssl req)
+./build/binary/certgen req -x509 -newkey rsa:2048 -keyout server.key -out server.crt \
+  -days 365 -nodes -subj "/C=US/O=Argenox/CN=localhost" \
+  -addext "basicConstraints=CA:FALSE" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+# Self-signed ECDSA root CA
+./build/binary/certgen req -x509 -newkey ec:P-256 -keyout ca.key -out ca.crt \
+  -days 3650 -nodes -subj "/C=US/O=Argenox/CN=NoxRoot" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+# Create and verify a CSR with SANs (RSA, EC, Ed25519, ML-DSA, etc.)
+./build/binary/certgen req -new -newkey rsa:2048 -keyout leaf.key -out leaf.csr \
+  -nodes -subj "/CN=svc.local" -addext "subjectAltName=DNS:svc.local,IP:127.0.0.1"
+./build/binary/certgen req -in leaf.csr -text -verify -noout
 ```
 
-### req: Certificate request / self-signed certificate
+### `ca` & `crl` - Certificate issuance and CRL generation
 
-When built with **`NOXTLS_HAVE_CERT_WRITE=ON`**, `req -new -x509` creates a self-signed X.509 certificate. It requires an **ECC private key** (e.g. P-256); RSA keys are not supported for cert generation by the library.
-
-**Options:**
-
-- `-new -x509`: Create self-signed certificate
-- `-key <file>`: Private key file (ECC key, PEM or DER)
-- `-out <file>`: Output certificate file
-- `-outform DER|PEM`: Output format (default: PEM)
-- `-days <n>`: Validity in days (default: 365)
-- `-subj <name>`: Subject, e.g. `/CN=localhost`
-
-**Examples:**
+Requires `-DNOXTLS_CFG_FEATURE_X509_CA=ON`:
 
 ```bash
-# Generate an ECC key with certgen, then create a self-signed cert
-certgen genec -out client -curve prime256v1    # client.key, client.pub
-certgen req -new -x509 -key client.key -out cert.pem -days 365 -subj /CN=localhost
+# Sign a CSR with the root CA
+./build/binary/certgen ca -in leaf.csr -cert ca.crt -key ca.key -out leaf.crt -days 365
 
-certgen req -new -x509 -key client.key -out cert.der -outform DER -days 730 -subj /CN=myserver
+# Generate a signed CRL
+./build/binary/certgen crl -cert ca.crt -key ca.key -revoke 01234567 -out ca.crl -days 30
 ```
-
-If the build does not have `NOXTLS_HAVE_CERT_WRITE`, `req -new -x509` prints a message and exits; use OpenSSL to create the certificate in that case.
-
-## Build
-
-From the project root:
-
-```bash
-mkdir build && cd build
-cmake ..
-cmake --build . --target certgen
-```
-
-To enable self-signed certificate generation (ECC), configure with:
-
-```bash
-cmake -DNOXTLS_HAVE_CERT_WRITE=ON ..
-cmake --build . --target certgen
-```
-
-The `certgen` executable is written to `binary/` in the repository root.
 
 ## Comparison with OpenSSL
 
-| OpenSSL command              | certgen equivalent                    |
-|-----------------------------|--------------------------------------|
-| `openssl genrsa -out key.pem 2048` | `certgen genrsa -out key -bits 2048` (writes key.key and key.pub) |
-| `openssl genrsa -out key.der -outform DER 2048` | `certgen genrsa -out key -outform DER -bits 2048` |
-| `openssl ecparam -genkey -name prime256v1 -out key.pem` | `certgen genec -out key -curve prime256v1` (writes key.key and key.pub) |
-| `openssl req -new -x509 -key key.pem -out cert.pem -days 365 -subj /CN=localhost` | `certgen req -new -x509 -key key.key -out cert.pem -days 365 -subj /CN=localhost` (requires ECC key and `NOXTLS_HAVE_CERT_WRITE=ON`) |
-
-## Examples
-
-certgen genrsa -out server -bits 2048
-certgen genec -out client -curve prime256v1
-certgen req -new -x509 -key client.key -out cert.pem -days 365 -subj /CN=localhost
-
+| OpenSSL command | NoxTLS equivalent (`noxtls` or `certgen`) |
+|---|---|
+| `openssl genpkey -algorithm ED25519 -out k.pem` | `noxtls genpkey -algorithm ED25519 -out k.pem` |
+| `openssl req -x509 -newkey rsa:2048 ... -addext ...` | `noxtls req -x509 -newkey rsa:2048 ... -addext ...` |
+| `openssl req -in req.csr -text -verify -noout` | `noxtls req -in req.csr -text -verify -noout` |
+| `openssl verify -CAfile ca.crt -verify_hostname host leaf.crt` | `noxtls verify -i leaf.crt -C ca.crt -H host` |
 
 ## Private key files
 

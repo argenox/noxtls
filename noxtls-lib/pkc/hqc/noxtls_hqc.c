@@ -1,10 +1,36 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial */
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_hqc.c
+* Summary: HQC key encapsulation mechanism public API dispatcher.
+*
+*
+*****************************************************************************/
 #include "noxtls_hqc_internal.h"
 
 #if NOXTLS_FEATURE_HQC
 #include "common/noxtls_ct.h"
 #include "pkc/noxtls_pkc_rng.h"
 
+/**
+ * @internal
+ * @brief HQC backend.
+ * @param param Algorithm parameter set identifier.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static const hqc_backend_t *hqc_backend(noxtls_hqc_param_t param)
 {
     switch(param) {
@@ -19,24 +45,49 @@ static const hqc_backend_t *hqc_backend(noxtls_hqc_param_t param)
     }
 }
 
+/**
+ * @brief HQC public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hqc_public_key_len(noxtls_hqc_param_t param)
 {
     const hqc_backend_t *backend = hqc_backend(param);
     return (backend != NULL) ? backend->public_key_len : 0U;
 }
 
+/**
+ * @brief HQC ciphertext len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hqc_ciphertext_len(noxtls_hqc_param_t param)
 {
     const hqc_backend_t *backend = hqc_backend(param);
     return (backend != NULL) ? backend->ciphertext_len : 0U;
 }
 
+/**
+ * @brief HQC message len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_hqc_message_len(noxtls_hqc_param_t param)
 {
     const hqc_backend_t *backend = hqc_backend(param);
     return (backend != NULL) ? backend->message_len : 0U;
 }
 
+/**
+ * @internal
+ * @brief HQC check keygen.
+ * @param backend Backend input.
+ * @param pk Pk input.
+ * @param pk_capacity Pk capacity in bytes.
+ * @param sk Sk input.
+ * @param sk_capacity Sk capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_check_keygen(const hqc_backend_t *backend,
                                         const uint8_t *pk, uint32_t pk_capacity,
                                         const uint8_t *sk, uint32_t sk_capacity)
@@ -53,6 +104,18 @@ static noxtls_return_t hqc_check_keygen(const hqc_backend_t *backend,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief HQC check encaps.
+ * @param backend Backend input.
+ * @param pk Pk input.
+ * @param pk_len Pk len in bytes.
+ * @param ct Ciphertext buffer.
+ * @param ct_capacity Constant-time capacity in bytes.
+ * @param ss Ss input.
+ * @param ss_capacity Ss capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t hqc_check_encaps(const hqc_backend_t *backend,
                                         const uint8_t *pk, uint32_t pk_len,
                                         const uint8_t *ct, uint32_t ct_capacity,
@@ -74,6 +137,15 @@ static noxtls_return_t hqc_check_encaps(const hqc_backend_t *backend,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief HQC keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param pk Pk parameter.
+ * @param pk_capacity Pk capacity in bytes.
+ * @param sk Sk parameter.
+ * @param sk_capacity Sk capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hqc_keygen(noxtls_hqc_param_t param,
                                   uint8_t *pk, uint32_t pk_capacity,
                                   uint8_t *sk, uint32_t sk_capacity)
@@ -91,6 +163,17 @@ noxtls_return_t noxtls_hqc_keygen(noxtls_hqc_param_t param,
     return rc;
 }
 
+/**
+ * @brief HQC keygen derand.
+ * @param param Algorithm parameter set identifier.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param pk Pk parameter.
+ * @param pk_capacity Pk capacity in bytes.
+ * @param sk Sk parameter.
+ * @param sk_capacity Sk capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hqc_keygen_derand(noxtls_hqc_param_t param,
                                          const uint8_t *seed, uint32_t seed_len,
                                          uint8_t *pk, uint32_t pk_capacity,
@@ -110,6 +193,17 @@ noxtls_return_t noxtls_hqc_keygen_derand(noxtls_hqc_param_t param,
     return backend->keygen(seed, pk, sk);
 }
 
+/**
+ * @brief HQC encaps.
+ * @param param Algorithm parameter set identifier.
+ * @param pk Pk input.
+ * @param pk_len Pk len in bytes.
+ * @param ct Ciphertext buffer.
+ * @param ct_capacity Constant-time capacity in bytes.
+ * @param ss Ss parameter.
+ * @param ss_capacity Ss capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hqc_encaps(noxtls_hqc_param_t param,
                                   const uint8_t *pk, uint32_t pk_len,
                                   uint8_t *ct, uint32_t ct_capacity,
@@ -129,6 +223,21 @@ noxtls_return_t noxtls_hqc_encaps(noxtls_hqc_param_t param,
     return rc;
 }
 
+/**
+ * @brief HQC encaps derand.
+ * @param param Algorithm parameter set identifier.
+ * @param pk Pk input.
+ * @param pk_len Pk len in bytes.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param salt Salt buffer.
+ * @param salt_len Salt length in bytes.
+ * @param ct Ciphertext buffer.
+ * @param ct_capacity Constant-time capacity in bytes.
+ * @param ss Ss parameter.
+ * @param ss_capacity Ss capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hqc_encaps_derand(noxtls_hqc_param_t param,
                                          const uint8_t *pk, uint32_t pk_len,
                                          const uint8_t *message, uint32_t message_len,
@@ -150,6 +259,17 @@ noxtls_return_t noxtls_hqc_encaps_derand(noxtls_hqc_param_t param,
     return backend->encaps(pk, message, salt, ct, ss);
 }
 
+/**
+ * @brief HQC decaps.
+ * @param param Algorithm parameter set identifier.
+ * @param sk Sk input.
+ * @param sk_len Sk len in bytes.
+ * @param ct Ciphertext buffer.
+ * @param ct_len Ciphertext length in bytes.
+ * @param ss Ss parameter.
+ * @param ss_capacity Ss capacity in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_hqc_decaps(noxtls_hqc_param_t param,
                                   const uint8_t *sk, uint32_t sk_len,
                                   const uint8_t *ct, uint32_t ct_len,

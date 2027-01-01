@@ -15,7 +15,7 @@
 *
 *
 * File:    noxtls_drbg.h
-* Summary: Deterministic Random Bit Generator (DRBG) - AES-CTR-DRBG per NIST SP 800-90A
+* Summary: Deterministic Random Bit Generator (DRBG) interface per NIST SP 800-90A
 *
 *****************************************************************************/
 
@@ -26,7 +26,15 @@
 #define NOXTLS_DRBG_H_
 
 #include <stdint.h>
+#include "noxtls_config.h"
+#include "noxtls_accel_port.h"
 #include "noxtls_common.h"
+#include "mdigest/noxtls_hash.h"
+
+/* Application-local configuration headers that predate the mechanism switches. */
+#ifndef NOXTLS_FEATURE_CTR_DRBG
+#define NOXTLS_FEATURE_CTR_DRBG 1
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +50,13 @@ extern "C" {
  *  - without derivation function (drbg_instantiate_ex(..., DRBG_FLAG_NO_DF, ...)):
  *    entropy input must be seedlen bytes of FULL entropy.
  * Optional prediction resistance (DRBG_FLAG_PREDICTION_RESISTANCE).
+ *
+ * With NOXTLS_FEATURE_CTR_DRBG=0 the same drbg_*() functions are served by
+ * HMAC_DRBG or Hash_DRBG (NOXTLS_DRBG_DEFAULT_MECHANISM) with SHA-256; the
+ * DRBG_AES128/192/256 argument then only selects the security strength
+ * (128/192/256 bits), DRBG_FLAG_NO_DF is rejected and drbg_update() does not
+ * exist. HMAC_DRBG and Hash_DRBG also have their own APIs
+ * (noxtls_drbg_hmac.h, noxtls_drbg_hash.h) in every build that enables them.
  */
 
 /* DRBG constants per NIST SP 800-90A Rev.1 Table 3 */
@@ -96,7 +111,7 @@ typedef uint32_t noxtls_entropy_source_t;
  *        Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds).
  *
  * Contract for ports (the DRBG's entropy input, SP 800-90A section 8.6.3 / SP 800-90C):
- *  - Fill exactly entropy_cb_out_len bytes and return NOXTLS_RETURN_SUCCESS, or
+ *  - Fill exactly @p entropy_cb_out_len bytes and return NOXTLS_RETURN_SUCCESS, or
  *    return another code (the DRBG then fails closed). Never report success for
  *    fewer, stale or repeated bytes.
  *  - Every byte must carry full entropy (8 bits of min-entropy per byte): output
@@ -125,6 +140,14 @@ typedef noxtls_return_t (*noxtls_entropy_cb_t)(uint8_t *entropy_cb_out, uint32_t
 #endif
 #endif
 
+#if NOXTLS_FEATURE_HMAC_DRBG
+#include "noxtls_drbg_hmac.h"
+#endif
+#if NOXTLS_FEATURE_HASH_DRBG
+#include "noxtls_drbg_hash.h"
+#endif
+
+#if NOXTLS_FEATURE_CTR_DRBG
 /* Seed and key lengths are derived from aes_type, not stored (64 bytes). */
 typedef struct
 {
@@ -137,17 +160,23 @@ typedef struct
     uint8_t reserved;                 /* Zero */
     uint32_t fork_id;                 /* getpid() at the last (re)seed with NOXTLS_DRBG_FORK_DETECT, else 0 */
 } drbg_state_t;
+#elif NOXTLS_DRBG_DEFAULT_MECHANISM == NOXTLS_DRBG_MECHANISM_HMAC
+typedef noxtls_hmac_drbg_state_t drbg_state_t;
+#else
+typedef noxtls_hash_drbg_state_t drbg_state_t;
+#endif
 
 /**
  * @brief Get entropy input from the configured source (see noxtls_drbg_set_entropy_source()).
  *
- * @param[out] entropy_out Receives entropy_out_len bytes. Caller-allocated. Must not be NULL.
- * @param[in] entropy_out_len Number of entropy bytes to produce.
+ * @param entropy_out Output buffer for entropy
+ * @param entropy_out_len Required entropy length in bytes
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_FAILED when the
  *         selected source cannot deliver (never falls back to predictable bytes)
  */
 noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_out_len);
 
+#if NOXTLS_PORT_ENTROPY_ACCEL
 /**
  * @brief Optional platform hook: fill a buffer from a hardware entropy source.
  *
@@ -161,39 +190,11 @@ noxtls_return_t noxtls_drbg_get_entropy(uint8_t *entropy_out, uint32_t entropy_o
  * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NOT_SUPPORTED when the hardware cannot serve the request.
  */
 noxtls_return_t noxtls_drbg_entropy_accel_port(uint8_t *entropy_buffer, uint32_t entropy_len);
+#endif /* NOXTLS_PORT_ENTROPY_ACCEL */
 
-/**
- * @brief Select the entropy source used by noxtls_drbg_get_entropy().
- *
- * @details The selection is one process-wide variable with no locking. Set it once at start-up,
- * before any call that draws random bits. The default is NOXTLS_ENTROPY_SOURCE_AUTO, which
- * tries a hardware entropy port when one is built in and then the operating-system source. On
- * Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds AUTO uses the callback installed with
- * noxtls_drbg_set_entropy_callback().
- * @param[in] source NOXTLS_ENTROPY_SOURCE_AUTO, NOXTLS_ENTROPY_SOURCE_WINDOWS_CSPRNG, NOXTLS_ENTROPY_SOURCE_UNIX_URANDOM, NOXTLS_ENTROPY_SOURCE_CUSTOM or NOXTLS_ENTROPY_SOURCE_DUMMY. DUMMY is predictable and is for tests only.
- */
 void noxtls_drbg_set_entropy_source(noxtls_entropy_source_t source);
-/**
- * @brief Return the entropy source selected by noxtls_drbg_set_entropy_source().
- *
- * @return The current noxtls_entropy_source_t value.
- */
 noxtls_entropy_source_t noxtls_drbg_get_entropy_source(void);
-/**
- * @brief Install the custom entropy callback.
- *
- * @details The callback is used when the source is NOXTLS_ENTROPY_SOURCE_CUSTOM, and by the
- * AUTO source on Zephyr and NOXTLS_CUSTOM_ENTROPY_ONLY builds. The pointer is stored in one
- * process-wide variable with no locking. Install it once at start-up. See noxtls_entropy_cb_t
- * for the contract the callback must meet.
- * @param[in] cb Callback, or NULL to remove it. The function must stay valid for as long as it is installed.
- */
 void noxtls_drbg_set_entropy_callback(noxtls_entropy_cb_t cb);
-/**
- * @brief Return the callback installed with noxtls_drbg_set_entropy_callback().
- *
- * @return The current callback pointer, or NULL if none is installed.
- */
 noxtls_entropy_cb_t noxtls_drbg_get_entropy_callback(void);
 
 /**
@@ -300,6 +301,7 @@ noxtls_return_t drbg_reseed(drbg_state_t *state,
                               const uint8_t *additional_input,
                               uint32_t add_input_len);
 
+#if NOXTLS_FEATURE_CTR_DRBG
 /**
  * @brief Update the DRBG state
  *
@@ -319,6 +321,14 @@ noxtls_return_t drbg_update(drbg_state_t *state,
                                uint32_t provided_data_len);
 
 /**
+ * @brief CTR_DRBG known-answer test (AES-256 when enabled, else AES-128).
+ *
+ * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED
+ */
+noxtls_return_t noxtls_ctr_drbg_self_test(void);
+#endif
+
+/**
  * @brief Uninstantiate the DRBG (SP 800-90A section 9.4): zeroize the whole state.
  *
  * @param state DRBG state structure
@@ -329,7 +339,7 @@ noxtls_return_t noxtls_drbg_uninstantiate(drbg_state_t *state);
 /**
  * @brief Integrator lock callback for the library's shared random-generator state.
  *
- * Called with the lock_user pointer given to noxtls_drbg_set_lock_callbacks().
+ * Called with the @p lock_user pointer given to noxtls_drbg_set_lock_callbacks().
  * The lock callback must block until the lock is held; the unlock callback
  * releases it. The lock need not be recursive: the library never takes it twice
  * on one thread. Typical implementations wrap a pthread mutex, a FreeRTOS

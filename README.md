@@ -21,7 +21,7 @@
 - **Predictable memory.** Use the system heap, a static buffer pool, or build-time sized static memory with no heap at all.
 - **Conservative defaults.** TLS 1.0 and 1.1 are off. TLS 1.2 CBC and static RSA suites are opt-in. Clients have no default trust store.
 - **Side-channel profiles.** Choose `performance`, `balanced` (default) or `constant_time_strict` at build time.
-- **MISRA C:2025.** The code is written against MISRA C:2025. Static analysis (cppcheck, clang-tidy, scan-build) and CodeQL run in CI.
+- **MISRA C:2025 & security verification.** The code is written against MISRA C:2025 (0 conclusive Mandatory, 17 conclusive Required in default builds; 0 in static-memory, stdio-free builds). Static analysis (cppcheck, clang-tidy, scan-build), CodeQL, ASan + UBSan, libFuzzer, Valgrind TIMECOP, and dudect run in CI.
 - **Portable.** Cortex-M, embedded Linux, desktop, [Zephyr RTOS](ports/zephyr/README.md) and [ESP-IDF](ports/esp-idf/README.md).
 
 ## Features
@@ -41,9 +41,9 @@
 
 ## Project Status
 
-- In Beta. The current release is 0.4.0. APIs can still change between minor releases.
+- In Beta. The current release is 0.5.50. APIs can still change between minor releases.
 - Actively developed, with continuous integration on Linux, macOS and Windows.
-- Release 0.4.0 resolves the 60 findings of a security audit of the TLS, DTLS, X.509 and cryptography code. See the [release notes](https://docs.noxtls.com/docs/release-notes).
+- Release 0.5.50 adds software and clean-room hardware cryptographic optimizations across Cortex-M4/M33/M7, Cortex-A9/A53+, RISC-V, and x86_64, constant-time ECC/ECDH/ECDSA/bignum hardening verified under Valgrind TIMECOP and dudect, continuous ASan + UBSan + libFuzzer CI gates, and CycloneDX 1.5 SBOM + SHA256SUMS release artifacts. See the [release notes](https://docs.noxtls.com/docs/release-notes), [security fixes](https://docs.noxtls.com/docs/security-fixes), and [benchmarks](https://docs.noxtls.com/docs/benchmarks).
 - To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Getting Started
@@ -85,7 +85,7 @@ Complete example programs are in [`applications/examples/`](applications/example
 
 ## Documentation
 
-The [NoxTLS documentation](https://docs.noxtls.com) is built with Docusaurus from the `docs/` directory. Use the version menu in the navigation bar to switch between releases, for example 0.4.0 and 0.3.4. [docs/VERSIONING.md](docs/VERSIONING.md) describes how a release snapshot is made.
+The [NoxTLS documentation](https://docs.noxtls.com) is built with Docusaurus from the `docs/` directory. Use the version menu in the navigation bar to switch between releases, for example 0.5.50, 0.4.0 and 0.3.4. [docs/VERSIONING.md](docs/VERSIONING.md) describes how a release snapshot is made.
 
 ## License
 

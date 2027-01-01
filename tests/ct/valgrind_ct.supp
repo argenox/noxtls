@@ -1,0 +1,170 @@
+# Valgrind TIMECOP / ctgrind narrow declassification suppressions for NoxTLS.
+#
+# Because the NoxTLS library is verified unmodified (without embedding Valgrind
+# VALGRIND_MAKE_MEM_DEFINED declassification macros inside library code),
+# a small number of legitimate public accept/reject, key-invariant, or
+# fault-injection verdict checks inherit byte-level taint from poisoned secrets:
+#
+#   1. AEAD authentication verdict (noxtls_aes_gcm_decrypt,
+#      noxtls_chacha20_poly1305_decrypt_impl): tag comparison runs in constant
+#      time (noxtls_secret_memcmp / noxtls_ct_memcmp); only the final boolean
+#      decides whether to release plaintext or return NOXTLS_RETURN_BAD_DATA.
+#   2. RFC 7748 / ECDH public all-zero / infinity rejection verdicts
+#      (noxtls_x25519_shared_secret, noxtls_x448_shared_secret,
+#      noxtls_ecdh_compute_shared_secret_ex): the Montgomery ladder / ECC scalar
+#      multiply and full-buffer zero scan run in constant time; only the single
+#      final public rejection check (acc == 0) branches.
+#   3. ECDSA public key-validity, RFC 6979 rejection-sampling acceptance, and
+#      (r == 0 / s == 0) FIPS 186-5 retry verdicts (ecdsa_private_scalar_valid,
+#      ecdsa_nonce_next, ecdsa_sign_body): scalar multiply, Fermat inversion
+#      (p256_scalar_inv_mod_ct / ecdsa_bn_mod_inv_fermat_ct), and all modular
+#      arithmetic run in constant time with zero secret-dependent loops.
+#   4. RSA private-key CRT presence & Bellcore fault-injection check
+#      (rsa_private_op*), final PKCS#1 v1.5 status return (noxtls_rsa_decrypt*),
+#      and odd-prime structural preconditions (p/q != 0, != 1, odd, MSB set)
+#      strictly when invoked from rsa_crt_exp*: every RSA key of size key_bits
+#      has odd full-width primes p, q > 1, but Valgrind byte taint marks bit 0
+#      and bit 7 of their boundary bytes.
+#
+# IMPORTANT: Each rule matches ONLY the exact top frame (or explicit rsa_crt_exp
+# caller chain, never a leading '...' wildcard). Any secret-dependent branch or
+# table lookup inside inner primitives (AES, GHASH, ChaCha20, Poly1305, X25519,
+# X448, Ed25519, Ed448, ECC point/scalar arithmetic, p256_scalar_inv_mod_ct,
+# bn_mont_mul, bn_mont_sqr, rsa_sub_mod_ct, rsa_pkcs1_v15_unpad_ct, ML-KEM, HQC)
+# is NOT suppressed and will fail Valgrind immediately.
+
+{
+   noxtls_aes_gcm_decrypt_public_tag_verdict
+   Memcheck:Cond
+   fun:noxtls_aes_gcm_decrypt*
+}
+
+{
+   noxtls_chacha20_poly1305_decrypt_public_tag_verdict
+   Memcheck:Cond
+   fun:noxtls_chacha20_poly1305_decrypt_impl*
+}
+
+{
+   noxtls_x25519_public_all_zero_rejection
+   Memcheck:Cond
+   fun:noxtls_x25519_shared_secret*
+}
+
+{
+   noxtls_x448_public_all_zero_rejection
+   Memcheck:Cond
+   fun:noxtls_x448_shared_secret*
+}
+
+{
+   noxtls_ecdh_public_infinity_rejection
+   Memcheck:Cond
+   fun:noxtls_ecdh_compute_shared_secret_ex*
+}
+
+{
+   noxtls_ecdsa_public_key_range_check
+   Memcheck:Cond
+   fun:ecdsa_private_scalar_valid*
+}
+
+{
+   noxtls_ecdsa_rfc6979_rejection_sampling
+   Memcheck:Cond
+   fun:ecdsa_nonce_next*
+}
+
+{
+   noxtls_ecdsa_public_r_s_nonzero_retry
+   Memcheck:Cond
+   fun:ecdsa_sign_body*
+}
+
+{
+   noxtls_rsa_private_op_crt_presence_and_fault_check
+   Memcheck:Cond
+   fun:rsa_private_op*
+}
+
+{
+   noxtls_rsa_decrypt_public_status_return
+   Memcheck:Cond
+   fun:noxtls_rsa_decrypt*
+}
+
+{
+   noxtls_rsa_crt_mod_ct_prime_preconditions_direct
+   Memcheck:Cond
+   fun:noxtls_bn_mod_ct*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mod_ct_prime_preconditions_mul_mod
+   Memcheck:Cond
+   fun:noxtls_bn_mod_ct*
+   fun:rsa_mul_mod*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mont_rr_prime_width_mod_ct
+   Memcheck:Cond
+   fun:bn_mont_RR*
+   fun:noxtls_bn_mod_ct*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mont_rr_prime_width_mul_mod
+   Memcheck:Cond
+   fun:bn_mont_RR*
+   fun:noxtls_bn_mod_ct*
+   fun:rsa_mul_mod*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mont_rr_prime_width_mod_exp
+   Memcheck:Cond
+   fun:bn_mont_RR*
+   fun:bn_mod_exp_mont*
+   fun:noxtls_bn_mod_exp_service*
+}
+
+{
+   noxtls_rsa_crt_mod_exp_prime_parity
+   Memcheck:Cond
+   fun:bn_mod_exp_mont*
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mod_exp_prime_parity_direct
+   Memcheck:Cond
+   fun:bn_mod_exp_mont*
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mod_exp_service_prime_not_one_part
+   Memcheck:Cond
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp*
+   fun:rsa_crt_exp*
+}
+
+{
+   noxtls_rsa_crt_mod_exp_service_prime_not_one
+   Memcheck:Cond
+   fun:noxtls_bn_mod_exp_service*
+   fun:noxtls_bn_mod_exp*
+   fun:rsa_crt_exp*
+}

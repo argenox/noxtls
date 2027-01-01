@@ -32,6 +32,12 @@
 
 #if NOXTLS_FEATURE_XMSS
 
+/**
+ * @brief XMSS WOTS+ checksum.
+ * @param p P input.
+ * @param msg Input message buffer.
+ * @return Computed result or status value.
+ */
 uint32_t xmss_wots_checksum(const xmss_params_t *p, const uint8_t *msg)
 {
     uint32_t csum = 0U;
@@ -45,6 +51,14 @@ uint32_t xmss_wots_checksum(const xmss_params_t *p, const uint8_t *msg)
     return csum;
 }
 
+/**
+ * @brief XMSS WOTS+ digit.
+ * @param p P input.
+ * @param msg Input message buffer.
+ * @param csum Csum parameter.
+ * @param i I parameter.
+ * @return Computed result or status value.
+ */
 uint32_t xmss_wots_digit(const xmss_params_t *p, const uint8_t *msg, uint32_t csum, uint32_t i)
 {
     if(i < (uint32_t)p->len1) {
@@ -59,6 +73,16 @@ uint32_t xmss_wots_digit(const xmss_params_t *p, const uint8_t *msg, uint32_t cs
 }
 
 /* x <- chain(x, start, steps) (Algorithm 2); adrs is an OTS address with the chain set. */
+/**
+ * @internal
+ * @brief XMSS chain.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param x X parameter.
+ * @param start Start parameter.
+ * @param steps Steps parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_chain(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN],
                                   uint8_t *x, uint32_t start, uint32_t steps)
 {
@@ -76,6 +100,15 @@ static noxtls_return_t xmss_chain(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_
 }
 
 /* WOTS+ secret key element i (SP 800-208: PRF_keygen(SK_SEED, PUB_SEED || ADRS)). */
+/**
+ * @internal
+ * @brief XMSS WOTS+ sk.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param i I parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_wots_sk(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN], uint32_t i, uint8_t *out)
 {
     xmss_adrs_set_word(adrs, XMSS_ADRS_W_CHAIN, i);
@@ -84,6 +117,11 @@ static noxtls_return_t xmss_wots_sk(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADR
     return xmss_prf_keygen(hc, adrs, out);
 }
 
+/**
+ * @internal
+ * @brief XMSS ltree init.
+ * @param lt Lt parameter.
+ */
 static void xmss_ltree_init(xmss_ltree_t *lt)
 {
     lt->top = 0U;
@@ -91,6 +129,18 @@ static void xmss_ltree_init(xmss_ltree_t *lt)
 }
 
 /* Combine left || right at L-tree height `level`, parent index `index`. */
+/**
+ * @internal
+ * @brief XMSS ltree hash.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param level Level parameter.
+ * @param index Index parameter.
+ * @param left Left input.
+ * @param right Right input.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_ltree_hash(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN],
                                        uint32_t level, uint32_t index, const uint8_t *left,
                                        const uint8_t *right, uint8_t *out)
@@ -105,6 +155,15 @@ static noxtls_return_t xmss_ltree_hash(const xmss_hctx_t *hc, uint8_t adrs[XMSS_
  * immediately (treehash), which yields exactly the pairs of Algorithm 8 for
  * every complete subtree; the odd elements Algorithm 8 lifts unchanged are
  * merged in xmss_ltree_finish().
+ */
+/**
+ * @internal
+ * @brief XMSS ltree push.
+ * @param hc Hc input.
+ * @param lt Lt parameter.
+ * @param adrs 32-byte hash address structure.
+ * @param node Node input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t xmss_ltree_push(const xmss_hctx_t *hc, xmss_ltree_t *lt,
                                        uint8_t adrs[XMSS_ADRS_LEN], const uint8_t *node)
@@ -139,6 +198,15 @@ static noxtls_return_t xmss_ltree_push(const xmss_hctx_t *hc, xmss_ltree_t *lt,
  * height of its left neighbour, keeping index >> (levels lifted), and then
  * hashed with it at that height.
  */
+/**
+ * @internal
+ * @brief XMSS ltree finish.
+ * @param hc Hc input.
+ * @param lt Lt parameter.
+ * @param adrs 32-byte hash address structure.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_ltree_finish(const xmss_hctx_t *hc, xmss_ltree_t *lt,
                                          uint8_t adrs[XMSS_ADRS_LEN], uint8_t *out)
 {
@@ -162,6 +230,15 @@ static noxtls_return_t xmss_ltree_finish(const xmss_hctx_t *hc, xmss_ltree_t *lt
     return rc;
 }
 
+/**
+ * @brief XMSS gen leaf.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param leaf Leaf parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_gen_leaf(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree, uint32_t leaf, uint8_t *out)
 {
     uint8_t ots[XMSS_ADRS_LEN];
@@ -192,6 +269,16 @@ noxtls_return_t xmss_gen_leaf(const xmss_hctx_t *hc, uint32_t layer, uint64_t tr
     return rc;
 }
 
+/**
+ * @brief XMSS WOTS+ sign.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param leaf Leaf parameter.
+ * @param msg Input message buffer.
+ * @param sig Signature buffer or structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_wots_sign(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree, uint32_t leaf,
                                const uint8_t *msg, uint8_t *sig)
 {
@@ -214,6 +301,17 @@ noxtls_return_t xmss_wots_sign(const xmss_hctx_t *hc, uint32_t layer, uint64_t t
     return rc;
 }
 
+/**
+ * @brief XMSS root from sig.
+ * @param hc Hc input.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param leaf Leaf parameter.
+ * @param msg Input message buffer.
+ * @param sig Signature buffer or structure.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_root_from_sig(const xmss_hctx_t *hc, uint32_t layer, uint64_t tree, uint32_t leaf,
                                    const uint8_t *msg, const uint8_t *sig, uint8_t *root)
 {

@@ -29,8 +29,17 @@
 #include "noxtls_camellia.h"
 #include "noxtls_common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Key schedule: kw[4], ke[6], k[24] (64-bit subkeys) */
 noxtls_return_t noxtls_camellia_key_schedule(const uint8_t* key, uint64_t* kw, uint64_t* ke, uint64_t* k, noxtls_camellia_type_t type);
+
+/* Encrypt one block with an existing key schedule (output may equal data). */
+noxtls_return_t noxtls_camellia_encrypt_block_scheduled(const uint64_t* kw, const uint64_t* ke, const uint64_t* k,
+                                                        noxtls_camellia_type_t type,
+                                                        const uint8_t* data, uint8_t* output);
 
 /* Block encrypt/decrypt (16-byte block) */
 noxtls_return_t noxtls_camellia_encrypt_block_internal(const uint8_t* key, const uint8_t* data, uint8_t* output, noxtls_camellia_type_t type);
@@ -44,5 +53,12 @@ noxtls_return_t noxtls_camellia_check_oneshot_args(const uint8_t* key, const uin
 /* Increment a 128-bit CTR counter block (big-endian, wraps mod 2^128). Used by
  * both the one-shot and the streaming CTR implementations. */
 void noxtls_camellia_counter_inc(uint8_t counter[NOXTLS_CAMELLIA_BLOCK_LENGTH]);
+
+/** @} */
+
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_CAMELLIA_INTERNAL_H_ */

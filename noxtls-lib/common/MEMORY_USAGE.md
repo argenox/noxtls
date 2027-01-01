@@ -124,6 +124,23 @@ runtime public-key table. The low-RAM verification option requires the flash
 precompute option and trades some verification speed for substantially lower
 peak and retained heap use.
 
+## P-384 embedded-memory options
+
+secp384r1 scalar multiplication (`NOXTLS_ECC_P384_FAST`, default on) runs on
+dedicated 32-bit limb arithmetic and uses no heap: one workspace of about 4 KiB
+on the stack per operation, wiped on return. `NOXTLS_ECC_P384_FLASH_PRECOMPUTE`
+(default on) adds a read-only generator comb table for key generation, ECDSA
+signing and the generator side of verification: 6048 bytes with
+`NOXTLS_ECC_P384_COMB_WIDTH=6` (default), 1440 bytes with width 4. Without the
+table the generator is multiplied like any other point (about twice the time of
+a fixed-base multiplication). Measured on a Cortex-M33 (`-Os`, deepest stack /
+peak heap in bytes, with NOXTLS_ECC_RANDOMIZE_COORDINATES=1): key generation
+4548 / 0, ECDH 4644 / 0, ECDSA sign 5212 / 1074, ECDSA verify 5548 / 832 (the
+generic code without randomization: 5324 / 3072, 5388 / 3072, 5740 / 3714,
+5988 / 3472). With `NOXTLS_ECC_RANDOMIZE_COORDINATES` the secret-scalar paths
+start from a randomized Jacobian representation, and a generator table point
+that enters an empty accumulator is scaled by the same random element.
+
 ## Notes
 
 - When `NOXTLS_USE_STATIC_BUFFERS` is 0 (default), all functions use system malloc/free

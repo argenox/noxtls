@@ -111,20 +111,18 @@ int main(void)
 noxtls_return_t noxtls_aes_encrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Encrypt with AES-CBC (NIST SP 800-38A section 6.2).
-
-If data_len is not a multiple of 16, the final partial block is padded with zero bytes and one full ciphertext block is written for it. The padding length is not recorded, so apply PKCS#7 or another unambiguous padding yourself and pass whole blocks when the receiver must recover the exact length. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
+Encrypt data with AES-CBC.
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Must be unpredictable and unique per message under one key. NULL selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
-- `output` (out): Caller-allocated buffer of data_len rounded up to a multiple of 16 bytes. May be exactly data (in place) when data_len is a multiple of 16.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size.
+- `data`: Input plaintext buffer.
+- `data_len`: Input length in bytes.
+- `iv`: Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes. NULL is rejected with NOXTLS_RETURN_NULL; earlier releases treated NULL as a zero IV, so callers that relied on that must pass an explicit zero IV.
+- `output`: Output ciphertext buffer.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is within 15 bytes of UINT32_MAX. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
 
 ### `noxtls_aes_decrypt_cbc`
 
@@ -132,18 +130,58 @@ If data_len is not a multiple of 16, the final partial block is padded with zero
 noxtls_return_t noxtls_aes_decrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Decrypt with AES-CBC (NIST SP 800-38A section 6.2).
-
-No padding is removed: the caller strips and validates padding. CBC gives no integrity protection, so authenticate the ciphertext (for example with HMAC) before decrypting. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
+Decrypt data with AES-CBC.
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption. NULL selects an all-zero IV.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in-place decryption, as used for TLS 1.2 CBC records). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size.
+- `data`: Input ciphertext buffer.
+- `data_len`: Input length in bytes.
+- `iv`: Initialization vector of NOXTLS_AES_BLOCK_LENGTH bytes. NULL is rejected with NOXTLS_RETURN_NULL; earlier releases treated NULL as a zero IV, so callers that relied on that must pass an explicit zero IV.
+- `output`: Output plaintext buffer; may be exactly `data` (in-place decryption, e.g. TLS 1.2 CBC records). Partially overlapping buffers are not supported. The same exact-aliasing guarantee holds for every one-shot and streaming AES mode.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
+
+### `noxtls_aes_encrypt_cbc_pkcs7`
+
+```c
+noxtls_return_t noxtls_aes_encrypt_cbc_pkcs7(const uint8_t *key, noxtls_aes_type_t type, const uint8_t *iv, const uint8_t *data, uint32_t data_len, uint8_t *output, uint32_t output_cap, uint32_t *output_len);
+```
+
+AES-CBC encryption with PKCS#7 padding (RFC 5652 section 6.3). CBC gives no integrity protection: authenticate the ciphertext separately (encrypt-then-MAC).
+
+**Parameters:**
+
+- `key`: AES key bytes for the selected key size.
+- `type`: AES key size selector.
+- `iv`: 16-byte IV, unpredictable per message.
+- `data`: Plaintext (may be NULL when `data_len` is 0).
+- `data_len`: Plaintext length in bytes.
+- `output`: Ciphertext buffer; may be exactly `data`.
+- `output_cap`: Capacity of `output`; at least data_len rounded up to the next multiple of 16 (a full block is added to aligned input).
+- `output_len`: Receives the ciphertext length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS or an error code.
+
+### `noxtls_aes_decrypt_cbc_pkcs7`
+
+```c
+noxtls_return_t noxtls_aes_decrypt_cbc_pkcs7(const uint8_t *key, noxtls_aes_type_t type, const uint8_t *iv, const uint8_t *data, uint32_t data_len, uint8_t *output, uint32_t output_cap, uint32_t *output_len);
+```
+
+AES-CBC decryption with PKCS#7 padding removal. The padding is checked in constant time. The success/failure result is still a padding oracle when the ciphertext is attacker controlled: verify a MAC over IV and ciphertext before calling this function.
+
+**Parameters:**
+
+- `key`: AES key bytes for the selected key size.
+- `type`: AES key size selector.
+- `iv`: 16-byte IV.
+- `data`: Ciphertext, a non-zero multiple of 16 bytes.
+- `data_len`: Ciphertext length in bytes.
+- `output`: Plaintext buffer; may be exactly `data`.
+- `output_cap`: Capacity of `output`; at least `data_len`.
+- `output_len`: Receives the plaintext length (0 on failure).
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA for invalid padding (the output is wiped), or an error code.
 

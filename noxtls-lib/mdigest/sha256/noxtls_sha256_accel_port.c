@@ -77,8 +77,35 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
 }
 
 
+#if NOXTLS_FEATURE_HASH_ACCEL_STM32
+noxtls_return_t noxtls_sha256_stm32_update_accel_port(noxtls_sha_ctx_t *ctx, const uint8_t *data, uint32_t len)
+{
+    return noxtls_sha256_accel_stm32_update(ctx, data, len);
+}
+
+noxtls_return_t noxtls_sha256_stm32_finish_accel_port(noxtls_sha_ctx_t *ctx, uint8_t *hash)
+{
+    return noxtls_sha256_accel_stm32_finish(ctx, hash);
+}
+
+void noxtls_sha256_stm32_release_accel_port(const void *ctx)
+{
+    noxtls_sha256_accel_stm32_release(ctx);
+}
+
+noxtls_return_t noxtls_hmac_sha256_stm32_accel_port(noxtls_hash_algos_t algo,
+                                                     const uint8_t *key,
+                                                     uint32_t key_len,
+                                                     const uint8_t *data,
+                                                     uint32_t data_len,
+                                                     uint8_t *mac)
+{
+    return noxtls_hmac_sha256_accel_stm32(algo, key, key_len, data, data_len, mac);
+}
+#endif
+
 /* MISRA 8.6: STM32 accel host stubs when hardware backends are not in this build. */
-#if (NOXTLS_FEATURE_AES_ACCEL_STM32 == 0)
+#if (NOXTLS_FEATURE_AES_ACCEL_STM32 == 0) && (!defined(NOXTLS_FEATURE_STM32_HW_ACCEL) || !NOXTLS_FEATURE_STM32_HW_ACCEL)
 static noxtls_return_t noxtls_stm32_aes_stub(const uint8_t *key,
                                              const uint8_t *data,
                                              uint8_t *output,
@@ -254,6 +281,46 @@ noxtls_return_t noxtls_sha256_accel_stm32_blocks(noxtls_sha_ctx_t *ctx,
     if(ctx != NULL) { ctx->algo = ctx->algo; }
     (void)input;
     (void)block_count;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+
+noxtls_return_t noxtls_sha256_accel_stm32_update(noxtls_sha_ctx_t *ctx,
+                                                  const uint8_t *data,
+                                                  uint32_t len)
+{
+    /* cppcheck-suppress selfAssignment ; MISRA 8.13: marks the non-const parameter as used */
+    if(ctx != NULL) { ctx->algo = ctx->algo; }
+    (void)data;
+    (void)len;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+
+noxtls_return_t noxtls_sha256_accel_stm32_finish(noxtls_sha_ctx_t *ctx, uint8_t *hash)
+{
+    /* cppcheck-suppress selfAssignment ; MISRA 8.13: marks the non-const parameter as used */
+    if(ctx != NULL) { ctx->algo = ctx->algo; }
+    (void)hash;
+    return NOXTLS_RETURN_NOT_SUPPORTED;
+}
+
+void noxtls_sha256_accel_stm32_release(const void *ctx)
+{
+    (void)ctx;
+}
+
+noxtls_return_t noxtls_hmac_sha256_accel_stm32(noxtls_hash_algos_t algo,
+                                                const uint8_t *key,
+                                                uint32_t key_len,
+                                                const uint8_t *data,
+                                                uint32_t data_len,
+                                                uint8_t *mac)
+{
+    (void)algo;
+    (void)key;
+    (void)key_len;
+    (void)data;
+    (void)data_len;
+    (void)mac;
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 #endif /* NOXTLS_FEATURE_HASH_ACCEL_STM32 == 0 */

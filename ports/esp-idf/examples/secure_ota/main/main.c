@@ -74,9 +74,15 @@ static uint32_t g_wifi_retry_count;
  */
 static int hex_nibble(char c)
 {
-    if(c >= '0' && c <= '9') return c - '0';
-    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if(c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if(c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if(c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
     return -1;
 }
 
@@ -91,13 +97,19 @@ static int parse_hex32(const char *hex, uint8_t out[32])
 {
     uint32_t i;
 
-    if(hex == NULL || out == NULL) return -1;
-    if(strlen(hex) != 64U) return -1;
+    if(hex == NULL || out == NULL) {
+        return -1;
+    }
+    if(strlen(hex) != 64U) {
+        return -1;
+    }
 
     for(i = 0U; i < 32U; i++) {
         int hi = hex_nibble(hex[i * 2U]);
         int lo = hex_nibble(hex[i * 2U + 1U]);
-        if(hi < 0 || lo < 0) return -1;
+        if(hi < 0 || lo < 0) {
+            return -1;
+        }
         out[i] = (uint8_t)((hi << 4) | lo);
     }
     return 0;
@@ -116,9 +128,13 @@ static int32_t ota_tls_send_cb(void *user_data, const uint8_t *data, uint32_t le
     ota_conn_t *conn = (ota_conn_t *)user_data;
     int sent;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     sent = send(conn->sock, data, len, 0);
-    if(sent < 0) return -1;
+    if(sent < 0) {
+        return -1;
+    }
     return (int32_t)sent;
 }
 
@@ -135,9 +151,13 @@ static int32_t ota_tls_recv_cb(void *user_data, uint8_t *data, uint32_t len)
     ota_conn_t *conn = (ota_conn_t *)user_data;
     int received;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     received = recv(conn->sock, data, len, 0);
-    if(received < 0) return -1;
+    if(received < 0) {
+        return -1;
+    }
     return (int32_t)received;
 }
 
@@ -184,7 +204,9 @@ static int ota_wifi_start_station(void)
     wifi_config_t cfg;
 
     g_wifi_event_group = xEventGroupCreate();
-    if(g_wifi_event_group == NULL) return -1;
+    if(g_wifi_event_group == NULL) {
+        return -1;
+    }
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -235,13 +257,19 @@ static int ota_tcp_connect(const char *host, uint16_t port)
     hints.ai_protocol = IPPROTO_TCP;
 
     snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
-    if(getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) return -1;
+    if(getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) {
+        return -1;
+    }
 
     sock = -1;
     for(it = res; it != NULL; it = it->ai_next) {
         sock = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
-        if(sock < 0) continue;
-        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) break;
+        if(sock < 0) {
+            continue;
+        }
+        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) {
+            break;
+        }
         close(sock);
         sock = -1;
     }
@@ -263,10 +291,14 @@ static int ota_configure_trust_anchor(void)
     uint32_t pem_len;
 
     pem_len = (uint32_t)(g_root_ca_pem_end - g_root_ca_pem_start);
-    if(pem_len == 0U) return -1;
+    if(pem_len == 0U) {
+        return -1;
+    }
 
     rc = noxtls_x509_certificate_init(&ca);
-    if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return -1;
+    }
 
     rc = noxtls_x509_certificate_parse_pem(&ca, g_root_ca_pem_start, pem_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -424,8 +456,12 @@ static int ota_download_and_stage(void)
                 }
             }
 
-            if(header_done == 0) continue;
-            if(start >= rx_len) continue;
+            if(header_done == 0) {
+                continue;
+            }
+            if(start >= rx_len) {
+                continue;
+            }
 
             if(total_body + (rx_len - start) > (uint32_t)CONFIG_NOXTLS_SECURE_OTA_MAX_IMAGE_BYTES) {
                 ESP_LOGE(NOXTLS_OTA_TAG, "image too large");

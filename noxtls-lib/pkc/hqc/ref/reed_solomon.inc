@@ -360,7 +360,7 @@ static inline void correct_errors(uint8_t *message, const uint8_t *cdw_bytes, co
  * @param[out] msg Output message buffer (expects \c PARAM_K bytes).
  * @param[in]  cdw Input codeword buffer (expects \c PARAM_N1 bytes).
  */
-static void reed_solomon_decode(uint64_t *msg, uint64_t *cdw) {
+static void reed_solomon_decode(uint64_t *msg, const uint64_t *cdw) {
     uint8_t cdw_bytes[PARAM_N1] = {0};
     uint16_t syndromes[2 * PARAM_T] = {0};
     uint16_t sigma[PARAM_T + 1] = {0};

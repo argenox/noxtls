@@ -23,6 +23,9 @@ extern "C"
 {
 #endif
 
+/* MUST be the FIRST #include: app-local noxtls_config.h (project policy) */
+#include "noxtls_config.h"
+
 /* Standard Includes */
 #include <stdint.h>
 #include <stdio.h>
@@ -61,15 +64,13 @@ message_digest_handlers_t aes_handlers[] = {
 /**
  * @brief Print the usage information
  *
- * @return void
  */
 void print_digest_usage()
 {    
     printf("\nSupported Digests\n\n");
 
     int i = 0;
-    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++)
-    {
+    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++) {
         printf("%s  \t\t\t\n", aes_handlers[i].algo);
     }
 
@@ -95,10 +96,8 @@ int aes_handler(int argc, uint8_t ** argv)
     int (* function_handler)(uint8_t * data, uint32_t len) = NULL;
 
     int i = 0;
-    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++)
-    {
-        if(strncasecmp(argv[0], aes_handlers[i].algo, noxtls_u8_strlen(aes_handlers[i].algo)) == 0)
-        {
+    for(i = 0; i < sizeof(aes_handlers) / sizeof(aes_handlers[0]); i++) {
+        if(strncasecmp(argv[0], aes_handlers[i].algo, noxtls_u8_strlen(aes_handlers[i].algo)) == 0) {
             function_handler = aes_handlers[i].handler;
             break;
         }
@@ -107,15 +106,12 @@ int aes_handler(int argc, uint8_t ** argv)
     if(function_handler == NULL) {
         printf("No algorithm specified\n");
         return -1;
-    }
-    else {
+    } else {
         argc_skip++;
     }
 
-    while ((c = noxtls_getopt (argc, argv, "dh:")) != -1)
-    {
-        switch (c)
-        {
+    while ((c = noxtls_getopt (argc, argv, "dh:")) != -1) {
+        switch (c) {
           case 'h':
 
             type = INPUT_DATA_TYPE_HEX;
@@ -141,8 +137,7 @@ int aes_handler(int argc, uint8_t ** argv)
         }
     }
 
-    if(type == INPUT_DATA_TYPE_STRING)
-    {
+    if(type == INPUT_DATA_TYPE_STRING) {
         int j = 0;
         int total_str_len = 0;
 
@@ -155,8 +150,7 @@ int aes_handler(int argc, uint8_t ** argv)
 
         printf("argc: %d    argc_skip=%d\n",argc ,argc_skip);
 
-        for(j = argc_skip; j <= (argc - 1); j++)
-        {
+        for(j = argc_skip; j <= (argc - 1); j++) {
             int str_len = (int)noxtls_u8_strlen(argv[j]); /* Space */
             printf("j=%d  %s\n", j, argv[j]);
 
@@ -171,8 +165,7 @@ int aes_handler(int argc, uint8_t ** argv)
         data_length = total_str_len; /* remove null terminator */
 
         printf("total_str_len: %d \n",total_str_len);
-    }
-    else if(type == INPUT_DATA_TYPE_HEX)
+    } else if(type == INPUT_DATA_TYPE_HEX)
     {
         size_t hex_len = noxtls_u8_strlen(argv[argc_skip]);
         int parsed_len;

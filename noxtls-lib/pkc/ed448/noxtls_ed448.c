@@ -33,6 +33,9 @@
 #include "pkc/noxtls_pkc_rng.h"
 #include "noxtls_common.h"
 #include "noxtls_ed448.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 #include "pkc/rsa/noxtls_bignum.h"
 
 #if NOXTLS_FEATURE_ED448 && NOXTLS_FEATURE_SHA3
@@ -104,6 +107,7 @@ static const uint8_t ed448_L[NOXTLS_ED448_FE448_BYTES] = {
 };
 
 /**
+ * @internal
  * @brief Weak reduction: fold carries so every limb is < 2^28 + 16 (value unchanged mod p).
  * @param[in,out] a Field element.
  */
@@ -120,6 +124,7 @@ static void fe448_weak_reduce(fe448_t *a)
 }
 
 /**
+ * @internal
  * @brief Strong reduction to the canonical representative in [0, p) with limbs < 2^28.
  * @param[in,out] a Field element.
  */
@@ -148,7 +153,11 @@ static void fe448_strong_reduce(fe448_t *a)
     }
 }
 
-/** @brief r = 0. */
+/**
+ * @internal
+ * @brief r = 0.
+ * @param r R parameter.
+ */
 static void fe448_zero(fe448_t *r)
 {
     uint32_t i;
@@ -157,14 +166,24 @@ static void fe448_zero(fe448_t *r)
     }
 }
 
-/** @brief r = 1. */
+/**
+ * @internal
+ * @brief r = 1.
+ * @param r R parameter.
+ */
 static void fe448_one(fe448_t *r)
 {
     fe448_zero(r);
     r->v[0] = 1U;
 }
 
-/** @brief r = a + b mod p. */
+/**
+ * @internal
+ * @brief r = a + b mod p.
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_add(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint32_t i;
@@ -174,7 +193,13 @@ static void fe448_add(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a - b mod p (computed as a + 2p - b so limbs never go negative). */
+/**
+ * @internal
+ * @brief r = a - b mod p (computed as a + 2p - b so limbs never go negative).
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_sub(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint32_t i;
@@ -184,7 +209,13 @@ static void fe448_sub(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a * b mod p (schoolbook 16x16 limbs, Solinas folding 2^448 = 2^224 + 1). */
+/**
+ * @internal
+ * @brief r = a * b mod p (schoolbook 16x16 limbs, Solinas folding 2^448 = 2^224 + 1).
+ * @param r R parameter.
+ * @param a A input.
+ * @param b B input.
+ */
 static void fe448_mul(fe448_t *r, const fe448_t *a, const fe448_t *b)
 {
     uint64_t c[ED448_FE_WIDE_LIMBS];
@@ -225,13 +256,19 @@ static void fe448_mul(fe448_t *r, const fe448_t *a, const fe448_t *b)
     fe448_weak_reduce(r);
 }
 
-/** @brief r = a^2 mod p. */
+/**
+ * @internal
+ * @brief r = a^2 mod p.
+ * @param r R parameter.
+ * @param a A input.
+ */
 static void fe448_sqr(fe448_t *r, const fe448_t *a)
 {
     fe448_mul(r, a, a);
 }
 
 /**
+ * @internal
  * @brief r = a^e mod p for a public exponent (left-to-right square and multiply).
  * @param[out] r      Result.
  * @param[in]  a      Base.
@@ -255,13 +292,23 @@ static void fe448_pow(fe448_t *r, const fe448_t *a, const uint8_t exp_be[NOXTLS_
     *r = acc;
 }
 
-/** @brief r = a^-1 mod p (Fermat; 0 maps to 0). */
+/**
+ * @internal
+ * @brief r = a^-1 mod p (Fermat; 0 maps to 0).
+ * @param r R parameter.
+ * @param a A input.
+ */
 static void fe448_inv(fe448_t *r, const fe448_t *a)
 {
     fe448_pow(r, a, ed448_exp_p_minus_2);
 }
 
-/** @brief Canonical 56-byte little-endian encoding of a. */
+/**
+ * @internal
+ * @brief Canonical 56-byte little-endian encoding of a.
+ * @param out Output buffer or value.
+ * @param a A input.
+ */
 static void fe448_to_bytes(uint8_t out[NOXTLS_ED448_FE448_BYTES], const fe448_t *a)
 {
     fe448_t t = *a;
@@ -283,7 +330,12 @@ static void fe448_to_bytes(uint8_t out[NOXTLS_ED448_FE448_BYTES], const fe448_t 
     }
 }
 
-/** @brief Load a 56-byte little-endian value (any value < 2^448; not reduced). */
+/**
+ * @internal
+ * @brief Load a 56-byte little-endian value (any value < 2^448; not reduced).
+ * @param r R parameter.
+ * @param in Input buffer or value.
+ */
 static void fe448_from_bytes(fe448_t *r, const uint8_t in[NOXTLS_ED448_FE448_BYTES])
 {
     uint32_t i;
@@ -303,7 +355,13 @@ static void fe448_from_bytes(fe448_t *r, const uint8_t in[NOXTLS_ED448_FE448_BYT
     }
 }
 
-/** @brief 1 if a == b mod p, else 0 (constant time). */
+/**
+ * @internal
+ * @brief 1 if a == b mod p, else 0 (constant time).
+ * @param a A input.
+ * @param b B input.
+ * @return Computed result or status value.
+ */
 static uint32_t fe448_equal(const fe448_t *a, const fe448_t *b)
 {
     uint8_t ea[NOXTLS_ED448_FE448_BYTES];
@@ -319,7 +377,12 @@ static uint32_t fe448_equal(const fe448_t *a, const fe448_t *b)
     return (uint32_t)(((diff - 1U) >> 31U) & 1U);
 }
 
-/** @brief 1 if a == 0 mod p, else 0. */
+/**
+ * @internal
+ * @brief 1 if a == 0 mod p, else 0.
+ * @param a A input.
+ * @return Computed result or status value.
+ */
 static uint32_t fe448_is_zero(const fe448_t *a)
 {
     fe448_t z;
@@ -327,7 +390,12 @@ static uint32_t fe448_is_zero(const fe448_t *a)
     return fe448_equal(a, &z);
 }
 
-/** @brief Least significant bit of the canonical value ("sign" of x, RFC 8032). */
+/**
+ * @internal
+ * @brief Least significant bit of the canonical value ("sign" of x, RFC 8032).
+ * @param a A input.
+ * @return Computed result or status value.
+ */
 static uint32_t fe448_lsb(const fe448_t *a)
 {
     fe448_t t = *a;
@@ -335,7 +403,13 @@ static uint32_t fe448_lsb(const fe448_t *a)
     return t.v[0] & 1U;
 }
 
-/** @brief r = cond ? a : r, constant time (cond is 0 or 1). */
+/**
+ * @internal
+ * @brief r = cond ? a : r, constant time (cond is 0 or 1).
+ * @param r R parameter.
+ * @param a A input.
+ * @param cond Cond parameter.
+ */
 static void fe448_cmov(fe448_t *r, const fe448_t *a, uint32_t cond)
 {
     uint32_t mask = 0U - (cond & 1U);
@@ -356,7 +430,11 @@ typedef struct {
     fe448_t Z;
 } ge448_pt_t;
 
-/** @brief p = neutral element (0, 1). */
+/**
+ * @internal
+ * @brief p = neutral element (0, 1).
+ * @param p P parameter.
+ */
 static void ge448_identity(ge448_pt_t *p)
 {
     fe448_zero(&p->X);
@@ -364,7 +442,11 @@ static void ge448_identity(ge448_pt_t *p)
     fe448_one(&p->Z);
 }
 
-/** @brief p = base point B. */
+/**
+ * @internal
+ * @brief p = base point B.
+ * @param p P parameter.
+ */
 static void ge448_base(ge448_pt_t *p)
 {
     p->X = fe448_base_x;
@@ -373,7 +455,11 @@ static void ge448_base(ge448_pt_t *p)
 }
 
 /**
+ * @internal
  * @brief r = p + q (RFC 8032 5.2.4; complete for Ed448, so valid for p == q and the identity).
+ * @param r R parameter.
+ * @param p P input.
+ * @param q Q input.
  */
 static void ge448_add(ge448_pt_t *r, const ge448_pt_t *p, const ge448_pt_t *q)
 {
@@ -408,7 +494,12 @@ static void ge448_add(ge448_pt_t *r, const ge448_pt_t *p, const ge448_pt_t *q)
     fe448_mul(&r->Z, &F, &G);          /* Z3 = F*G */
 }
 
-/** @brief r = 2p (RFC 8032 5.2.4 doubling). */
+/**
+ * @internal
+ * @brief r = 2p (RFC 8032 5.2.4 doubling).
+ * @param r R parameter.
+ * @param p P input.
+ */
 static void ge448_dbl(ge448_pt_t *r, const ge448_pt_t *p)
 {
     fe448_t B;
@@ -434,7 +525,13 @@ static void ge448_dbl(ge448_pt_t *r, const ge448_pt_t *p)
     fe448_mul(&r->Z, &E, &J);          /* Z3 = E*J */
 }
 
-/** @brief r = cond ? p : r (constant time). */
+/**
+ * @internal
+ * @brief r = cond ? p : r (constant time).
+ * @param r R parameter.
+ * @param p P input.
+ * @param cond Cond parameter.
+ */
 static void ge448_cmov(ge448_pt_t *r, const ge448_pt_t *p, uint32_t cond)
 {
     fe448_cmov(&r->X, &p->X, cond);
@@ -443,6 +540,7 @@ static void ge448_cmov(ge448_pt_t *r, const ge448_pt_t *p, uint32_t cond)
 }
 
 /**
+ * @internal
  * @brief r = [s]P, constant time (double-and-always-add over all 456 scalar bits).
  * @param[out] r    Result.
  * @param[in]  s_le Scalar, NOXTLS_ED448_PRIVATE_KEY_SIZE (57) little-endian bytes.
@@ -468,11 +566,14 @@ static void ge448_scalar_mult(ge448_pt_t *r, const uint8_t s_le[NOXTLS_ED448_PRI
 }
 
 /**
+ * @internal
  * @brief Decode a 57-byte point encoding (RFC 8032 5.2.3).
  *
  * Rejects: non-zero reserved bits of the last octet, y >= p, no square root for x,
  * and x = 0 with the sign bit set.
  *
+ * @param p P parameter.
+ * @param enc Enc input.
  * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_FAILED for an invalid encoding.
  */
 static noxtls_return_t ge448_decode(ge448_pt_t *p, const uint8_t enc[NOXTLS_ED448_PUBLIC_KEY_SIZE])
@@ -538,7 +639,12 @@ static noxtls_return_t ge448_decode(ge448_pt_t *p, const uint8_t enc[NOXTLS_ED44
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/** @brief Encode a point to 57 bytes (RFC 8032 5.2.2). */
+/**
+ * @internal
+ * @brief Encode a point to 57 bytes (RFC 8032 5.2.2).
+ * @param enc Enc parameter.
+ * @param p P input.
+ */
 static void ge448_encode(uint8_t enc[NOXTLS_ED448_PUBLIC_KEY_SIZE], const ge448_pt_t *p)
 {
     fe448_t zinv;
@@ -552,7 +658,13 @@ static void ge448_encode(uint8_t enc[NOXTLS_ED448_PUBLIC_KEY_SIZE], const ge448_
     enc[NOXTLS_ED448_PUBLIC_KEY_SIZE - 1U] = (uint8_t)(fe448_lsb(&x) << 7U);
 }
 
-/** @brief 1 if p and q are the same point (projective comparison), else 0. */
+/**
+ * @internal
+ * @brief 1 if p and q are the same point (projective comparison), else 0.
+ * @param p P input.
+ * @param q Q input.
+ * @return Computed result or status value.
+ */
 static uint32_t ge448_equal(const ge448_pt_t *p, const ge448_pt_t *q)
 {
     fe448_t l;
@@ -573,7 +685,10 @@ static uint32_t ge448_equal(const ge448_pt_t *p, const ge448_pt_t *q)
 /* ------------------------------------------------------------------------- */
 
 /**
+ * @internal
  * @brief Reduce a 114-byte little-endian integer modulo L into a 57-byte little-endian scalar.
+ * @param out_le Out little-endian output buffer.
+ * @param in_le In little-endian input.
  * @return NOXTLS_RETURN_SUCCESS on success, or an error from the bignum module.
  */
 static noxtls_return_t sc448_reduce_mod_l(uint8_t out_le[NOXTLS_ED448_PRIVATE_KEY_SIZE], const uint8_t in_le[NOXTLS_ED448_SHAKE_WIDE_BYTES])
@@ -599,8 +714,14 @@ static noxtls_return_t sc448_reduce_mod_l(uint8_t out_le[NOXTLS_ED448_PRIVATE_KE
 }
 
 /**
+ * @internal
  * @brief out = (a * b + c) mod L; all operands 57-byte little-endian (byte schoolbook, no
  *        data-dependent branches).
+ * @param out_le Out little-endian output buffer.
+ * @param a_le A little-endian input.
+ * @param b_le B little-endian input.
+ * @param c_le C little-endian input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t sc448_muladd(uint8_t out_le[NOXTLS_ED448_PRIVATE_KEY_SIZE],
     const uint8_t a_le[NOXTLS_ED448_PRIVATE_KEY_SIZE],
@@ -643,7 +764,12 @@ static noxtls_return_t sc448_muladd(uint8_t out_le[NOXTLS_ED448_PRIVATE_KEY_SIZE
 /* ------------------------------------------------------------------------- */
 
 /**
+ * @internal
  * @brief Build dom4(phflag, context) (RFC 8032 5.2): "SigEd448" || phflag || len(C) || C.
+ * @param out Output buffer or value.
+ * @param phflag Phflag parameter.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
  * @return Total length written: NOXTLS_ED448_DOM4_PREFIX_BYTES + ctx_len.
  */
 static uint32_t ed448_dom4_build(uint8_t out[NOXTLS_ED448_DOM4_BUFFER_BYTES], uint8_t phflag,
@@ -662,7 +788,12 @@ static uint32_t ed448_dom4_build(uint8_t out[NOXTLS_ED448_DOM4_BUFFER_BYTES], ui
 }
 
 /**
+ * @internal
  * @brief SHAKE256(parts[0] || ... || parts[n-1], 114).
+ * @param out Output buffer or value.
+ * @param n N parameter.
+ * @param parts Parts input.
+ * @param lens Lens input.
  * @return NOXTLS_RETURN_SUCCESS on success, or an error from SHAKE256.
  */
 static noxtls_return_t ed448_shake256_chain(uint8_t out[NOXTLS_ED448_SHAKE_WIDE_BYTES], uint32_t n,
@@ -689,6 +820,7 @@ static noxtls_return_t ed448_shake256_chain(uint8_t out[NOXTLS_ED448_SHAKE_WIDE_
 }
 
 /**
+ * @internal
  * @brief Expand the private key and derive the clamped secret scalar (RFC 8032 5.2.5).
  *
  * h = SHAKE256(sk, 114); s = h[0..56] with the two low bits of h[0] cleared, the top bit of
@@ -697,6 +829,7 @@ static noxtls_return_t ed448_shake256_chain(uint8_t out[NOXTLS_ED448_SHAKE_WIDE_
  * @param[out] s_le   57-byte little-endian secret scalar.
  * @param[out] prefix 57-byte nonce prefix (may be NULL).
  * @param[in]  sk     57-byte private key.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ed448_expand_secret(uint8_t s_le[NOXTLS_ED448_PRIVATE_KEY_SIZE],
     uint8_t *prefix, const uint8_t sk[NOXTLS_ED448_PRIVATE_KEY_SIZE])
@@ -725,7 +858,12 @@ static noxtls_return_t ed448_expand_secret(uint8_t s_le[NOXTLS_ED448_PRIVATE_KEY
 }
 
 /**
+ * @internal
  * @brief Ed448ph message representative: SHAKE256(M, 64) (RFC 8032 5.2).
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param digest Message digest buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ed448_ph64(const uint8_t *msg, uint32_t msg_len, uint8_t digest[NOXTLS_ED448_PH_DIGEST_BYTES])
 {
@@ -748,6 +886,10 @@ static noxtls_return_t ed448_ph64(const uint8_t *msg, uint32_t msg_len, uint8_t 
 /**
  * @internal
  * @brief Validate the phflag/context combination shared by sign and verify.
+ * @param phflag Phflag parameter.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ed448_check_mode(uint8_t phflag, const uint8_t *ctx, uint32_t ctx_len)
 {
@@ -898,6 +1040,10 @@ static noxtls_return_t ed448_sign_internal(const uint8_t private_key[NOXTLS_ED44
  *
  * Decodes A and R (rejecting invalid encodings), rejects S >= L (including any non-zero top
  * octet) and checks the cofactored equation [4][S]B == [4]R + [4][k]A.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @param k_in K in input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t ed448_verify_finalize(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                              const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE],
@@ -963,6 +1109,13 @@ static noxtls_return_t ed448_verify_finalize(const uint8_t public_key[NOXTLS_ED4
  * @internal
  * @brief Shared Ed448 / Ed448ctx / Ed448ph verification (RFC 8032 5.2.7).
  *
+ * @param public_key Public key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param phflag Phflag parameter.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
  * @return NOXTLS_RETURN_SUCCESS if the signature is valid, NOXTLS_RETURN_NULL on invalid
  *         pointers, NOXTLS_RETURN_FAILED otherwise.
  */
@@ -1017,6 +1170,13 @@ static noxtls_return_t ed448_verify_internal(const uint8_t public_key[NOXTLS_ED4
     return ed448_verify_finalize(public_key, signature, k_in);
 }
 
+/**
+ * @brief Ed448 verify stream init.
+ * @param ctx Operation context.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed448_verify_stream_init(noxtls_ed448_verify_stream_ctx_t *ctx,
                                                 const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                                 const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE])
@@ -1053,6 +1213,13 @@ noxtls_return_t noxtls_ed448_verify_stream_init(noxtls_ed448_verify_stream_ctx_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Ed448 verify stream update.
+ * @param ctx Operation context.
+ * @param message_part Message part input.
+ * @param message_part_len Message part len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed448_verify_stream_update(noxtls_ed448_verify_stream_ctx_t *ctx,
                                                   const uint8_t *message_part,
                                                   uint32_t message_part_len)
@@ -1072,6 +1239,11 @@ noxtls_return_t noxtls_ed448_verify_stream_update(noxtls_ed448_verify_stream_ctx
     return noxtls_shake256_update(&ctx->shake_ctx, message_part, message_part_len);
 }
 
+/**
+ * @brief Ed448 verify stream final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed448_verify_stream_final(noxtls_ed448_verify_stream_ctx_t *ctx)
 {
     uint8_t k_in[NOXTLS_ED448_SHAKE_WIDE_BYTES];
@@ -1131,7 +1303,10 @@ noxtls_return_t noxtls_ed448_public_key(const uint8_t private_key[NOXTLS_ED448_P
  * @param[out] signature 114-byte signature (R || S).
  * @return NOXTLS_RETURN_SUCCESS on success, or an error from the internal signing path.
  */
-noxtls_return_t noxtls_ed448_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE], const uint8_t *noxtls_message, uint32_t message_len, uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]) { return ed448_sign_internal(private_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PURE, NULL, 0U); }
+noxtls_return_t noxtls_ed448_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE], const uint8_t *noxtls_message, uint32_t message_len, uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE])
+{
+    return ed448_sign_internal(private_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PURE, NULL, 0U);
+}
 
 /**
  * @brief Verify an Ed448 signature (pure mode; RFC 8032).
@@ -1143,7 +1318,10 @@ noxtls_return_t noxtls_ed448_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE
  * @return NOXTLS_RETURN_NULL on invalid pointer combination.
  * @return NOXTLS_RETURN_FAILED if verification fails.
  */
-noxtls_return_t noxtls_ed448_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE], const uint8_t *noxtls_message, uint32_t message_len, const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]) { return ed448_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PURE, NULL, 0U); }
+noxtls_return_t noxtls_ed448_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE], const uint8_t *noxtls_message, uint32_t message_len, const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE])
+{
+    return ed448_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PURE, NULL, 0U);
+}
 
 /**
  * @brief Sign with Ed448ctx (non-empty context string; RFC 8032).
@@ -1204,7 +1382,10 @@ noxtls_return_t noxtls_ed448ctx_verify(const uint8_t public_key[NOXTLS_ED448_PUB
  * @return NOXTLS_RETURN_SUCCESS on success, or an error from the internal signing path.
  */
 noxtls_return_t noxtls_ed448ph_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
-    const uint8_t *noxtls_message, uint32_t message_len, uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]) { return ed448_sign_internal(private_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PREHASH, NULL, 0U); }
+    const uint8_t *noxtls_message, uint32_t message_len, uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE])
+{
+    return ed448_sign_internal(private_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PREHASH, NULL, 0U);
+}
 
 /**
  * @brief Verify an Ed448ph signature (RFC 8032).
@@ -1216,7 +1397,10 @@ noxtls_return_t noxtls_ed448ph_sign(const uint8_t private_key[NOXTLS_ED448_PRIVA
  * @return NOXTLS_RETURN_NULL or NOXTLS_RETURN_FAILED on failure (see internal verify path).
  */
 noxtls_return_t noxtls_ed448ph_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
-    const uint8_t *noxtls_message, uint32_t message_len, const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]) { return ed448_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PREHASH, NULL, 0U); }
+    const uint8_t *noxtls_message, uint32_t message_len, const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE])
+{
+    return ed448_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED448_PH_FLAG_PREHASH, NULL, 0U);
+}
 
 /**
  * @brief Generate a random Ed448 key pair using the library DRBG (RFC 8032).
@@ -1243,6 +1427,14 @@ noxtls_return_t noxtls_ed448_generate_key(uint8_t private_key[NOXTLS_ED448_PRIVA
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(private_key, (size_t)NOXTLS_ED448_PRIVATE_KEY_SIZE);
     }
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_pct_ed448(private_key, public_key);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(private_key, (size_t)NOXTLS_ED448_PRIVATE_KEY_SIZE);
+        }
+    }
+#endif
     return rc;
 }
 

@@ -171,6 +171,12 @@ static uint8_t noxtls_nrf54_rng_service(void *ctx)
     return done;
 }
 
+/**
+ * @brief Nrf54 rng fill.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_rng_fill(uint8_t *buf, uint32_t len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -213,11 +219,18 @@ noxtls_return_t noxtls_nrf54_rng_fill(uint8_t *buf, uint32_t len)
     return rc;
 }
 
+/**
+ * @brief Nrf54 rng health.
+ * @return Operation result or status value.
+ */
 const noxtls_nrf54_rng_health_t *noxtls_nrf54_rng_health(void)
 {
     return &s_noxtls_nrf54_rng_health;
 }
 
+/**
+ * @brief Nrf54 rng reset health.
+ */
 void noxtls_nrf54_rng_reset_health(void)
 {
     noxtls_nrf54_wipe(&s_noxtls_nrf54_rng_health, (uint32_t)sizeof(s_noxtls_nrf54_rng_health));

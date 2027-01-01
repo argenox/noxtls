@@ -109,3 +109,75 @@ NOXTLS_MISRA_KEEP static void noxtls_hash_misra_api_refs_keep(void)
 {
     noxtls_hash_misra_api_refs();
 }
+
+/* Hash / MAC / KDF / Ascon / HPKE additions. */
+#include "noxtls_sha.h"
+#if NOXTLS_FEATURE_SHA3
+#include "sha3/noxtls_sha3.h"
+#endif
+#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+#include "sha512/noxtls_sha512.h"
+#endif
+#if NOXTLS_FEATURE_BLAKE2
+#include "blake2/noxtls_blake2.h"
+#endif
+#if NOXTLS_FEATURE_SP800_185
+#include "sha3/noxtls_sp800_185.h"
+#endif
+#if NOXTLS_FEATURE_SM3
+#include "sm3/noxtls_sm3.h"
+#endif
+#if NOXTLS_FEATURE_BLAKE3
+#include "blake3/noxtls_blake3.h"
+#endif
+static void noxtls_hash_misra_gap_refs(void)
+{
+    NOXTLS_MISRA_REF_FN(&noxtls_sha_clone);
+#if NOXTLS_FEATURE_SHA3
+    NOXTLS_MISRA_REF_FN(&noxtls_sha3_clone);
+#endif
+#if NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512
+    NOXTLS_MISRA_REF_FN(&noxtls_sha512_clone);
+#endif
+#if NOXTLS_FEATURE_BLAKE2
+    NOXTLS_MISRA_REF_FN(&noxtls_blake2_clone);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake2s_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake2b_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake2_self_test);
+#endif
+#if NOXTLS_FEATURE_SP800_185
+    NOXTLS_MISRA_REF_FN(&noxtls_cshake);
+    NOXTLS_MISRA_REF_FN(&noxtls_cshake_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_kmac);
+    NOXTLS_MISRA_REF_FN(&noxtls_kmac_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_kmac_verify);
+    NOXTLS_MISRA_REF_FN(&noxtls_kmac_verify_truncated);
+    NOXTLS_MISRA_REF_FN(&noxtls_tuplehash_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_sp800_185_update);
+    NOXTLS_MISRA_REF_FN(&noxtls_sp800_185_final);
+    NOXTLS_MISRA_REF_FN(&noxtls_sp800_185_squeeze);
+    NOXTLS_MISRA_REF_FN(&noxtls_sp800_185_free);
+    NOXTLS_MISRA_REF_FN(&noxtls_sp800_185_self_test);
+#endif
+#if NOXTLS_FEATURE_SM3
+    NOXTLS_MISRA_REF_FN(&noxtls_sm3_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_sm3_update);
+    NOXTLS_MISRA_REF_FN(&noxtls_sm3_finish);
+    NOXTLS_MISRA_REF_FN(&noxtls_sm3_clone);
+    NOXTLS_MISRA_REF_FN(&noxtls_sm3_self_test);
+#endif
+#if NOXTLS_FEATURE_BLAKE3
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_init);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_init_keyed);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_init_derive_key);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_update);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_finish);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_clone);
+    NOXTLS_MISRA_REF_FN(&noxtls_blake3_self_test);
+#endif
+}
+
+NOXTLS_MISRA_KEEP static void noxtls_hash_misra_gap_refs_keep(void)
+{
+    noxtls_hash_misra_gap_refs();
+}

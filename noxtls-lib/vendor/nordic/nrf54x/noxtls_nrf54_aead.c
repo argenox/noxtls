@@ -104,6 +104,21 @@
 /** Tag of the payload, the GCM length block and the CCM received tag. */
 #define NOXTLS_NRF54_AEAD_TAG_DATA      (NOXTLS_NRF54_TAG_ENGINE_AES | \
                                          (NOXTLS_NRF54_DTYPE_PAYLOAD << NOXTLS_NRF54_TAG_DTYPE_POS))
+/** BA417 ChaCha20-Poly1305 DMA tags. */
+#define NOXTLS_NRF54_CHACHA_TAG_CFG     (NOXTLS_NRF54_TAG_ENGINE_CHACHA | NOXTLS_NRF54_TAG_CONFIG | \
+                                         (NOXTLS_NRF54_CHACHA_REG_CONFIG << NOXTLS_NRF54_TAG_REG_POS))
+#define NOXTLS_NRF54_CHACHA_TAG_KEY     (NOXTLS_NRF54_TAG_ENGINE_CHACHA | NOXTLS_NRF54_TAG_CONFIG | \
+                                         (NOXTLS_NRF54_CHACHA_REG_KEY << NOXTLS_NRF54_TAG_REG_POS))
+#define NOXTLS_NRF54_CHACHA_TAG_CTR     (NOXTLS_NRF54_TAG_ENGINE_CHACHA | NOXTLS_NRF54_TAG_CONFIG | \
+                                         (NOXTLS_NRF54_CHACHA_REG_CTR << NOXTLS_NRF54_TAG_REG_POS))
+#define NOXTLS_NRF54_CHACHA_TAG_NONCE   (NOXTLS_NRF54_TAG_ENGINE_CHACHA | NOXTLS_NRF54_TAG_CONFIG | \
+                                         (NOXTLS_NRF54_CHACHA_REG_NONCE << NOXTLS_NRF54_TAG_REG_POS))
+#define NOXTLS_NRF54_CHACHA_TAG_AAD     (NOXTLS_NRF54_TAG_ENGINE_CHACHA | \
+                                         (NOXTLS_NRF54_DTYPE_HEADER << NOXTLS_NRF54_TAG_DTYPE_POS))
+#define NOXTLS_NRF54_CHACHA_TAG_DATA    (NOXTLS_NRF54_TAG_ENGINE_CHACHA | \
+                                         (NOXTLS_NRF54_DTYPE_PAYLOAD << NOXTLS_NRF54_TAG_DTYPE_POS))
+/** @brief BA417 initial counter bytes. */
+#define NOXTLS_NRF54_CHACHA_CTR_BYTES   4U
 
 /** Module state (data RAM). */
 static noxtls_nrf54_aead_t s_noxtls_nrf54_aead;
@@ -115,6 +130,9 @@ typedef struct {
     uint32_t hdr_padded;  /**< Header bytes including padding (discarded from the output). */
     const uint8_t *in;    /**< Payload input used by the DMA. */
     uint8_t *out;         /**< Payload output used by the DMA. */
+    uint32_t bin_used;    /**< Bytes written into st->bin (wiped on release). */
+    uint32_t bout_used;   /**< Bytes written into st->bout (wiped on release). */
+    uint32_t baad_used;   /**< Bytes written into st->baad (wiped on release). */
     uint8_t out_bounced;  /**< Non-zero when the output goes through the bounce buffer. */
 } noxtls_nrf54_aead_chain_t;
 
@@ -136,14 +154,15 @@ static uint64_t noxtls_nrf54_aead_align(uint32_t n)
  *        so the DMA never reads past the caller's @p len-byte buffer.
  * @internal
  *
- * @param[in,out] ch       Chain.
- * @param[in]     src      Data (DMA readable for @p len bytes; or @p tail_buf if already bounced).
- * @param[in]     len      Bytes (>= 1).
- * @param[in]     tag      Data tag.
- * @param[in]     tail_buf Scratch buffer (>= 16 bytes, DMA readable) for any trailing partial block.
+ * @param[in,out] ch        Chain.
+ * @param[in]     src       Data (DMA readable for @p len bytes; or @p tail_buf if already bounced).
+ * @param[in]     len       Bytes (>= 1).
+ * @param[in]     tag       Data tag.
+ * @param[in]     tail_buf  Scratch buffer (>= 16 bytes, DMA readable) for any trailing partial block.
+ * @param[in,out] tail_used Updated with the bytes written into @p tail_buf when used (may be NULL).
  */
 static void noxtls_nrf54_aead_in(noxtls_nrf54_aead_chain_t *ch, const uint8_t *src, uint32_t len, uint32_t tag,
-                                 uint8_t *tail_buf)
+                                 uint8_t *tail_buf, uint32_t *tail_used)
 {
     uint32_t rem = len & NOXTLS_NRF54_AEAD_BLOCK_MSK;
     uint32_t padded = (uint32_t)noxtls_nrf54_aead_align(len);
@@ -161,6 +180,9 @@ static void noxtls_nrf54_aead_in(noxtls_nrf54_aead_chain_t *ch, const uint8_t *s
         }
         (void)memset(tail_buf, 0, NOXTLS_NRF54_AEAD_BLOCK);
         (void)memcpy(tail_buf, &src[full], rem);
+        if ((tail_used != NULL) && (NOXTLS_NRF54_AEAD_BLOCK > *tail_used)) {
+            *tail_used = NOXTLS_NRF54_AEAD_BLOCK;
+        }
         noxtls_nrf54_desc_set(&s_noxtls_nrf54_aead.fetch[ch->nf], tail_buf,
                               NOXTLS_NRF54_AEAD_BLOCK | NOXTLS_NRF54_DESC_REALIGN,
                               tag | (((NOXTLS_NRF54_AEAD_BLOCK - rem) & NOXTLS_NRF54_TAG_IGN_MSK) <<
@@ -179,6 +201,14 @@ static void noxtls_nrf54_aead_in(noxtls_nrf54_aead_chain_t *ch, const uint8_t *s
  * @param[in]     padded Bytes produced by the engine (>= len).
  */
 /* cppcheck-suppress constParameterPointer ; dst is written by the CryptoMaster push DMA. */
+/**
+ * @brief Nrf54 aead out.
+ * @internal
+ * @param ch Parameter ch.
+ * @param dst Parameter dst.
+ * @param len Parameter len.
+ * @param padded Parameter padded.
+ */
 static void noxtls_nrf54_aead_out(noxtls_nrf54_aead_chain_t *ch, uint8_t *dst, uint32_t len, uint32_t padded)
 {
     noxtls_nrf54_aead_t *st = &s_noxtls_nrf54_aead;
@@ -199,14 +229,16 @@ static void noxtls_nrf54_aead_out(noxtls_nrf54_aead_chain_t *ch, uint8_t *dst, u
  * @brief Pick the DMA source of an input segment (direct or bounced).
  * @internal
  *
- * @param[in]  src    Caller data.
- * @param[in]  len    Bytes.
- * @param[in]  bounce Bounce buffer (NOXTLS_NRF54_CONFIG_BOUNCE_SIZE bytes).
- * @param[out] dma    Receives the address the DMA reads.
+ * @param[in]  src         Caller data.
+ * @param[in]  len         Bytes.
+ * @param[in]  bounce      Bounce buffer (NOXTLS_NRF54_CONFIG_BOUNCE_SIZE bytes).
+ * @param[out] dma         Receives the address the DMA reads.
+ * @param[out] bounce_used Receives the bytes written into @p bounce (0 when direct).
  *
  * @return 1 on success, 0 when the data is unreachable and too long to bounce.
  */
-static uint8_t noxtls_nrf54_aead_source(const uint8_t *src, uint32_t len, uint8_t *bounce, const uint8_t **dma)
+static uint8_t noxtls_nrf54_aead_source(const uint8_t *src, uint32_t len, uint8_t *bounce, const uint8_t **dma,
+                                        uint32_t *bounce_used)
 {
     uint64_t padded = noxtls_nrf54_aead_align(len);
     uint8_t ok = 1U;
@@ -217,6 +249,7 @@ static uint8_t noxtls_nrf54_aead_source(const uint8_t *src, uint32_t len, uint8_
         (void)memset(bounce, 0, (size_t)padded);
         (void)memcpy(bounce, src, len);
         *dma = bounce;
+        *bounce_used = (uint32_t)padded;
     } else {
         ok = 0U;
     }
@@ -274,10 +307,11 @@ static uint8_t noxtls_nrf54_aead_payload(noxtls_nrf54_aead_chain_t *ch, const ui
     ch->out = out;
     ch->out_bounced = 0U;
     if (len != 0U) {
-        ok = noxtls_nrf54_aead_source(in, len, st->bin, &ch->in);
+        ok = noxtls_nrf54_aead_source(in, len, st->bin, &ch->in, &ch->bin_used);
         if ((ok != 0U) && (noxtls_nrf54_dma_out_ok(out, len) == 0U)) {
             if (len <= (uint32_t)NOXTLS_NRF54_CONFIG_BOUNCE_SIZE) {
                 ch->out = st->bout;
+                ch->bout_used = len;
                 ch->out_bounced = 1U;
             } else {
                 ok = 0U;
@@ -342,10 +376,12 @@ static noxtls_return_t noxtls_nrf54_aead_finish(const noxtls_nrf54_aead_chain_t 
 }
 
 /**
- * @brief Wipe every buffer of the module and release CRACEN.
+ * @brief Wipe every buffer touched by the operation and release CRACEN.
  * @internal
+ *
+ * @param[in] ch Chain tracking how many bounce bytes were used.
  */
-static void noxtls_nrf54_aead_cleanup(void)
+static void noxtls_nrf54_aead_cleanup(const noxtls_nrf54_aead_chain_t *ch)
 {
     noxtls_nrf54_aead_t *st = &s_noxtls_nrf54_aead;
 
@@ -354,9 +390,15 @@ static void noxtls_nrf54_aead_cleanup(void)
     noxtls_nrf54_wipe(st->hdr, (uint32_t)sizeof(st->hdr));
     noxtls_nrf54_wipe(st->lens, (uint32_t)sizeof(st->lens));
     noxtls_nrf54_wipe(st->tag, (uint32_t)sizeof(st->tag));
-    noxtls_nrf54_wipe(st->bin, (uint32_t)sizeof(st->bin));
-    noxtls_nrf54_wipe(st->bout, (uint32_t)sizeof(st->bout));
-    noxtls_nrf54_wipe(st->baad, (uint32_t)sizeof(st->baad));
+    if (ch->bin_used != 0U) {
+        noxtls_nrf54_wipe(st->bin, ch->bin_used);
+    }
+    if (ch->bout_used != 0U) {
+        noxtls_nrf54_wipe(st->bout, ch->bout_used);
+    }
+    if (ch->baad_used != 0U) {
+        noxtls_nrf54_wipe(st->baad, ch->baad_used);
+    }
     noxtls_nrf54_cracen_release_modules(NOXTLS_NRF54_MOD_CM);
 }
 
@@ -416,6 +458,119 @@ static void noxtls_nrf54_aead_put_be(uint8_t *dst, uint64_t value, uint32_t byte
     }
 }
 
+/**
+ * @brief Write a little-endian integer.
+ * @internal
+ *
+ * @param[out] dst   Destination.
+ * @param[in]  value Value.
+ * @param[in]  bytes Field bytes (<= 8).
+ */
+static void noxtls_nrf54_aead_put_le(uint8_t *dst, uint64_t value, uint32_t bytes)
+{
+    uint32_t i;
+
+    for (i = 0U; i < bytes; i++) {
+        dst[i] = (uint8_t)(value >> (i * NOXTLS_NRF54_AEAD_BITS_PER_BYTE));
+    }
+}
+
+/**
+ * @brief Nrf54 aead chachapoly.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param nonce Parameter nonce.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @param tag Parameter tag.
+ * @return Operation result or status value.
+ */
+noxtls_return_t noxtls_nrf54_aead_chachapoly(uint8_t decrypt, const uint8_t *key, const uint8_t *nonce,
+                                             const uint8_t *aad, uint32_t aad_len, const uint8_t *in,
+                                             uint8_t *out, uint32_t len, uint8_t *tag)
+{
+    noxtls_nrf54_aead_t *st = &s_noxtls_nrf54_aead;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    if ((key == NULL) || (nonce == NULL) || (tag == NULL) || ((aad == NULL) && (aad_len != 0U)) ||
+        (((in == NULL) || (out == NULL)) && (len != 0U))) {
+        rc = NOXTLS_RETURN_NULL;
+    } else if ((noxtls_nrf54_aead_align(len) > (uint64_t)NOXTLS_NRF54_DESC_LEN_MAX) ||
+               (noxtls_nrf54_aead_align(aad_len) > (uint64_t)NOXTLS_NRF54_DESC_LEN_MAX)) {
+        rc = NOXTLS_RETURN_NOT_SUPPORTED;
+    } else {
+        rc = noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM);
+    }
+    if (rc == NOXTLS_RETURN_SUCCESS) {
+        noxtls_nrf54_aead_chain_t ch = { 0U };
+        const uint8_t *aad_dma = NULL;
+
+        if ((noxtls_nrf54_cracen_caps()->inclips & NOXTLS_NRF54_INCLIPS_BA417) == 0U) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            st->cfg = NOXTLS_NRF54_CHACHA_MODE_AEAD | ((decrypt != 0U) ? NOXTLS_NRF54_CHACHA_CFG_DECRYPT : 0U);
+            (void)memcpy(st->key, key, NOXTLS_NRF54_AEAD_KEY_256);
+            /* BA417 expects the RFC 8439 AEAD initial block counter 1 as 4 big-endian bytes. */
+            st->ctr[0] = 0U;
+            st->ctr[1] = 0U;
+            st->ctr[2] = 0U;
+            st->ctr[3] = 1U;
+            (void)memcpy(st->iv, nonce, NOXTLS_NRF54_GCM_IV_BYTES);
+            noxtls_nrf54_desc_set(&st->fetch[0], &st->cfg, NOXTLS_NRF54_AEAD_CFG_BYTES | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_CHACHA_TAG_CFG);
+            noxtls_nrf54_desc_set(&st->fetch[1], st->key, NOXTLS_NRF54_AEAD_KEY_256 | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_CHACHA_TAG_KEY);
+            noxtls_nrf54_desc_set(&st->fetch[2], st->ctr, NOXTLS_NRF54_CHACHA_CTR_BYTES | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_CHACHA_TAG_CTR);
+            noxtls_nrf54_desc_set(&st->fetch[3], st->iv, NOXTLS_NRF54_GCM_IV_BYTES | NOXTLS_NRF54_DESC_REALIGN,
+                                  NOXTLS_NRF54_CHACHA_TAG_NONCE);
+            ch.nf = 4U;
+            if (((aad_len != 0U) && (noxtls_nrf54_aead_source(aad, aad_len, st->baad, &aad_dma, &ch.baad_used) == 0U)) ||
+                (noxtls_nrf54_aead_payload(&ch, in, out, len) == 0U)) {
+                rc = NOXTLS_RETURN_NOT_SUPPORTED;
+            }
+        }
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            if (aad_len != 0U) {
+                noxtls_nrf54_aead_in(&ch, aad_dma, aad_len, NOXTLS_NRF54_CHACHA_TAG_AAD, st->baad, &ch.baad_used);
+                ch.hdr_padded = (uint32_t)noxtls_nrf54_aead_align(aad_len);
+                noxtls_nrf54_aead_out(&ch, NULL, 0U, ch.hdr_padded);
+            }
+            if (len != 0U) {
+                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_CHACHA_TAG_DATA, st->bin, &ch.bin_used);
+                noxtls_nrf54_aead_out(&ch, ch.out, len, (uint32_t)noxtls_nrf54_aead_align(len));
+            }
+            /* RFC 8439 §2.8: [len(A)]64_le || [len(C)]64_le in bytes. */
+            noxtls_nrf54_aead_put_le(st->lens, (uint64_t)aad_len, NOXTLS_NRF54_GCM_LEN_BYTES);
+            noxtls_nrf54_aead_put_le(&st->lens[NOXTLS_NRF54_GCM_LEN_BYTES], (uint64_t)len,
+                                     NOXTLS_NRF54_GCM_LEN_BYTES);
+            noxtls_nrf54_aead_in(&ch, st->lens, NOXTLS_NRF54_AEAD_BLOCK, NOXTLS_NRF54_CHACHA_TAG_DATA, NULL, NULL);
+            noxtls_nrf54_aead_out(&ch, st->tag, NOXTLS_NRF54_AEAD_TAG_MAX, NOXTLS_NRF54_AEAD_BLOCK);
+            rc = noxtls_nrf54_aead_finish(&ch, out, len, decrypt, 1U, tag, NOXTLS_NRF54_AEAD_TAG_MAX);
+        }
+        noxtls_nrf54_aead_cleanup(&ch);
+    }
+    return rc;
+}
+
+/**
+ * @brief Nrf54 aead gcm.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param iv Parameter iv.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @param tag Parameter tag.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint32_t key_len, const uint8_t *iv,
                                       const uint8_t *aad, uint32_t aad_len, const uint8_t *in, uint8_t *out,
                                       uint32_t len, uint8_t *tag)
@@ -432,7 +587,7 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
         rc = noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM);
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        noxtls_nrf54_aead_chain_t ch;
+        noxtls_nrf54_aead_chain_t ch = { 0U };
         const uint8_t *aad_dma = NULL;
 
         rc = noxtls_nrf54_aead_caps_ok(NOXTLS_NRF54_AES_MODE_GCM, key_len, len, noxtls_nrf54_aead_align(aad_len));
@@ -442,19 +597,19 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
             noxtls_nrf54_desc_set(&st->fetch[ch.nf], st->iv, NOXTLS_NRF54_GCM_IV_BYTES | NOXTLS_NRF54_DESC_REALIGN,
                                   NOXTLS_NRF54_AEAD_TAG_IV);
             ch.nf++;
-            if (((aad_len != 0U) && (noxtls_nrf54_aead_source(aad, aad_len, st->baad, &aad_dma) == 0U)) ||
+            if (((aad_len != 0U) && (noxtls_nrf54_aead_source(aad, aad_len, st->baad, &aad_dma, &ch.baad_used) == 0U)) ||
                 (noxtls_nrf54_aead_payload(&ch, in, out, len) == 0U)) {
                 rc = NOXTLS_RETURN_NOT_SUPPORTED;
             }
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             if (aad_len != 0U) {
-                noxtls_nrf54_aead_in(&ch, aad_dma, aad_len, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad);
+                noxtls_nrf54_aead_in(&ch, aad_dma, aad_len, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad, &ch.baad_used);
                 ch.hdr_padded = (uint32_t)noxtls_nrf54_aead_align(aad_len);
                 noxtls_nrf54_aead_out(&ch, NULL, 0U, ch.hdr_padded);
             }
             if (len != 0U) {
-                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin);
+                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin, &ch.bin_used);
                 noxtls_nrf54_aead_out(&ch, ch.out, len, (uint32_t)noxtls_nrf54_aead_align(len));
             }
             /* SP 800-38D §7.1 step 5: [len(A)]64 || [len(C)]64 in bits. */
@@ -462,11 +617,11 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
                                      NOXTLS_NRF54_GCM_LEN_BYTES);
             noxtls_nrf54_aead_put_be(&st->lens[NOXTLS_NRF54_GCM_LEN_BYTES], (uint64_t)len * NOXTLS_NRF54_AEAD_BITS_PER_BYTE,
                                      NOXTLS_NRF54_GCM_LEN_BYTES);
-            noxtls_nrf54_aead_in(&ch, st->lens, NOXTLS_NRF54_AEAD_BLOCK, NOXTLS_NRF54_AEAD_TAG_DATA, NULL);
+            noxtls_nrf54_aead_in(&ch, st->lens, NOXTLS_NRF54_AEAD_BLOCK, NOXTLS_NRF54_AEAD_TAG_DATA, NULL, NULL);
             noxtls_nrf54_aead_out(&ch, st->tag, NOXTLS_NRF54_AEAD_TAG_MAX, NOXTLS_NRF54_AEAD_BLOCK);
             rc = noxtls_nrf54_aead_finish(&ch, out, len, decrypt, 1U, tag, NOXTLS_NRF54_AEAD_TAG_MAX);
         }
-        noxtls_nrf54_aead_cleanup();
+        noxtls_nrf54_aead_cleanup(&ch);
     }
     return rc;
 }
@@ -549,6 +704,22 @@ static uint32_t noxtls_nrf54_ccm_header(const uint8_t *nonce, uint32_t nonce_len
     return fed;
 }
 
+/**
+ * @brief Nrf54 aead ccm.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param nonce Parameter nonce.
+ * @param nonce_len Parameter nonce_len.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @param tag Parameter tag.
+ * @param tag_len Parameter tag_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_aead_ccm(uint8_t decrypt, const uint8_t *key, uint32_t key_len, const uint8_t *nonce,
                                       uint32_t nonce_len, const uint8_t *aad, uint32_t aad_len, const uint8_t *in,
                                       uint8_t *out, uint32_t len, uint8_t *tag, uint32_t tag_len)
@@ -567,7 +738,7 @@ noxtls_return_t noxtls_nrf54_aead_ccm(uint8_t decrypt, const uint8_t *key, uint3
         rc = noxtls_nrf54_cracen_acquire(NOXTLS_NRF54_MOD_CM);
     }
     if (rc == NOXTLS_RETURN_SUCCESS) {
-        noxtls_nrf54_aead_chain_t ch;
+        noxtls_nrf54_aead_chain_t ch = { 0U };
         uint32_t hdr_len = 0U;
         uint32_t fed = noxtls_nrf54_ccm_header(nonce, nonce_len, aad, aad_len, len, tag_len, &hdr_len);
         uint32_t rest = aad_len - fed;
@@ -577,34 +748,34 @@ noxtls_return_t noxtls_nrf54_aead_ccm(uint8_t decrypt, const uint8_t *key, uint3
                                        noxtls_nrf54_aead_align(hdr_len) + noxtls_nrf54_aead_align(rest));
         if (rc == NOXTLS_RETURN_SUCCESS) {
             noxtls_nrf54_aead_head(&ch, NOXTLS_NRF54_AES_MODE_CCM, decrypt, key, key_len);
-            if (((rest != 0U) && (noxtls_nrf54_aead_source(&aad[fed], rest, st->baad, &rest_dma) == 0U)) ||
+            if (((rest != 0U) && (noxtls_nrf54_aead_source(&aad[fed], rest, st->baad, &rest_dma, &ch.baad_used) == 0U)) ||
                 (noxtls_nrf54_aead_payload(&ch, in, out, len) == 0U)) {
                 rc = NOXTLS_RETURN_NOT_SUPPORTED;
             }
         }
         if (rc == NOXTLS_RETURN_SUCCESS) {
             /* With more AAD to come the header is exactly two blocks, so only the last part is padded. */
-            noxtls_nrf54_aead_in(&ch, st->hdr, hdr_len, NOXTLS_NRF54_AEAD_TAG_AAD, NULL);
+            noxtls_nrf54_aead_in(&ch, st->hdr, hdr_len, NOXTLS_NRF54_AEAD_TAG_AAD, NULL, NULL);
             ch.hdr_padded = (uint32_t)noxtls_nrf54_aead_align(hdr_len);
             if (rest != 0U) {
-                noxtls_nrf54_aead_in(&ch, rest_dma, rest, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad);
+                noxtls_nrf54_aead_in(&ch, rest_dma, rest, NOXTLS_NRF54_AEAD_TAG_AAD, st->baad, &ch.baad_used);
                 ch.hdr_padded += (uint32_t)noxtls_nrf54_aead_align(rest);
             }
             noxtls_nrf54_aead_out(&ch, NULL, 0U, ch.hdr_padded);
             if (len != 0U) {
-                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin);
+                noxtls_nrf54_aead_in(&ch, ch.in, len, NOXTLS_NRF54_AEAD_TAG_DATA, st->bin, &ch.bin_used);
                 noxtls_nrf54_aead_out(&ch, ch.out, len, (uint32_t)noxtls_nrf54_aead_align(len));
             }
             if (decrypt != 0U) {
                 /* The engine returns computed tag XOR received tag. */
                 (void)memset(st->lens, 0, sizeof(st->lens));
                 (void)memcpy(st->lens, tag, tag_len);
-                noxtls_nrf54_aead_in(&ch, st->lens, tag_len, NOXTLS_NRF54_AEAD_TAG_DATA, NULL);
+                noxtls_nrf54_aead_in(&ch, st->lens, tag_len, NOXTLS_NRF54_AEAD_TAG_DATA, NULL, NULL);
             }
             noxtls_nrf54_aead_out(&ch, st->tag, tag_len, NOXTLS_NRF54_AEAD_BLOCK);
             rc = noxtls_nrf54_aead_finish(&ch, out, len, decrypt, 0U, tag, tag_len);
         }
-        noxtls_nrf54_aead_cleanup();
+        noxtls_nrf54_aead_cleanup(&ch);
     }
     return rc;
 }

@@ -23,6 +23,26 @@
 #include "crypto_sym_test_util.h"
 
 #if NOXTLS_FEATURE_DES
+/* The CBC one-shots reject a NULL IV instead of using zeros (issue 315, as issue 216). */
+static void test_des_cbc_null_iv(void)
+{
+    uint8_t key[24];
+    uint8_t in[16];
+    uint8_t out[16];
+    uint8_t same[16];
+
+    cs_section("DES and 3DES CBC reject a NULL IV");
+    cs_fill(key, sizeof(key), 0x315U);
+    cs_fill(in, sizeof(in), 0x316U);
+    cs_fill(out, sizeof(out), 0x317U);
+    memcpy(same, out, sizeof(out));
+    CHECK_RC(noxtls_des_encrypt_cbc(key, in, sizeof(in), NULL, out), NOXTLS_RETURN_NULL);
+    CHECK_RC(noxtls_des_decrypt_cbc(key, in, sizeof(in), NULL, out), NOXTLS_RETURN_NULL);
+    CHECK_RC(des3_encrypt_cbc(key, 24U, in, sizeof(in), NULL, out), NOXTLS_RETURN_NULL);
+    CHECK_RC(des3_decrypt_cbc(key, 16U, in, sizeof(in), NULL, out), NOXTLS_RETURN_NULL);
+    EXPECT_MEM("output untouched", out, same, sizeof(out));
+}
+
 static void test_des(void)
 {
     static const struct { const char *key; const char *pt; const char *ct; } v[] = {
@@ -93,6 +113,7 @@ int main(void)
 {
 #if NOXTLS_FEATURE_DES
     test_des();
+    test_des_cbc_null_iv();
 #endif
 #if NOXTLS_FEATURE_RC4
     test_rc4();

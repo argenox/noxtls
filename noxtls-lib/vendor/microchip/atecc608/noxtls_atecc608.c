@@ -174,6 +174,18 @@ static noxtls_return_t atecc_digest(const uint8_t *message, uint32_t message_len
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Atecc ecdsa sign.
+ * @internal
+ * @param prov_ctx Parameter prov_ctx.
+ * @param key_handle Parameter key_handle.
+ * @param message Parameter message.
+ * @param message_len Parameter message_len.
+ * @param signature_der Parameter signature_der.
+ * @param signature_der_len Parameter signature_der_len.
+ * @param hash_algo Parameter hash_algo.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t atecc_ecdsa_sign(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_crypto_key_handle_t key_handle, const uint8_t *message,
                                         uint32_t message_len, uint8_t *signature_der, uint32_t *signature_der_len, noxtls_crypto_hash_algo_t hash_algo)
 {
@@ -209,6 +221,16 @@ static noxtls_return_t atecc_ecdsa_sign(noxtls_crypto_provider_ctx_t prov_ctx, n
     return rc;
 }
 
+/**
+ * @brief Atecc ecdh keygen.
+ * @internal
+ * @param prov_ctx Parameter prov_ctx.
+ * @param named_group Parameter named_group.
+ * @param key_handle Parameter key_handle.
+ * @param public_xy Parameter public_xy.
+ * @param public_len Parameter public_len.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t atecc_ecdh_keygen(noxtls_crypto_provider_ctx_t prov_ctx, uint16_t named_group, noxtls_crypto_key_handle_t *key_handle,
                                          uint8_t *public_xy, uint32_t *public_len)
 {
@@ -268,6 +290,12 @@ static noxtls_return_t atecc_ecdh_keygen(noxtls_crypto_provider_ctx_t prov_ctx, 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Atecc ecdh release.
+ * @internal
+ * @param prov_ctx Parameter prov_ctx.
+ * @param key_handle Parameter key_handle.
+ */
 static void atecc_ecdh_release(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_crypto_key_handle_t key_handle)
 {
     noxtls_atecc608_provider_t *p = (noxtls_atecc608_provider_t *)prov_ctx;
@@ -299,6 +327,17 @@ static void atecc_ecdh_release(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_cry
     }
 }
 
+/**
+ * @brief Atecc ecdh shared.
+ * @internal
+ * @param prov_ctx Parameter prov_ctx.
+ * @param key_handle Parameter key_handle.
+ * @param peer_xy Parameter peer_xy.
+ * @param peer_len Parameter peer_len.
+ * @param secret Parameter secret.
+ * @param secret_len Parameter secret_len.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t atecc_ecdh_shared(noxtls_crypto_provider_ctx_t prov_ctx, noxtls_crypto_key_handle_t key_handle, const uint8_t *peer_xy,
                                          uint32_t peer_len, uint8_t *secret, uint32_t *secret_len)
 {
@@ -346,6 +385,14 @@ static noxtls_return_t atecc_ecdh_shared(noxtls_crypto_provider_ctx_t prov_ctx, 
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Atecc608 provider init.
+ * @param p Parameter p.
+ * @param backend Parameter backend.
+ * @param ephemeral_ids Parameter ephemeral_ids.
+ * @param ephemeral_count Parameter ephemeral_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_atecc608_provider_init(noxtls_atecc608_provider_t *p, const noxtls_atecc608_backend_t *backend,
                                               const uint16_t *ephemeral_ids, uint8_t ephemeral_count)
 {
@@ -375,11 +422,22 @@ noxtls_return_t noxtls_atecc608_provider_init(noxtls_atecc608_provider_t *p, con
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Atecc608 provider get.
+ * @param p Parameter p.
+ * @return Operation result or status value.
+ */
 const noxtls_crypto_provider_t *noxtls_atecc608_provider_get(const noxtls_atecc608_provider_t *p)
 {
     return (p != NULL) ? &p->provider : NULL;
 }
 
+/**
+ * @brief Atecc608 key init.
+ * @param key Parameter key.
+ * @param backend Parameter backend.
+ * @param key_id Parameter key_id.
+ */
 void noxtls_atecc608_key_init(noxtls_atecc608_key_t *key, const noxtls_atecc608_backend_t *backend, uint16_t key_id)
 {
     if (key != NULL) {
@@ -388,6 +446,13 @@ void noxtls_atecc608_key_init(noxtls_atecc608_key_t *key, const noxtls_atecc608_
     }
 }
 
+/**
+ * @brief Atecc608 bind ecc key.
+ * @param p Parameter p.
+ * @param key Parameter key.
+ * @param ecc_key Parameter ecc_key.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_atecc608_bind_ecc_key(const noxtls_atecc608_provider_t *p, const noxtls_atecc608_key_t *key, ecc_key_t *ecc_key)
 {
     uint8_t xy[ATECC_POINT];
@@ -425,6 +490,10 @@ noxtls_return_t noxtls_atecc608_bind_ecc_key(const noxtls_atecc608_provider_t *p
     return rc;
 }
 
+/**
+ * @brief Atecc608 register ecdhe.
+ * @param p Parameter p.
+ */
 void noxtls_atecc608_register_ecdhe(const noxtls_atecc608_provider_t *p)
 {
     noxtls_ecc_opaque_set_ecdhe_provider((p != NULL) ? &p->provider : NULL);

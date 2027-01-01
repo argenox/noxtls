@@ -39,7 +39,7 @@
 #define NOXTLS_SAMPLE_TLS_PORT      (443U)
 
 typedef struct {
-	int sock;
+    int sock;
 } noxtls_sample_conn_t;
 
 /**
@@ -51,20 +51,20 @@ typedef struct {
  */
 static int32_t sample_tls_send_cb(void *user_data, const uint8_t *data, uint32_t len)
 {
-	noxtls_sample_conn_t *conn;
-	int sent;
+    noxtls_sample_conn_t *conn;
+    int sent;
 
-	if(user_data == NULL || data == NULL) {
-		return -1;
-	}
+    if(user_data == NULL || data == NULL) {
+        return -1;
+    }
 
-	conn = (noxtls_sample_conn_t *)user_data;
-	sent = send(conn->sock, data, len, 0);
-	if(sent < 0) {
-		return -1;
-	}
+    conn = (noxtls_sample_conn_t *)user_data;
+    sent = send(conn->sock, data, len, 0);
+    if(sent < 0) {
+        return -1;
+    }
 
-	return (int32_t)sent;
+    return (int32_t)sent;
 }
 
 /**
@@ -76,20 +76,20 @@ static int32_t sample_tls_send_cb(void *user_data, const uint8_t *data, uint32_t
  */
 static int32_t sample_tls_recv_cb(void *user_data, uint8_t *data, uint32_t len)
 {
-	noxtls_sample_conn_t *conn;
-	int received;
+    noxtls_sample_conn_t *conn;
+    int received;
 
-	if(user_data == NULL || data == NULL) {
-		return -1;
-	}
+    if(user_data == NULL || data == NULL) {
+        return -1;
+    }
 
-	conn = (noxtls_sample_conn_t *)user_data;
-	received = recv(conn->sock, data, len, 0);
-	if(received < 0) {
-		return -1;
-	}
+    conn = (noxtls_sample_conn_t *)user_data;
+    received = recv(conn->sock, data, len, 0);
+    if(received < 0) {
+        return -1;
+    }
 
-	return (int32_t)received;
+    return (int32_t)received;
 }
 
 /**
@@ -100,40 +100,40 @@ static int32_t sample_tls_recv_cb(void *user_data, uint8_t *data, uint32_t len)
  */
 static int sample_tcp_connect(const char *host, uint16_t port)
 {
-	struct addrinfo hints;
-	struct addrinfo *res;
-	struct addrinfo *it;
-	char port_str[8];
-	int sock;
-	int err;
+    struct addrinfo hints;
+    struct addrinfo *res;
+    struct addrinfo *it;
+    char port_str[8];
+    int sock;
+    int err;
 
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_UNSPEC;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_protocol = IPPROTO_TCP;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
 
-	snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
+    snprintf(port_str, sizeof(port_str), "%u", (unsigned int)port);
 
-	err = getaddrinfo(host, port_str, &hints, &res);
-	if(err != 0 || res == NULL) {
-		return -EIO;
-	}
+    err = getaddrinfo(host, port_str, &hints, &res);
+    if(err != 0 || res == NULL) {
+        return -EIO;
+    }
 
-	sock = -1;
-	for(it = res; it != NULL; it = it->ai_next) {
-		sock = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
-		if(sock < 0) {
-			continue;
-		}
-		if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) {
-			break;
-		}
-		close(sock);
-		sock = -1;
-	}
+    sock = -1;
+    for(it = res; it != NULL; it = it->ai_next) {
+        sock = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if(sock < 0) {
+            continue;
+        }
+        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) {
+            break;
+        }
+        close(sock);
+        sock = -1;
+    }
 
-	freeaddrinfo(res);
-	return sock;
+    freeaddrinfo(res);
+    return sock;
 }
 
 /**
@@ -143,56 +143,56 @@ static int sample_tcp_connect(const char *host, uint16_t port)
  */
 static int sample_run_tls_connect(const char *host)
 {
-	noxtls_sample_conn_t conn;
-	tls13_context_t tls_ctx;
-	noxtls_return_t rc;
-	size_t host_len;
+    noxtls_sample_conn_t conn;
+    tls13_context_t tls_ctx;
+    noxtls_return_t rc;
+    size_t host_len;
 
-	conn.sock = sample_tcp_connect(host, NOXTLS_SAMPLE_TLS_PORT);
-	if(conn.sock < 0) {
-		ESP_LOGE(NOXTLS_SAMPLE_TAG, "TCP connect to %s:%u failed", host,
-			 (unsigned int)NOXTLS_SAMPLE_TLS_PORT);
-		return -1;
-	}
+    conn.sock = sample_tcp_connect(host, NOXTLS_SAMPLE_TLS_PORT);
+    if(conn.sock < 0) {
+        ESP_LOGE(NOXTLS_SAMPLE_TAG, "TCP connect to %s:%u failed", host,
+             (unsigned int)NOXTLS_SAMPLE_TLS_PORT);
+        return -1;
+    }
 
-	rc = noxtls_tls13_context_init(&tls_ctx, TLS_ROLE_CLIENT);
-	if(rc != NOXTLS_RETURN_SUCCESS) {
-		ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls13_context_init failed: %d", rc);
-		close(conn.sock);
-		return -1;
-	}
+    rc = noxtls_tls13_context_init(&tls_ctx, TLS_ROLE_CLIENT);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls13_context_init failed: %d", rc);
+        close(conn.sock);
+        return -1;
+    }
 
-	host_len = strlen(host);
-	if(host_len > UINT16_MAX) {
-		noxtls_tls13_context_free(&tls_ctx);
-		close(conn.sock);
-		return -1;
-	}
+    host_len = strlen(host);
+    if(host_len > UINT16_MAX) {
+        noxtls_tls13_context_free(&tls_ctx);
+        close(conn.sock);
+        return -1;
+    }
 
-	tls_ctx.server_name = host;
-	tls_ctx.server_name_len = (uint16_t)host_len;
+    tls_ctx.server_name = (const uint8_t *)host;
+    tls_ctx.server_name_len = (uint16_t)host_len;
 
-	rc = noxtls_tls_set_io_callbacks(&tls_ctx.base.base, sample_tls_send_cb,
-					 sample_tls_recv_cb, &conn);
-	if(rc != NOXTLS_RETURN_SUCCESS) {
-		ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls_set_io_callbacks failed: %d", rc);
-		noxtls_tls13_context_free(&tls_ctx);
-		close(conn.sock);
-		return -1;
-	}
+    rc = noxtls_tls_set_io_callbacks(&tls_ctx.base.base, sample_tls_send_cb,
+                     sample_tls_recv_cb, &conn);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls_set_io_callbacks failed: %d", rc);
+        noxtls_tls13_context_free(&tls_ctx);
+        close(conn.sock);
+        return -1;
+    }
 
-	rc = noxtls_tls13_connect(&tls_ctx);
-	if(rc != NOXTLS_RETURN_SUCCESS) {
-		ESP_LOGE(NOXTLS_SAMPLE_TAG, "TLS 1.3 handshake failed: %d", rc);
-		noxtls_tls13_context_free(&tls_ctx);
-		close(conn.sock);
-		return -1;
-	}
+    rc = noxtls_tls13_connect(&tls_ctx);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        ESP_LOGE(NOXTLS_SAMPLE_TAG, "TLS 1.3 handshake failed: %d", rc);
+        noxtls_tls13_context_free(&tls_ctx);
+        close(conn.sock);
+        return -1;
+    }
 
-	ESP_LOGI(NOXTLS_SAMPLE_TAG, "TLS handshake complete");
-	noxtls_tls13_context_free(&tls_ctx);
-	close(conn.sock);
-	return 0;
+    ESP_LOGI(NOXTLS_SAMPLE_TAG, "TLS handshake complete");
+    noxtls_tls13_context_free(&tls_ctx);
+    close(conn.sock);
+    return 0;
 }
 
 /**
@@ -202,24 +202,24 @@ static int sample_run_tls_connect(const char *host)
  */
 void app_main(void)
 {
-	noxtls_return_t rc;
-	tls13_context_t tls_ctx;
+    noxtls_return_t rc;
+    tls13_context_t tls_ctx;
 
-	ESP_LOGI(NOXTLS_SAMPLE_TAG, "NoxTLS ESP-IDF TLS client example");
+    ESP_LOGI(NOXTLS_SAMPLE_TAG, "NoxTLS ESP-IDF TLS client example");
 
-	(void)noxtls_esp_idf_init();
+    (void)noxtls_esp_idf_init();
 
 #if defined(CONFIG_NOXTLS_SAMPLE_TLS_CONNECT) && CONFIG_NOXTLS_SAMPLE_TLS_CONNECT
-	if(sample_run_tls_connect(CONFIG_NOXTLS_SAMPLE_TLS_HOST) != 0) {
-		return;
-	}
+    if(sample_run_tls_connect(CONFIG_NOXTLS_SAMPLE_TLS_HOST) != 0) {
+        return;
+    }
 #else
-	rc = noxtls_tls13_context_init(&tls_ctx, TLS_ROLE_CLIENT);
-	if(rc != NOXTLS_RETURN_SUCCESS) {
-		ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls13_context_init failed: %d", rc);
-		return;
-	}
-	noxtls_tls13_context_free(&tls_ctx);
-	ESP_LOGI(NOXTLS_SAMPLE_TAG, "NoxTLS TLS sample ready");
+    rc = noxtls_tls13_context_init(&tls_ctx, TLS_ROLE_CLIENT);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        ESP_LOGE(NOXTLS_SAMPLE_TAG, "noxtls_tls13_context_init failed: %d", rc);
+        return;
+    }
+    noxtls_tls13_context_free(&tls_ctx);
+    ESP_LOGI(NOXTLS_SAMPLE_TAG, "NoxTLS TLS sample ready");
 #endif
 }

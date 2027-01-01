@@ -1,0 +1,166 @@
+# Continuous Sanitizers (ASan + UBSan) and Coverage-Guided Fuzzing (libFuzzer)
+
+name: Sanitizers & Fuzzing
+
+on:
+  push:
+    branches: [master, main, 'rc_*']
+  pull_request:
+    branches: [master, main, 'rc_*']
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Seconds per libFuzzer target on manual dispatch (default: 300)'
+        required: false
+        default: '300'
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: sanitizers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  asan-ubsan-ctest:
+    name: ASan + UBSan (CTest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build openssl python3
+          sudo apt-get install -y clang llvm
+
+      - name: Configure NoxTLS with Clang ASan + UBSan
+        run: |
+          cmake -S . -B build-asan-ubsan -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_TESTS=ON \
+            -DBUILD_APPLICATIONS=OFF \
+            -DNOXTLS_CONFIG_STATIC_MEMORY=OFF \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build library and unit tests
+        run: cmake --build build-asan-ubsan --parallel
+
+      - name: Run CTest under ASan + UBSan
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:symbolize=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: ctest --test-dir build-asan-ubsan --output-on-failure
+
+  libfuzzer-smoke:
+    name: libFuzzer + Corpus Replay (ASan + UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+          sudo apt-get install -y clang llvm
+
+      - name: Configure standalone corpus replay (ASan + UBSan)
+        run: |
+          cmake -S tests/fuzz -B build-fuzz-standalone -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DNOXTLS_FUZZ_ENGINE=standalone \
+            -DNOXTLS_FUZZ_SANITIZERS=address,undefined
+
+      - name: Build standalone corpus replay targets
+        run: cmake --build build-fuzz-standalone --parallel
+
+      - name: Run CTest seed corpus replay under ASan + UBSan
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:symbolize=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: ctest --test-dir build-fuzz-standalone --output-on-failure
+
+      - name: Configure libFuzzer targets (ASan + UBSan)
+        run: |
+          cmake -S tests/fuzz -B build-fuzz -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DNOXTLS_FUZZ_ENGINE=libfuzzer \
+            -DNOXTLS_FUZZ_SANITIZERS=address,undefined
+
+      - name: Build libFuzzer targets
+        run: cmake --build build-fuzz --parallel
+
+      - name: Run coverage-guided libFuzzer
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:symbolize=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -uo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "push" ]; then
+            MAX_TIME=15
+          else
+            MAX_TIME="${{ github.event.inputs.max_total_time || '300' }}"
+          fi
+
+          TARGETS=(
+            fuzz_x509_cert_der
+            fuzz_x509_crl_der
+            fuzz_x509_privkey
+            fuzz_asn1_parser
+            fuzz_tls13_handshake
+            fuzz_tls12_handshake
+            fuzz_dtls_reassemble
+            fuzz_pqc_decaps
+          )
+
+          mkdir -p fuzz-artifacts
+          FAILED=0
+          for target in "${TARGETS[@]}"; do
+            echo "=== Fuzzing ${target} (max_total_time=${MAX_TIME}s) ==="
+            CORPUS_DIR="tests/fuzz/corpus/${target}"
+            WORK_CORPUS="build-fuzz/work-corpus/${target}"
+            mkdir -p "${WORK_CORPUS}"
+            cp -r "${CORPUS_DIR}/." "${WORK_CORPUS}/" 2>/dev/null || true
+
+            if ! "./build-fuzz/${target}" \
+                -max_total_time="${MAX_TIME}" \
+                -timeout=25 \
+                -rss_limit_mb=2048 \
+                -artifact_prefix="fuzz-artifacts/${target}_" \
+                "${WORK_CORPUS}"; then
+              echo "FAIL: ${target} reported a crash, sanitizer error, or timeout."
+              FAILED=1
+            fi
+          done
+
+          if [ "${FAILED}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload crash/timeout artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-artifacts-${{ github.run_id }}
+          path: fuzz-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

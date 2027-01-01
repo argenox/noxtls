@@ -45,8 +45,6 @@ noxtls_return_t noxtls_camellia_encrypt_ctr(const uint8_t* key,
     uint32_t i;
     uint8_t counter[NOXTLS_CAMELLIA_BLOCK_LENGTH];
     uint8_t keystream[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    const uint8_t * iv_src = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_CAMELLIA_BLOCK_LENGTH;
 
     {
@@ -55,20 +53,16 @@ noxtls_return_t noxtls_camellia_encrypt_ctr(const uint8_t* key,
             return rc;
         }
     }
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * same keystream or first block for every message under one key. */
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
 
     /* Initialize counter from IV */
-    if (iv == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        iv_src = zero_iv;
-    }
-    else {
-        iv_src = iv;
-    }
+    noxtls_copy_u8(counter, sizeof(counter), iv, (size_t)block_sz);
 
-    noxtls_copy_u8(counter, sizeof(counter), iv_src, (size_t)block_sz);
-
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 

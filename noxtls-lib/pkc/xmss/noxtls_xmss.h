@@ -305,28 +305,60 @@ typedef struct
 
 /* ---- parameter queries ------------------------------------------------- */
 
-/** @return public key length in bytes (u32 OID || root || PUB_SEED), 0 if unsupported. */
+/**
+ * @brief XMSS public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return public key length in bytes (u32 OID || root || PUB_SEED), 0 if unsupported.
+ */
 uint32_t noxtls_xmss_public_key_len(noxtls_xmss_param_t param);
-/** @return serialized private key length in bytes, 0 if unsupported. */
+/**
+ * @brief XMSS secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return serialized private key length in bytes, 0 if unsupported.
+ */
 uint32_t noxtls_xmss_secret_key_len(noxtls_xmss_param_t param);
-/** @return signature length in bytes, 0 if unsupported. */
+/**
+ * @brief XMSS signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return signature length in bytes, 0 if unsupported.
+ */
 uint32_t noxtls_xmss_signature_len(noxtls_xmss_param_t param);
 /**
+ * @brief XMSS max signatures.
+ * @param param Algorithm parameter set identifier.
  * @return number of signatures of a fresh key, 0 if unsupported: 2^h, except
  *         2^h - 1 for the XMSS^MT h = 40 sets, whose 5-byte index field cannot
  *         hold the exhausted marker 2^h (the all-0xff index marks exhaustion).
  */
 uint64_t noxtls_xmss_max_signatures(noxtls_xmss_param_t param);
+/**
+ * @brief XMSS get param info.
+ * @param param Algorithm parameter set identifier.
+ * @param info Context or application info buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_get_param_info(noxtls_xmss_param_t param, noxtls_xmss_param_info_t *info);
-/** Map an OID (from a key prefix) to a parameter set enabled in this build. */
+/**
+ * @brief Map an OID (from a key prefix) to a parameter set enabled in this build.
+ * @param oid OID parameter.
+ * @param is_mt Is mt parameter.
+ * @param param Algorithm parameter set identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_param_from_oid(uint32_t oid, uint8_t is_mt, noxtls_xmss_param_t *param);
 
 /* ---- verification (stateless) ------------------------------------------ */
 
 /**
- * Verify an XMSS / XMSS^MT signature.  public_key is the 4-byte OID-prefixed
+ * @brief Verify an XMSS / XMSS^MT signature.  public_key is the 4-byte OID-prefixed
  * RFC 8391 encoding; its OID must match param and signature_len must equal
  * noxtls_xmss_signature_len(param) exactly.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return NOXTLS_RETURN_SUCCESS for a valid signature, NOXTLS_RETURN_FAILED for
  *         an invalid one, NOXTLS_RETURN_BAD_DATA / INVALID_PARAM / NULL /
  *         NOT_SUPPORTED for malformed input.
@@ -339,11 +371,18 @@ noxtls_return_t noxtls_xmss_verify(noxtls_xmss_param_t param,
                                    uint32_t signature_len);
 
 /**
- * Streaming verification: init() parses the public key and the signature
+ * @brief Streaming verification: init() parses the public key and the signature
  * header (idx || r), update() absorbs the message in any number of chunks,
  * final() checks the rest of the signature.  The signature passed to final()
  * must be the one passed to init() (its header is re-checked).  No heap; the
  * context may live anywhere and holds no secrets.
+ * @param ctx Operation context.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_verify_init(noxtls_xmss_verify_ctx_t *ctx,
                                         noxtls_xmss_param_t param,
@@ -351,15 +390,35 @@ noxtls_return_t noxtls_xmss_verify_init(noxtls_xmss_verify_ctx_t *ctx,
                                         uint32_t public_key_len,
                                         const uint8_t *signature,
                                         uint32_t signature_len);
+/**
+ * @brief XMSS verify update.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify_update(noxtls_xmss_verify_ctx_t *ctx, const uint8_t *data, uint32_t data_len);
+/**
+ * @brief XMSS verify final.
+ * @param ctx Operation context.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify_final(noxtls_xmss_verify_ctx_t *ctx, const uint8_t *signature, uint32_t signature_len);
 
 /* ---- key generation ---------------------------------------------------- */
 
 /**
- * Generate a key pair from DRBG seeds.  secret_key receives the serialized
+ * @brief Generate a key pair from DRBG seeds.  secret_key receives the serialized
  * private key with index 0; it must be persisted before the first signature.
  * Cost: one tree of 2^(h/d) leaves.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param,
                                    uint8_t *public_key,
@@ -368,8 +427,16 @@ noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param,
                                    uint32_t secret_key_len);
 
 /**
- * Deterministic key generation (KATs): seed = SK_SEED || SK_PRF || PUB_SEED,
+ * @brief Deterministic key generation (KATs): seed = SK_SEED || SK_PRF || PUB_SEED,
  * each n bytes (seed_len = 3n), as in the XMSS reference implementation.
+ * @param param Algorithm parameter set identifier.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
                                              const uint8_t *seed,
@@ -379,14 +446,29 @@ noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
                                              uint8_t *secret_key,
                                              uint32_t secret_key_len);
 
-/** Extract the public key (OID || root || PUB_SEED) from a serialized private key. */
+/**
+ * @brief Extract the public key (OID || root || PUB_SEED) from a serialized private key.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_public_key_from_secret(noxtls_xmss_param_t param,
                                                    const uint8_t *secret_key,
                                                    uint32_t secret_key_len,
                                                    uint8_t *public_key,
                                                    uint32_t public_key_len);
 
-/** Number of signatures a serialized private key can still produce (0 when exhausted). */
+/**
+ * @brief Number of signatures a serialized private key can still produce (0 when exhausted).
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_secret_key_remaining(noxtls_xmss_param_t param,
                                                  const uint8_t *secret_key,
                                                  uint32_t secret_key_len,
@@ -395,10 +477,17 @@ noxtls_return_t noxtls_xmss_secret_key_remaining(noxtls_xmss_param_t param,
 /* ---- stateful signing (SP 800-208 Section 8) --------------------------- */
 
 /**
- * Legacy one-shot API.  A const private key cannot be advanced, so signing
+ * @brief Legacy one-shot API.  A const private key cannot be advanced, so signing
  * through it would reuse one-time keys: always returns
  * NOXTLS_RETURN_NOT_SUPPORTED.  Use noxtls_xmss_signer_init() and
  * noxtls_xmss_sign_stateful().
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_sign(noxtls_xmss_param_t param,
                                  const uint8_t *secret_key,
@@ -408,7 +497,7 @@ noxtls_return_t noxtls_xmss_sign(noxtls_xmss_param_t param,
                                  uint32_t *signature_len);
 
 /**
- * Bind a signer to a serialized private key held in the caller's buffer.
+ * @brief Bind a signer to a serialized private key held in the caller's buffer.
  *
  * State-management contract:
  *  - persist is mandatory.  Before a signature with index i is computed the
@@ -433,6 +522,14 @@ noxtls_return_t noxtls_xmss_sign(noxtls_xmss_param_t param,
  *    NOXTLS_RETURN_FAILED without touching the key.  The guard is a plain
  *    flag, not a lock: concurrent threads must still be serialized.
  * The secret_key buffer must stay valid for the signer's lifetime.
+ * @param signer Signer parameter.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param persist Persist parameter.
+ * @param persist_user Persist user parameter.
+ * @param reserve Reserve parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer,
                                         noxtls_xmss_param_t param,
@@ -443,19 +540,27 @@ noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer,
                                         uint32_t reserve);
 
 /**
- * Size of the optional BDS traversal state for (param, bds_k), 0 when the
+ * @brief Size of the optional BDS traversal state for (param, bds_k), 0 when the
  * combination is invalid.  bds_k trades memory for speed: (h/d - bds_k) must
  * be even and 0 <= bds_k <= h/d.  Larger k keeps more nodes (2^k - k - 1 per
  * tree) and does fewer leaf computations per signature ((h/d - k)/2).
+ * @param param Algorithm parameter set identifier.
+ * @param bds_k BDS traversal k parameter.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_xmss_traversal_state_len(noxtls_xmss_param_t param, uint32_t bds_k);
 
 /**
- * Attach a caller buffer as BDS traversal state and build it for the key's
+ * @brief Attach a caller buffer as BDS traversal state and build it for the key's
  * current index (cost about (2d - 1) * 2^(h/d) leaf computations, i.e.
  * roughly one key generation).  Afterwards each signature costs about
  * (h/d - bds_k)/2 + d leaf computations instead of d * 2^(h/d).  The state
  * holds only public tree nodes; it is a cache that is rebuilt on attach.
+ * @param signer Signer parameter.
+ * @param state State parameter.
+ * @param state_len State len in bytes.
+ * @param bds_k BDS traversal k parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer,
                                                     uint8_t *state,
@@ -463,12 +568,17 @@ noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer
                                                     uint32_t bds_k);
 
 /**
- * Sign message with the next one-time key.  *signature_len is the capacity
+ * @brief Sign message with the next one-time key.  *signature_len is the capacity
  * of signature on input and the signature length on output.  The output
  * never holds signature material on error: once an index has been reserved,
  * any later failure wipes the buffer; argument errors (capacity too small,
  * NULL message), an exhausted or corrupt key return before the buffer is
  * touched.
+ * @param signer Signer parameter.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_KEY_EXHAUSTED, the persistence
  *         callback's error code, NOXTLS_RETURN_INVALID_BLOCK_SIZE (capacity
  *         too small), NOXTLS_RETURN_FAILED (a sign on this signer is already
@@ -480,10 +590,18 @@ noxtls_return_t noxtls_xmss_sign_stateful(noxtls_xmss_signer_t *signer,
                                           uint8_t *signature,
                                           uint32_t *signature_len);
 
-/** Signatures left for this signer (counts reserved-but-unused indices as available). */
+/**
+ * @brief Signatures left for this signer (counts reserved-but-unused indices as available).
+ * @param signer Signer input.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_remaining(const noxtls_xmss_signer_t *signer, uint64_t *remaining);
 
-/** Detach and wipe the traversal state and the signer (the caller's key buffer is not touched). */
+/**
+ * @brief Detach and wipe the traversal state and the signer (the caller's key buffer is not touched).
+ * @param signer Signer parameter.
+ */
 void noxtls_xmss_signer_free(noxtls_xmss_signer_t *signer);
 
 #endif /* NOXTLS_FEATURE_XMSS */

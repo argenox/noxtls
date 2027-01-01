@@ -20,9 +20,11 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "noxtls_debug_printf.h"
 #include "drbg/noxtls_drbg.h"
+#include "common/noxtls_time.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -202,6 +204,12 @@ int lb_expect_no_leak(size_t baseline, const char *what)
     return 0;
 }
 
+/* Wall clock of the test host, for builds where the library has none. */
+static int64_t lb_host_clock(void)
+{
+    return (int64_t)time(NULL);
+}
+
 int lb_main(int argc, char **argv, const char *suite, const lb_test_case_t *cases, size_t count)
 {
     size_t i;
@@ -237,6 +245,12 @@ int lb_main(int argc, char **argv, const char *suite, const lb_test_case_t *case
         }
     }
 #endif
+    /* With NOXTLS_HAVE_TIME 0 the library has no clock of its own. Supply one, as such a
+     * platform would: TLS 1.2 resumption needs it for session and ticket lifetimes (issue
+     * #308) and certificate validity is judged against it (issue #317). */
+    if(noxtls_time_unix_seconds() < 0) {
+        noxtls_platform_set_time(lb_host_clock);
+    }
     noxtls_drbg_set_entropy_callback(lb_entropy);
     noxtls_drbg_set_entropy_source(NOXTLS_ENTROPY_SOURCE_CUSTOM);
     baseline_total = lb_alloc_live_bytes();
@@ -1126,6 +1140,11 @@ void lb_pair_free(lb_pair_t *pair)
     lb_keys_free();
 }
 
+void lb_io_advance_ms(uint32_t ms)
+{
+    s_now_ms += ms;
+}
+
 static int lb_is_progress(lb_proto_t proto, noxtls_return_t rc)
 {
     if((rc == NOXTLS_RETURN_WANT_READ) || (rc == NOXTLS_RETURN_WANT_WRITE)) {
@@ -1149,6 +1168,10 @@ static noxtls_return_t lb_end_step_raw(lb_end_t *end)
         case LB_PROTO_DTLS12:
             /* Certificate DTLS 1.2 has no caller-polled entry point (connect_poll/accept_poll
              * return NOT_SUPPORTED outside EC-JPAKE): run blocking on cooperative threads. */
+            if(end->poll != 0) {
+                return (end->role == TLS_ROLE_CLIENT) ? noxtls_tls12_connect_poll(end->t12) :
+                                                        noxtls_tls12_accept_poll(end->t12);
+            }
             return (end->role == TLS_ROLE_CLIENT) ? noxtls_tls12_connect(end->t12) : noxtls_tls12_accept(end->t12);
         case LB_PROTO_UNIFIED:
         default:
@@ -1321,7 +1344,9 @@ int lb_pair_handshake(lb_pair_t *pair)
     lb_end_t *s = &pair->server;
     int is_dgram = pair->link->datagram;
 
-    if((c->proto == LB_PROTO_DTLS12) && (s->proto == LB_PROTO_DTLS12)) {
+    c->poll = pair->cfg.dtls12_poll;
+    s->poll = pair->cfg.dtls12_poll;
+    if((c->proto == LB_PROTO_DTLS12) && (s->proto == LB_PROTO_DTLS12) && (pair->cfg.dtls12_poll == 0)) {
         return lb_pair_handshake_coop(pair);
     }
     c->last_rc = NOXTLS_RETURN_WANT_READ;

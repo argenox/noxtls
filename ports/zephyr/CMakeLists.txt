@@ -17,6 +17,11 @@ set(NOXTLS_SIDECHANNEL_PROFILE "${CONFIG_NOXTLS_SIDECHANNEL}" CACHE STRING "" FO
 
 include(${CMAKE_CURRENT_LIST_DIR}/noxtls_zephyr_kconfig.cmake)
 
+# Direct Nordic hardware acceleration knobs not present in noxtls_config.h
+# (NOXTLS_CFG_FEATURE_NRF52_HW_ACCEL is mapped above from CONFIG_NOXTLS_FEATURE_NRF52_HW_ACCEL).
+noxtls_zephyr_map_bool(CONFIG_NOXTLS_FEATURE_NRF52_HW_ACCEL NOXTLS_CFG_FEATURE_NRF52_HW_ACCEL)
+noxtls_zephyr_map_bool(CONFIG_NOXTLS_NRF52840_CC310_ECC NOXTLS_NRF52840_CC310_ECC)
+
 add_subdirectory(${ZEPHYR_NOXTLS_MODULE_DIR} noxtls_build)
 
 zephyr_interface_library_named(noxtls)
@@ -75,6 +80,25 @@ if(TARGET noxtls_tls)
   list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_tls)
 endif()
 
+if(TARGET noxtls_selftest)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_selftest)
+endif()
+if(TARGET noxtls_psa)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_psa)
+endif()
+if(TARGET noxtls_nrf54)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_nrf54)
+endif()
+if(TARGET noxtls_efr32)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_efr32)
+endif()
+if(TARGET noxtls_stm32wb)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_stm32wb)
+endif()
+if(TARGET noxtls_atecc608)
+  list(APPEND NOXTLS_ZEPHYR_LIBS noxtls_atecc608)
+endif()
+
 target_link_libraries(noxtls INTERFACE ${NOXTLS_ZEPHYR_LIBS})
 target_link_libraries(noxtls INTERFACE noxtls_zephyr_config)
 foreach(_lib IN LISTS NOXTLS_ZEPHYR_LIBS)
@@ -93,6 +117,8 @@ zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/mdigest)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/mdigest/sha256)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/encryption)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/encryption/aes)
+zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/encryption/aead)
+zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/encryption/sm4)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/drbg)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/pkc)
 zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/certs)
@@ -101,6 +127,27 @@ zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/tls)
 zephyr_library()
 zephyr_library_sources(src/noxtls_zephyr_glue.c)
 zephyr_library_link_libraries(noxtls_drbg)
+
+# TLS sockets (SOL_TLS) backed by NoxTLS.
+if(CONFIG_NOXTLS_ZEPHYR_SOCKETS)
+  zephyr_library_sources(
+    src/noxtls_zephyr_sockets.c
+    ${ZEPHYR_NOXTLS_MODULE_DIR}/ports/common/noxtls_port_tls.c
+  )
+  zephyr_library_include_directories(
+    ${ZEPHYR_NOXTLS_MODULE_DIR}/ports/common
+    ${ZEPHYR_BASE}/subsys/net/lib/sockets
+  )
+  zephyr_include_directories(${ZEPHYR_NOXTLS_MODULE_DIR}/ports/common)
+  zephyr_library_link_libraries(noxtls)
+endif()
+
+# k_mutex and realtime clock adapters for the NoxTLS platform layer.
+if(CONFIG_NOXTLS_ZEPHYR_PLATFORM AND
+   EXISTS ${ZEPHYR_NOXTLS_MODULE_DIR}/noxtls-lib/common/noxtls_threading.h)
+  zephyr_library_sources(src/noxtls_zephyr_threading.c)
+  zephyr_library_link_libraries(noxtls)
+endif()
 
 if(CONFIG_NOXTLS_USE_ZEPHYR_ENTROPY)
   zephyr_library_link_libraries_ifdef(CONFIG_ENTROPY_HAS_DRIVER zephyr_interface)

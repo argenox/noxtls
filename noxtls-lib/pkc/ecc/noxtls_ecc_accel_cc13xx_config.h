@@ -30,6 +30,10 @@
 #ifndef NOXTLS_ECC_ACCEL_CC13XX_CONFIG_H
 #define NOXTLS_ECC_ACCEL_CC13XX_CONFIG_H
 #include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 /** @brief SEC 2 v2.0 secp256r1 scalar/coordinate extent in bytes. */
 #define NOXTLS_CC13XX_ECC_BYTES 32U
 /** @brief Unsigned subtraction's borrow bit in the fixed-width comparator. */
@@ -81,5 +85,9 @@ static const uint8_t s_cc13xx_p256_order[NOXTLS_CC13XX_ECC_BYTES] = {
     0xBCU, 0xE6U, 0xFAU, 0xADU, 0xA7U, 0x17U, 0x9EU, 0x84U,
     0xF3U, 0xB9U, 0xCAU, 0xC2U, 0xFCU, 0x63U, 0x25U, 0x51U
 };
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

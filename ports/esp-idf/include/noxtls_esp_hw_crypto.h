@@ -23,6 +23,10 @@
 #ifndef NOXTLS_ESP_HW_CRYPTO_H
 #define NOXTLS_ESP_HW_CRYPTO_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Register ESP hardware MPI hooks (P-256 mod / mod_exp) with NoxTLS bignum.
  *
@@ -47,5 +51,9 @@ void noxtls_esp_hw_ecc_status_str(char *buf, unsigned int buflen);
  * @brief Non-zero if P-256 HW MPI mod/mod_exp was compiled into noxtls_pkc.
  */
 int noxtls_esp_hw_mpi_compiled_in(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* NOXTLS_ESP_HW_CRYPTO_H */

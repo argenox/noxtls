@@ -345,14 +345,27 @@ REGISTER_TEST(tls13_peer_cert_psk_only_entry_points)
 }
 #else
 /** @brief The default client reads and parses the two-certificate chain.
+ *
+ * The chain must validate: the client refuses it, and keeps no certificate,
+ * without a trust anchor, and fails without a server name unless the hostname
+ * check is off (the test leaf has no host name).
+ *
  * @return Zero on success. */
 REGISTER_TEST(tls13_peer_cert_default_parses_chain)
 {
+    x509_certificate_chain_t anchors;
     UTNOX_EQUALS(fixture_init(), 0);
+    UTNOX_EQUALS(noxtls_x509_certificate_chain_init(&anchors), NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(noxtls_x509_certificate_chain_add_der(&anchors, mtls_ca_cert, (uint32_t)sizeof(mtls_ca_cert)),
+                 NOXTLS_RETURN_SUCCESS);
+    UTNOX_EQUALS(noxtls_x509_trust_store_set(&anchors), NOXTLS_RETURN_SUCCESS);
+    noxtls_tls13_set_no_hostname_check(&s_client.tls, 1);
     noxtls_return_t rc = run_handshake();
-    UTNOX_NOT_EQUALS(rc, NOXTLS_RETURN_NOT_SUPPORTED);
+    UTNOX_EQUALS(rc, NOXTLS_RETURN_SUCCESS);
     UTNOX_IS_NOT_NULL(s_client.tls.server_cert);
     UTNOX_EQUALS(s_client.tls.server_cert_len, (uint32_t)sizeof(mtls_server_cert));
+    noxtls_x509_trust_store_clear();
+    UTNOX_EQUALS(noxtls_x509_certificate_chain_free(&anchors), NOXTLS_RETURN_SUCCESS);
     fixture_free();
     return 0;
 }

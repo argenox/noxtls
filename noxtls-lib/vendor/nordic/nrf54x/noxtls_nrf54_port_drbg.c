@@ -29,6 +29,12 @@
 #include "drbg/noxtls_drbg.h"
 #include "noxtls_nrf54_rng.h"
 
+/**
+ * @brief Drbg entropy accel port.
+ * @param entropy_buffer Parameter entropy_buffer.
+ * @param entropy_len Parameter entropy_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_drbg_entropy_accel_port(uint8_t *entropy_buffer, uint32_t entropy_len)
 {
     return (noxtls_nrf54_rng_fill(entropy_buffer, entropy_len) == NOXTLS_RETURN_SUCCESS) ? NOXTLS_RETURN_SUCCESS :

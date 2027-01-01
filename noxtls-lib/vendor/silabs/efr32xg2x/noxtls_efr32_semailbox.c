@@ -29,6 +29,12 @@
 
 #include "noxtls_efr32_semailbox.h"
 
+/**
+ * @brief Efr32 se xfer set.
+ * @param xfer Parameter xfer.
+ * @param data Parameter data.
+ * @param len Parameter len.
+ */
 void noxtls_efr32_se_xfer_set(noxtls_efr32_se_xfer_t *xfer, const void *data, uint32_t len)
 {
     xfer->data = (uint32_t)(uintptr_t)data;
@@ -36,11 +42,21 @@ void noxtls_efr32_se_xfer_set(noxtls_efr32_se_xfer_t *xfer, const void *data, ui
     xfer->length = (len & NOXTLS_EFR32_SE_XFER_LEN_MSK) | NOXTLS_EFR32_SE_XFER_REALIGN;
 }
 
+/**
+ * @brief Efr32 se xfer link.
+ * @param xfer Parameter xfer.
+ * @param next Parameter next.
+ */
 void noxtls_efr32_se_xfer_link(noxtls_efr32_se_xfer_t *xfer, const noxtls_efr32_se_xfer_t *next)
 {
     xfer->next = (uint32_t)(uintptr_t)next;
 }
 
+/**
+ * @brief Efr32 se map response.
+ * @param response Parameter response.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_map_response(uint32_t response)
 {
     noxtls_return_t rc;
@@ -91,6 +107,12 @@ static uint8_t noxtls_efr32_se_wait(uint32_t reg, uint32_t flag, uint32_t timeou
     return ((value & flag) != 0U) ? 1U : 0U;
 }
 
+/**
+ * @brief Efr32 se run.
+ * @param cmd Parameter cmd.
+ * @param timeout_us Parameter timeout_us.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_run(const noxtls_efr32_se_cmd_t *cmd, uint32_t timeout_us)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;

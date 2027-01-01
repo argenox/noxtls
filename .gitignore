@@ -132,3 +132,7 @@ artifacts/
 # Zephyr port (ports/zephyr)
 ports/zephyr/**/build/
 ports/zephyr/**/build-*/
+
+# CodeNox MISRA C analysis temp/cache
+.ci-codenox/
+.codenox-cache/

@@ -363,6 +363,54 @@ static int t_reneg_correct_verify_data_proceeds(void)
     return lb_expect_no_leak(base, "renegotiation control");
 }
 
+/*
+ * Issue 318: the client's fatal alert after the first fragment of its renegotiation
+ * ClientHello is recorded and ends the connection; the server does not answer it.
+ */
+static int t_reneg_peer_alert(void)
+{
+    static const uint8_t k_alert[2] = { TLS_ALERT_LEVEL_FATAL, TLS_ALERT_HANDSHAKE_FAILURE };
+    noxtls_tls_alert_info_t sent = { 0U, 0U, 0U };
+    noxtls_tls_alert_info_t got = { 0U, 0U, 0U };
+    lb_pair_t pair;
+    uint8_t ch[256];
+    uint8_t ri[13];
+    uint8_t sealed[512];
+    uint8_t buf[64];
+    uint32_t len = (uint32_t)sizeof(buf);
+    uint32_t sealed_len = (uint32_t)sizeof(sealed);
+    noxtls_return_t rc;
+    size_t base;
+
+    LB_RUN(lb_trust_ec_root());
+    base = lb_alloc_live_bytes();
+    LB_RUN(connected_pair(&pair, 0));
+    ri[0] = 12U;
+    memcpy(&ri[1], pair.client.t12->previous_client_verify_data, 12U);
+    (void)build_reneg_client_hello(ch, ri, (uint32_t)sizeof(ri));
+    LB_CHECK_OK(noxtls_tls12_send_hello_request(pair.server.t12));
+    (void)lb_end_flush(&pair.server);
+    pair.link->to_client.rd = pair.link->to_client.wr;
+    LB_CHECK_OK(noxtls_tls12_encrypt_record(pair.client.t12, REC_HANDSHAKE, ch, 20U, sealed, &sealed_len));
+    LB_RUN(inject_record(&pair, 0, REC_HANDSHAKE, sealed, sealed_len));
+    sealed_len = (uint32_t)sizeof(sealed);
+    LB_CHECK_OK(noxtls_tls12_encrypt_record(pair.client.t12, REC_ALERT, k_alert, 2U, sealed, &sealed_len));
+    LB_RUN(inject_record(&pair, 0, REC_ALERT, sealed, sealed_len));
+
+    rc = lb_end_recv(&pair.server, buf, &len);
+    LB_CHECK(rc != NOXTLS_RETURN_SUCCESS);
+    LB_CHECK(rc != NOXTLS_RETURN_WANT_READ);
+    LB_CHECK_EQ(lb_field_state(&pair.server), TLS_STATE_CLOSED);
+    (void)noxtls_tls_get_last_alert_sent(lb_end_base(&pair.server), &sent);
+    (void)noxtls_tls_get_last_alert_received(lb_end_base(&pair.server), &got);
+    LB_CHECK((sent.valid == 0U) || (sent.level != TLS_ALERT_LEVEL_FATAL));
+    LB_CHECK_EQ(got.valid, 1);
+    LB_CHECK_EQ(got.description, TLS_ALERT_HANDSHAKE_FAILURE);
+    LB_CHECK_EQ(lb_link_pending(pair.link, 1), 0U);
+    lb_pair_free(&pair);
+    return lb_expect_no_leak(base, "renegotiation peer alert");
+}
+
 /* ---- Key exchange contexts -------------------------------------------------- */
 
 /* Issue 86: freeing a DHE context leaves no key material or shared secret in the struct. */
@@ -403,6 +451,13 @@ static int t_ecdhe_recv_skx_empty_record(void)
     LB_CHECK_OK(noxtls_tls_ecdhe_context_init(&ecdhe, TLS_NAMED_GROUP_SECP256R1));
     LB_RUN(inject_record(&pair, 1, REC_HANDSHAKE, NULL, 0U));
     LB_CHECK_EQ(noxtls_tls12_ecdhe_recv_server_key_exchange(pair.client.t12, &ecdhe), NOXTLS_RETURN_FAILED);
+    {
+        noxtls_tls_alert_info_t sent = { 0U, 0U, 0U };
+        LB_CHECK_OK(noxtls_tls_get_last_alert_sent(lb_end_base(&pair.client), &sent));
+        LB_CHECK_EQ(sent.valid, 1);
+        LB_CHECK_EQ(sent.level, TLS_ALERT_LEVEL_FATAL);
+        LB_CHECK_EQ(sent.description, TLS_ALERT_UNEXPECTED_MESSAGE);
+    }
     (void)noxtls_tls_ecdhe_context_free(&ecdhe);
     lb_pair_free(&pair);
     return lb_expect_no_leak(base, "empty SKX");
@@ -976,7 +1031,7 @@ static int t_server_resume_sni_suite_ems_policy(void)
     lb_pair_free(&pair);
 
     {
-        uint8_t ticket[64];
+        uint8_t ticket[TLS12_TICKET_MAX_LEN];
         uint16_t ticket_len = 0U;
         uint8_t ch[512];
         uint32_t o = 4U, ext_start = 0U;
@@ -1080,6 +1135,7 @@ static int run_ocsp_case(const uint8_t *ca_der, uint32_t ca_len,
 
 static int t_ocsp_verification_policy(void)
 {
+#if NOXTLS_HAVE_CERT_WRITE
     static const uint8_t oid_ec_pk[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x02U, 0x01U };
     static const uint8_t oid_ecdsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U };
     static const uint8_t dummy_stub[] = { 0x30U, 0x03U, 0x0AU, 0x01U, 0x00U };
@@ -1232,6 +1288,9 @@ static int t_ocsp_verification_policy(void)
     (void)noxtls_ecc_key_free(&resp_key);
     noxtls_tls12_session_stores_clear();
     return lb_expect_no_leak(base, "ocsp verification policy");
+#else
+    return LB_SKIP;
+#endif
 }
 
 /* NX-B21: Renegotiation across a cipher-suite switch preserves old active cipher/EtM until CCS,
@@ -1351,6 +1410,7 @@ static int t_reneg_cipher_switch_and_encrypted_alerts(void)
  * X509_EKU_CLIENT_AUTH and reject a serverAuth-only client certificate. */
 static int t_mtls_custom_policy_enforces_client_auth_eku(void)
 {
+#if NOXTLS_HAVE_CERT_WRITE
     static const uint8_t oid_ec_pk[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x02U, 0x01U };
     static const uint8_t oid_ecdsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U };
     static const uint8_t ca_ser[] = { 0x20U, 0x01U };
@@ -1405,6 +1465,9 @@ static int t_mtls_custom_policy_enforces_client_auth_eku(void)
     LB_CHECK(lb_pair_handshake(&pair) != 0);
     lb_pair_free(&pair);
     return lb_expect_no_leak(base, "mtls client_auth eku");
+#else
+    return LB_SKIP;
+#endif
 }
 
 /* NX-B47: ClientHello >256B extensions still emit EMS & renegotiation_info; ServerHello rejects
@@ -1574,6 +1637,7 @@ static const lb_test_case_t k_cases[] = {
     { "tls12_failed_resumption_discards_session", t_failed_resumption_discards_session },
     { "tls12_reneg_requires_verify_data", t_reneg_requires_verify_data },
     { "tls12_reneg_correct_verify_data_proceeds", t_reneg_correct_verify_data_proceeds },
+    { "tls12_reneg_peer_alert", t_reneg_peer_alert },
     { "tls12_dhe_context_free_wipes", t_dhe_context_free_wipes },
     { "tls12_ecdhe_recv_skx_empty_record", t_ecdhe_recv_skx_empty_record },
     { "tls_extension_lists_bounded", t_extension_lists_bounded },

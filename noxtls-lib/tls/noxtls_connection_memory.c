@@ -55,10 +55,10 @@ NOXTLS_STATIC_ASSERT(TLS_HANDSHAKE_WORKSPACE_SIZE >= (TLS_SERVER_HELLO_DEFAULT_S
 #if NOXTLS_STATIC_CONNECTION_POOL_COUNT > 0U
 /* Optional platform/RTOS lock hooks protecting s_conn_pool_used[] (NX-B49). */
 #ifndef NOXTLS_MEM_LOCK
-#define NOXTLS_MEM_LOCK() ((void)0)
+#define NOXTLS_MEM_LOCK() NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_MEM)
 #endif
 #ifndef NOXTLS_MEM_UNLOCK
-#define NOXTLS_MEM_UNLOCK() ((void)0)
+#define NOXTLS_MEM_UNLOCK() NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_MEM)
 #endif
 #if NOXTLS_STATIC_CONNECTION_POOL_CERT
 #define NOXTLS_CONN_POOL_BLOCK_A NOXTLS_CONNECTION_MEMORY_SIZE(TLS_ROLE_CLIENT, TLS13_CERT)
@@ -76,12 +76,12 @@ static uint8_t s_conn_pool_used[NOXTLS_STATIC_CONNECTION_POOL_COUNT];
 #endif
 
 /**
- * @brief Compute the layout of one profile.
- * @param[in] profile NOXTLS_CONN_PROFILE_*.
- * @param[out] fp Footprint.
- * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_INVALID_PARAM for an unknown profile.
+ * @brief Profile of a profile word (NOXTLS_CONN_PROFILE_RECORD()).
+ * @internal
+ *
+ * @param[in] profile_word Profile word.
+ * @return Computed length or value, or 0 on error.
  */
-/** Profile of a profile word (NOXTLS_CONN_PROFILE_RECORD()). */
 static uint32_t conn_profile_of(uint32_t profile_word)
 {
     return profile_word & 0xFFU;
@@ -89,8 +89,10 @@ static uint32_t conn_profile_of(uint32_t profile_word)
 
 /**
  * @brief Record budget of a profile word.
- * @return The budget in plaintext bytes (TLS_MAX_RECORD_SIZE when none is given), or 0 for
- *         an invalid word: a budget out of range, on a TLS profile, or other bits set.
+ * @internal
+ *
+ * @param[in] profile_word Profile word.
+ * @return The budget in plaintext bytes (TLS_MAX_RECORD_SIZE when none is given), or 0 for an invalid word: a budget out of range, on a TLS profile, or other bits set.
  */
 static uint32_t conn_record_of(uint32_t profile_word)
 {
@@ -109,6 +111,15 @@ static uint32_t conn_record_of(uint32_t profile_word)
     return record;
 }
 
+/**
+ * @brief Handle connection layout.
+ * @internal
+ *
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] profile_word Profile word.
+ * @param[in,out] fp Fp.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t conn_layout(tls_role_t role, uint32_t profile_word, noxtls_connection_footprint_t *fp)
 {
     uint8_t is_dtls;
@@ -168,6 +179,13 @@ static noxtls_return_t conn_layout(tls_role_t role, uint32_t profile_word, noxtl
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Runtime query of NOXTLS_CONNECTION_MEMORY_SIZE() (0 for an unknown profile).
+ *
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] profile Profile.
+ * @return Computed length or value, or 0 on error.
+ */
 size_t noxtls_connection_memory_size(tls_role_t role, uint32_t profile)
 {
     noxtls_connection_footprint_t fp;
@@ -178,6 +196,14 @@ size_t noxtls_connection_memory_size(tls_role_t role, uint32_t profile)
     return fp.total;
 }
 
+/**
+ * @brief Fill @p footprint for @p role / @p profile.
+ *
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] profile Profile.
+ * @param[in,out] footprint Footprint.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_connection_memory_footprint(tls_role_t role, uint32_t profile,
                                                    noxtls_connection_footprint_t *footprint)
 {
@@ -187,6 +213,12 @@ noxtls_return_t noxtls_connection_memory_footprint(tls_role_t role, uint32_t pro
     return conn_layout(role, profile, footprint);
 }
 
+/**
+ * @brief Connection memory bound to a context, or NULL.
+ *
+ * @param[in] base Base.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 noxtls_connection_memory_t *noxtls_conn_mem_of(const tls_context_t *base)
 {
     noxtls_connection_memory_t *conn;
@@ -202,12 +234,16 @@ noxtls_connection_memory_t *noxtls_conn_mem_of(const tls_context_t *base)
 }
 
 /**
- * @brief Carve the steady block (header first) and the handshake block for @p profile
- *        and register their regions.
+ * @brief Carve the steady block (header first) and the handshake block for @p profile and register their regions.
+ * @internal
  *
- * @param[in] handshake NULL: the handshake part follows the steady part in @p memory
- *            (one block of fp.total bytes). Otherwise a separate block that other
- *            connections may use in turn (fp.handshake bytes).
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] profile Profile.
+ * @param[in,out] memory Memory.
+ * @param[in] memory_len Memory length.
+ * @param[in] handshake NULL: the handshake part follows the steady part in @p memory (one block of fp.total bytes). Otherwise a separate block that other connections may use in turn (fp.handshake bytes).
+ * @param[in] handshake_len Handshake length.
+ * @param[in,out] rc Rc.
  * @return The header, or NULL with @p rc set.
  */
 static noxtls_connection_memory_t *conn_carve(tls_role_t role, uint32_t profile, void *memory, size_t memory_len,
@@ -307,9 +343,14 @@ static noxtls_connection_memory_t *conn_carve(tls_role_t role, uint32_t profile,
 
 /**
  * @brief Point the context's buffers at the carved slots.
+ * @internal
  *
  * Called by tls13_context_init_internal() right after the record-layer base is
  * initialized, before anything is allocated.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in,out] conn Unified TLS connection context.
+ * @param[in] is_dtls Is DTLS.
  */
 static void conn_attach(tls13_context_t *ctx, noxtls_connection_memory_t *conn, uint8_t is_dtls)
 {
@@ -338,9 +379,6 @@ static void conn_attach(tls13_context_t *ctx, noxtls_connection_memory_t *conn, 
         ctx->base.ack_range_capacity = (uint8_t)NOXTLS_STATIC_DTLS_ACK_RANGES;
         ctx->base.ack_range_limit = (uint8_t)NOXTLS_STATIC_DTLS_ACK_RANGES;
         steady = &steady[NOXTLS_CONN_A(2U * sizeof(uint64_t) * NOXTLS_STATIC_DTLS_ACK_RANGES)];
-        conn->last_ack_min = (uint64_t *)(void *)steady;
-        conn->last_ack_max = &conn->last_ack_min[DTLS_MAX_ACK_RANGES];
-        steady = &steady[NOXTLS_CONN_A(2U * sizeof(uint64_t) * DTLS_MAX_ACK_RANGES)];
         conn->rx_stash = steady;
         conn->rx_stash_size = NOXTLS_CONN_R_DATAGRAM(fp.record);
         steady = &steady[NOXTLS_CONN_A(NOXTLS_CONN_R_DATAGRAM(fp.record))];
@@ -365,6 +403,15 @@ static void conn_attach(tls13_context_t *ctx, noxtls_connection_memory_t *conn, 
     }
 }
 
+/**
+ * @brief Refuse caller memory that a live connection still uses, before the context is touched: NOXTLS_RETURN_NOT_ENOUGH_MEMORY when @p memory (the whole block, or the steady part when @p handshake is not NULL) or @p handshake overlaps a live region.
+ *
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] profile Profile.
+ * @param[in] memory Memory.
+ * @param[in] handshake Handshake.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_conn_mem_check_unused(tls_role_t role, uint32_t profile, const void *memory,
                                              const void *handshake)
 {
@@ -383,6 +430,16 @@ noxtls_return_t noxtls_conn_mem_check_unused(tls_role_t role, uint32_t profile, 
                                                                                NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Carve @p memory for @p profile and attach it to @p ctx (after its base init).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] profile Profile.
+ * @param[in,out] memory Memory.
+ * @param[in] memory_len Memory length.
+ * @param[in] pool_index Pool index.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_conn_mem_bind(tls13_context_t *ctx, uint32_t profile, void *memory, size_t memory_len,
                                      uint8_t pool_index)
 {
@@ -397,6 +454,17 @@ noxtls_return_t noxtls_conn_mem_bind(tls13_context_t *ctx, uint32_t profile, voi
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Carve a split block pair (noxtls_*_context_init_static_split()).
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] profile Profile.
+ * @param[in,out] steady Steady.
+ * @param[in] steady_len Steady length.
+ * @param[in,out] handshake Handshake.
+ * @param[in] handshake_len Handshake length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_conn_mem_bind_split(tls13_context_t *ctx, uint32_t profile, void *steady, size_t steady_len,
                                            void *handshake, size_t handshake_len)
 {
@@ -414,6 +482,14 @@ noxtls_return_t noxtls_conn_mem_bind_split(tls13_context_t *ctx, uint32_t profil
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Bind a library pool block for the plain init functions, or NOT_SUPPORTED.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] is_dtls Is DTLS.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_conn_mem_pool_bind(tls13_context_t *ctx, tls_role_t role, uint8_t is_dtls)
 {
 #if NOXTLS_STATIC_CONNECTION_POOL_COUNT > 0U
@@ -453,6 +529,12 @@ noxtls_return_t noxtls_conn_mem_pool_bind(tls13_context_t *ctx, tls_role_t role,
 #endif
 }
 
+/**
+ * @brief Enter the connection's allocation scope. A context without connection memory (a freed one, TLS 1.2) enters the global arena's scope, so that nothing it allocates lands in the connection whose call is running (for example from an I/O callback).
+ *
+ * @param[in] base Base.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 noxtls_mem_scope_t *noxtls_conn_mem_enter(const tls_context_t *base)
 {
     noxtls_connection_memory_t *conn = noxtls_conn_mem_of(base);
@@ -468,6 +550,12 @@ noxtls_mem_scope_t *noxtls_conn_mem_enter(const tls_context_t *base)
     return previous;
 }
 
+/**
+ * @brief Leave a scope entered by a record-layer entry point (no tls13_context_t at hand); the release, when due, happens at the end of the next TLS 1.3 call.
+ *
+ * @param[in] base Base.
+ * @param[in,out] previous Previous.
+ */
 void noxtls_conn_mem_leave_base(const tls_context_t *base, noxtls_mem_scope_t *previous)
 {
     noxtls_connection_memory_t *conn = noxtls_conn_mem_of(base);
@@ -480,6 +568,9 @@ void noxtls_conn_mem_leave_base(const tls_context_t *base, noxtls_mem_scope_t *p
 
 /**
  * @brief Copy one buffer that lives in the handshake part into the steady arena.
+ * @internal
+ *
+ * @param[in,out] conn Unified TLS connection context.
  * @param[in,out] ptr Buffer pointer; replaced by the copy or set to NULL.
  * @param[in] len Bytes to keep.
  * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_NOT_ENOUGH_MEMORY (buffer dropped).
@@ -506,7 +597,14 @@ static noxtls_return_t conn_migrate(noxtls_connection_memory_t *conn, uint8_t **
     return NOXTLS_RETURN_SUCCESS;
 }
 
-/** @brief 1 when @p ptr points into the handshake part of @p conn. */
+/**
+ * @brief 1 when @p ptr points into the handshake part of @p conn.
+ * @internal
+ *
+ * @param[in] conn Unified TLS connection context.
+ * @param[in] ptr Ptr.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 static int conn_in_handshake_part(const noxtls_connection_memory_t *conn, const void *ptr)
 {
     uintptr_t at = (uintptr_t)ptr;
@@ -515,7 +613,13 @@ static int conn_in_handshake_part(const noxtls_connection_memory_t *conn, const 
     return ((ptr != NULL) && (at >= start) && ((at - start) < conn->handshake_bytes)) ? 1 : 0;
 }
 
-/** @brief Drop a pointer into the handshake part (the storage is about to be wiped). */
+/**
+ * @brief Drop a pointer into the handshake part (the storage is about to be wiped).
+ * @internal
+ *
+ * @param[in] conn Unified TLS connection context.
+ * @param[in,out] ptr Ptr.
+ */
 static void conn_drop(const noxtls_connection_memory_t *conn, uint8_t **ptr)
 {
     if(conn_in_handshake_part(conn, *ptr) != 0) {
@@ -525,9 +629,14 @@ static void conn_drop(const noxtls_connection_memory_t *conn, uint8_t **ptr)
 
 /**
  * @brief Count pointer-sized words of the context that point into the handshake part.
+ * @internal
  *
  * A safety net run at every release: every field that could refer to handshake
  * storage is migrated or cleared first, so the count is zero. Tests assert it.
+ *
+ * @param[in] conn Unified TLS connection context.
+ * @param[in] ctx TLS 1.3 connection context.
+ * @return Computed length or value, or 0 on error.
  */
 static size_t conn_scan_dangling(const noxtls_connection_memory_t *conn, const tls13_context_t *ctx)
 {
@@ -545,7 +654,13 @@ static size_t conn_scan_dangling(const noxtls_connection_memory_t *conn, const t
     return count;
 }
 
-/** @brief DTLS 1.3 server: keep the client epoch-2 read secret for Finished retransmissions. */
+/**
+ * @brief DTLS 1.3 server: keep the client epoch-2 read secret for Finished retransmissions.
+ * @internal
+ *
+ * @param[in,out] conn Unified TLS connection context.
+ * @param[in,out] ctx TLS 1.3 connection context.
+ */
 static void conn_keep_epoch2(noxtls_connection_memory_t *conn, tls13_context_t *ctx)
 {
 #if NOXTLS_FEATURE_DTLS
@@ -572,6 +687,12 @@ static void conn_keep_epoch2(noxtls_connection_memory_t *conn, tls13_context_t *
 #endif
 }
 
+/**
+ * @brief Handle connection wipe epoch2.
+ * @internal
+ *
+ * @param[in,out] conn Unified TLS connection context.
+ */
 static void conn_wipe_epoch2(noxtls_connection_memory_t *conn)
 {
     noxtls_secure_zero(conn->epoch2_secret, sizeof(conn->epoch2_secret));
@@ -583,9 +704,13 @@ static void conn_wipe_epoch2(noxtls_connection_memory_t *conn)
 
 /**
  * @brief Release the handshake part: keep what the steady state needs, wipe the rest.
+ * @internal
  *
  * Runs at the end of the outermost library call, so no stack frame holds a
  * pointer into the handshake part.
+ *
+ * @param[in,out] conn Unified TLS connection context.
+ * @param[in,out] ctx TLS 1.3 connection context.
  */
 static void conn_release(noxtls_connection_memory_t *conn, tls13_context_t *ctx)
 {
@@ -632,6 +757,32 @@ static void conn_release(noxtls_connection_memory_t *conn, tls13_context_t *ctx)
             ctx->base.base.io_rx_header_len = 0U;
         }
     }
+
+    /* Session tickets outlive the handshake. */
+    if(conn_migrate(conn, &ctx->ticket_identity, ctx->ticket_identity_len) != NOXTLS_RETURN_SUCCESS) {
+        ctx->ticket_identity_len = 0U;
+        ctx->ticket_stored = 0U;
+    }
+    if(conn_migrate(conn, &ctx->offered_ticket_identity, ctx->offered_ticket_identity_len) != NOXTLS_RETURN_SUCCESS) {
+        ctx->offered_ticket_identity_len = 0U;
+    }
+#if NOXTLS_FEATURE_TLS13_OCSP_STAPLING
+    /* A verified stapled OCSP response is returned to the application after the handshake. */
+    if(conn_migrate(conn, &ctx->peer_ocsp_response, ctx->peer_ocsp_response_len) != NOXTLS_RETURN_SUCCESS) {
+        ctx->peer_ocsp_response_len = 0U;
+    }
+#endif
+#if NOXTLS_FEATURE_DTLS
+    /* A KeyUpdate can arrive in the call that releases: its previous read keys are still
+     * needed (RFC 9147 8). Without room for them they are dropped, as when the
+     * allocation for them fails. */
+    if(ctx->dtls_prev_read != NULL) {
+        uint8_t *prev = (uint8_t *)(void *)ctx->dtls_prev_read;
+
+        (void)conn_migrate(conn, &prev, (uint32_t)sizeof(*ctx->dtls_prev_read));
+        ctx->dtls_prev_read = (tls13_dtls_prev_keys_t *)(void *)prev;
+    }
+#endif
 
     /* Handshake-only references. */
     conn_drop(conn, &ctx->base.base.pending_client_hello);
@@ -722,7 +873,14 @@ static void conn_release(noxtls_connection_memory_t *conn, tls13_context_t *ctx)
     conn->released = 1U;
 }
 
-/** @brief 1 when the handshake part may be released now. */
+/**
+ * @brief 1 when the handshake part may be released now.
+ * @internal
+ *
+ * @param[in] conn Unified TLS connection context.
+ * @param[in] ctx TLS 1.3 connection context.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 static int conn_release_due(const noxtls_connection_memory_t *conn, const tls13_context_t *ctx)
 {
     if((conn->release_pending == 0U) || (conn->released != 0U)) {
@@ -741,6 +899,12 @@ static int conn_release_due(const noxtls_connection_memory_t *conn, const tls13_
     return 1;
 }
 
+/**
+ * @brief Leave the scope; at the outermost level, release the handshake part when due.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in,out] previous Previous.
+ */
 void noxtls_conn_mem_leave(tls13_context_t *ctx, noxtls_mem_scope_t *previous)
 {
     noxtls_connection_memory_t *conn = (ctx != NULL) ? noxtls_conn_mem_of(&ctx->base.base) : NULL;
@@ -763,6 +927,11 @@ void noxtls_conn_mem_leave(tls13_context_t *ctx, noxtls_mem_scope_t *previous)
     noxtls_mem_scope_exit(previous);
 }
 
+/**
+ * @brief Called by the TLS 1.3 module at handshake completion.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ */
 void noxtls_conn_mem_handshake_done(tls13_context_t *ctx)
 {
     noxtls_connection_memory_t *conn = (ctx != NULL) ? noxtls_conn_mem_of(&ctx->base.base) : NULL;
@@ -772,6 +941,13 @@ void noxtls_conn_mem_handshake_done(tls13_context_t *ctx)
     }
 }
 
+/**
+ * @brief DTLS 1.3 server after release: epoch-2 read secret and sn_key, or NULL.
+ *
+ * @param[in] ctx TLS 1.3 connection context.
+ * @param[out] sn_key Sn key.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 const uint8_t *noxtls_conn_mem_epoch2_secret(const tls13_context_t *ctx, const uint8_t **sn_key)
 {
     noxtls_connection_memory_t *conn = (ctx != NULL) ? noxtls_conn_mem_of(&ctx->base.base) : NULL;
@@ -785,6 +961,12 @@ const uint8_t *noxtls_conn_mem_epoch2_secret(const tls13_context_t *ctx, const u
     return conn->epoch2_secret;
 }
 
+/**
+ * @brief Wipe and unregister a connection's memory and return a pool block.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[in,out] conn Unified TLS connection context.
+ */
 void noxtls_conn_mem_free(tls13_context_t *ctx, noxtls_connection_memory_t *conn)
 {
     uint8_t pool_index;
@@ -818,6 +1000,13 @@ void noxtls_conn_mem_free(tls13_context_t *ctx, noxtls_connection_memory_t *conn
 #endif
 }
 
+/**
+ * @brief Copy the memory statistics of a context initialized with static memory.
+ *
+ * @param[in] ctx TLS 1.3 connection context.
+ * @param[in,out] stats Stats.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_connection_memory_get_stats(const tls13_context_t *ctx,
                                                    noxtls_connection_memory_stats_t *stats)
 {
@@ -840,6 +1029,14 @@ noxtls_return_t noxtls_connection_memory_get_stats(const tls13_context_t *ctx,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief After release, return the handshake part of the block, which the application may use until it frees the context. It is wiped. NOXTLS_RETURN_NOT_INITIALIZED while the handshake still owns it; NOXTLS_RETURN_NOT_ENOUGH_MEMORY (and NULL) for a separate handshake block (_split init) that another connection holds now.
+ *
+ * @param[in,out] ctx TLS 1.3 connection context.
+ * @param[out] region Region.
+ * @param[in,out] len Length of the buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_connection_memory_handshake_region(tls13_context_t *ctx, uint8_t **region, size_t *len)
 {
     noxtls_connection_memory_t *conn;
@@ -870,6 +1067,13 @@ noxtls_return_t noxtls_connection_memory_handshake_region(tls13_context_t *ctx, 
 
 /* ---- DTLS / TLS record-layer slots ---------------------------------------- */
 
+/**
+ * @brief TLS: transmit queue slot (non-blocking partial writes), or NULL.
+ *
+ * @param[in] base Base.
+ * @param[in,out] capacity Maximum capacity of the output buffer in bytes.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 uint8_t *noxtls_conn_mem_tx_queue(const tls_context_t *base, uint32_t *capacity)
 {
     noxtls_connection_memory_t *conn = noxtls_conn_mem_of(base);
@@ -881,6 +1085,13 @@ uint8_t *noxtls_conn_mem_tx_queue(const tls_context_t *base, uint32_t *capacity)
     return conn->tx_queue;
 }
 
+/**
+ * @brief DTLS: slot for the unread records of the last datagram, or NULL.
+ *
+ * @param[in] base Base.
+ * @param[in,out] capacity Maximum capacity of the output buffer in bytes.
+ * @return Pointer to the result on success, or NULL on failure.
+ */
 uint8_t *noxtls_conn_mem_rx_stash(const tls_context_t *base, uint32_t *capacity)
 {
     noxtls_connection_memory_t *conn = noxtls_conn_mem_of(base);
@@ -890,17 +1101,6 @@ uint8_t *noxtls_conn_mem_rx_stash(const tls_context_t *base, uint32_t *capacity)
     }
     *capacity = conn->rx_stash_size;
     return conn->rx_stash;
-}
-
-uint64_t *noxtls_conn_mem_last_ack_ranges(const tls_context_t *base, uint64_t **max_ranges)
-{
-    noxtls_connection_memory_t *conn = noxtls_conn_mem_of(base);
-
-    if((conn == NULL) || (conn->last_ack_min == NULL)) {
-        return NULL;
-    }
-    *max_ranges = conn->last_ack_max;
-    return conn->last_ack_min;
 }
 
 #endif /* NOXTLS_CONN_MEMORY */

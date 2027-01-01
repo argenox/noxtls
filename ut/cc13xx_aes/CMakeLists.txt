@@ -43,6 +43,8 @@ foreach(config IN LISTS CC13XX_AES_CONFIGS)
         set_target_properties(${target} PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
     else()
         set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        # UTNox assertions use typeof; strict C11 only has the __typeof__ spelling.
+        target_compile_definitions(${target} PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:typeof=__typeof__>)
     endif()
     target_link_libraries(${target} PRIVATE utnox)
     add_test(NAME ${target} COMMAND ${target} RUN_ALL)

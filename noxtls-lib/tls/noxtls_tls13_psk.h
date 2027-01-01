@@ -114,10 +114,12 @@ typedef struct
 } tls13_psk_ticket_t;
 
 /**
- * Check if a PSK key exchange mode is present in the extension data.
- * @param data PSK_KEY_EXCHANGE_MODES extension payload (length byte + list)
- * @param len  Length of data
- * @param mode TLS13_PSK_KE_MODE_PSK_KE (0) or TLS13_PSK_KE_MODE_PSK_DHE_KE (1)
+ * @brief Check if a PSK key exchange mode is present in the extension data.
+ *
+ * @param[in] data PSK_KEY_EXCHANGE_MODES extension payload (length byte + list)
+ * @param[in] len Length of data
+ * @param[in] mode TLS13_PSK_KE_MODE_PSK_KE (0) or TLS13_PSK_KE_MODE_PSK_DHE_KE (1)
+ * @return Non-zero / status value on success, or 0 / negative on failure.
  */
 int noxtls_tls13_psk_mode_offered(const uint8_t *data, uint16_t len, uint8_t mode);
 
@@ -138,27 +140,29 @@ typedef struct
 } tls13_psk_clienthello_t;
 
 /**
- * Parse and validate a ClientHello pre_shared_key extension once.
- * @param client_hello     Full ClientHello handshake message
- * @param client_hello_len Length of client_hello
- * @param parsed           Output identity/binder pairs
- * @return SUCCESS on a valid extension, BAD_DATA on malformed or over-limit
- *         input, FAILED when the extension is absent, or NULL for bad pointers
+ * @brief Parse and validate a ClientHello pre_shared_key extension once.
+ *
+ * @param[in] client_hello Full ClientHello handshake message
+ * @param[in] client_hello_len Length of client_hello
+ * @param[in,out] parsed Output identity/binder pairs
+ * @return SUCCESS on a valid extension, BAD_DATA on malformed or over-limit input, FAILED when the extension is absent, or NULL for bad pointers
  */
 noxtls_return_t tls13_psk_parse_clienthello(const uint8_t *client_hello,
                                             uint32_t client_hello_len,
                                             tls13_psk_clienthello_t *parsed);
 
 /**
- * Find pre_shared_key extension and return binder offset/length for an identity index.
- * @param client_hello     Full ClientHello (including record if applicable)
- * @param client_hello_len Length of client_hello
- * @param identity_index   Which identity (0 = first)
- * @param binder_offset    Output: offset of binder in client_hello
- * @param binder_len       Output: length of binder
- * @param selected_identity Output: set to identity_index on success
- * @param identity_out     Optional: buffer to copy identity; may be NULL
- * @param identity_out_len Optional: in/out identity length
+ * @brief Find pre_shared_key extension and return binder offset/length for an identity index.
+ *
+ * @param[in] client_hello Full ClientHello (including record if applicable)
+ * @param[in] client_hello_len Length of client_hello
+ * @param[in] identity_index Which identity (0 = first)
+ * @param[in,out] binder_offset Output: offset of binder in client_hello
+ * @param[in,out] binder_len Output: length of binder
+ * @param[in,out] selected_identity Output: set to identity_index on success
+ * @param[out] identity_out Optional: buffer to copy identity; may be NULL
+ * @param[in,out] identity_out_len Optional: in/out identity length
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
                                                   uint32_t client_hello_len,
@@ -176,8 +180,22 @@ noxtls_return_t tls13_psk_find_clienthello_binder(const uint8_t *client_hello,
  */
 
 /**
- * Compute resumption binder (RFC 8446 4.2.11.2).
- * early_secret = HKDF-Extract(0, resumption_psk); binder_key = Derive-Secret(early_secret, "res binder", "")
+ * @brief Compute resumption binder (RFC 8446 4.2.11.2). early_secret = HKDF-Extract(0, resumption_psk); binder_key = Derive-Secret(early_secret, "res binder", "")
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] dtls DTLS.
+ * @param[in] resumption_psk Resumption PSK.
+ * @param[in] psk_len PSK length.
+ * @param[in] ticket_nonce Ticket nonce.
+ * @param[in] ticket_nonce_len Ticket nonce length.
+ * @param[in] client_hello Client hello.
+ * @param[in] client_hello_len Client hello length.
+ * @param[in] binder_offset Binder offset.
+ * @param[in] binder_len Binder length.
+ * @param[out] out_binder Out binder.
+ * @param[in] transcript_prefix Transcript prefix.
+ * @param[in] transcript_prefix_len Transcript prefix length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_compute_resumption_binder(noxtls_hash_algos_t hash_algo,
                                                     uint8_t dtls,
@@ -194,7 +212,21 @@ noxtls_return_t tls13_psk_compute_resumption_binder(noxtls_hash_algos_t hash_alg
                                                     uint32_t transcript_prefix_len);
 
 /**
- * Compute external PSK binder (label "ext binder").
+ * @brief Compute external PSK binder (label "ext binder").
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] dtls DTLS.
+ * @param[in] psk PSK.
+ * @param[in] psk_len PSK length.
+ * @param[in] client_hello Client hello.
+ * @param[in] client_hello_len Client hello length.
+ * @param[in] binder_offset Binder offset.
+ * @param[in] binder_len Binder length.
+ * @param[out] out_binder Out binder.
+ * @param[in] transcript_prefix Transcript prefix.
+ * @param[in] transcript_prefix_len Transcript prefix length.
+ * @param[in,out] fail_step_out Fail step out.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
                                                   uint8_t dtls,
@@ -210,10 +242,19 @@ noxtls_return_t tls13_psk_compute_external_binder(noxtls_hash_algos_t hash_algo,
                                                   const uint8_t **fail_step_out);
 
 /**
- * Add a session ticket to the server-side store (for lookup when client resumes).
- * Expired entries are swept first; a free or expired slot is preferred, else the oldest is
- * overwritten. @p binding is the issuing server's configuration digest
- * (TLS13_PSK_TICKET_BINDING_LEN bytes) and @p lifetime the advertised ticket_lifetime.
+ * @brief Add a session ticket to the server-side store (for lookup when client resumes). Expired entries are swept first; a free or expired slot is preferred, else the oldest is overwritten. @p binding is the issuing server's configuration digest (TLS13_PSK_TICKET_BINDING_LEN bytes) and @p lifetime the advertised ticket_lifetime.
+ *
+ * @param[in] ticket_id Ticket id.
+ * @param[in] id_len Id length.
+ * @param[in] resumption_psk Resumption PSK.
+ * @param[in] psk_len PSK length.
+ * @param[in] ticket_nonce Ticket nonce.
+ * @param[in] nonce_len Nonce length.
+ * @param[in] ticket_age_add Ticket age add.
+ * @param[in] cipher_suite TLS cipher suite identifier.
+ * @param[in] binding Binding.
+ * @param[in] lifetime Lifetime.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_ticket_store_add(const uint8_t *ticket_id,
                                            uint8_t id_len,
@@ -227,22 +268,44 @@ noxtls_return_t tls13_psk_ticket_store_add(const uint8_t *ticket_id,
                                            uint32_t lifetime);
 
 /**
- * Look up a ticket by ID and copy it out in one step.
+ * @brief Look up a ticket by ID and copy it out in one step.
  *
  * Succeeds only when the entry exists, was not being rewritten while it was copied, carries a
  * non-empty PSK, was issued under @p binding, and is within its lifetime (expired entries are
  * wiped). On failure @p out is wiped.
+ *
+ * @param[in] ticket_id Ticket id.
+ * @param[in] id_len Id length.
+ * @param[in] binding Binding.
+ * @param[out] out Output buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_ticket_store_get(const uint8_t *ticket_id,
                                            uint32_t id_len,
                                            const uint8_t *binding,
                                            tls13_psk_ticket_t *out);
 
-/** Remove (wipe) a ticket by ID, for example after a single-use ticket has been accepted. */
+/**
+ * @brief Remove (wipe) a ticket by ID, for example after a single-use ticket has been accepted.
+ *
+ * @param[in] ticket_id Ticket id.
+ * @param[in] id_len Id length.
+ */
 void tls13_psk_ticket_store_remove(const uint8_t *ticket_id, uint32_t id_len);
 
 /**
- * Derive resumption_psk from master_secret and ticket_nonce (RFC 8446 4.6.1).
+ * @brief Derive resumption_psk from master_secret and ticket_nonce (RFC 8446 4.6.1).
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] dtls DTLS.
+ * @param[in] hash_len Hash length.
+ * @param[in] master_secret Master secret.
+ * @param[in] handshake_transcript Handshake transcript.
+ * @param[in] handshake_transcript_len Handshake transcript length.
+ * @param[in] ticket_nonce Ticket nonce.
+ * @param[in] ticket_nonce_len Ticket nonce length.
+ * @param[in,out] resumption_psk Resumption PSK.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_derive_resumption_psk(noxtls_hash_algos_t hash_algo,
                                                 uint8_t dtls,
@@ -255,8 +318,16 @@ noxtls_return_t tls13_psk_derive_resumption_psk(noxtls_hash_algos_t hash_algo,
                                                 uint8_t *resumption_psk);
 
 /**
- * Derive resumption_psk from resumption_master_secret and ticket_nonce (RFC 8446 4.6.1):
- * HKDF-Expand-Label(resumption_master_secret, "resumption", ticket_nonce, Hash.length).
+ * @brief Derive resumption_psk from resumption_master_secret and ticket_nonce (RFC 8446 4.6.1): HKDF-Expand-Label(resumption_master_secret, "resumption", ticket_nonce, Hash.length).
+ *
+ * @param[in] hash_algo Hash algorithm identifier.
+ * @param[in] dtls DTLS.
+ * @param[in] hash_len Hash length.
+ * @param[in] resumption_master_secret Resumption master secret.
+ * @param[in] ticket_nonce Ticket nonce.
+ * @param[in] ticket_nonce_len Ticket nonce length.
+ * @param[in,out] resumption_psk Resumption PSK.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t tls13_psk_derive_resumption_psk_from_rms(noxtls_hash_algos_t hash_algo,
                                                          uint8_t dtls,

@@ -210,6 +210,12 @@ static noxtls_return_t noxtls_stm32wb_rng_word(uint32_t *out)
     return rc;
 }
 
+/**
+ * @brief Stm32wb rng fill.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_rng_fill(uint8_t *buf, uint32_t len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -266,11 +272,18 @@ noxtls_return_t noxtls_stm32wb_rng_fill(uint8_t *buf, uint32_t len)
     return rc;
 }
 
+/**
+ * @brief Stm32wb rng health.
+ * @return Operation result or status value.
+ */
 const noxtls_stm32wb_rng_health_t *noxtls_stm32wb_rng_health(void)
 {
     return &s_noxtls_stm32wb_rng_health;
 }
 
+/**
+ * @brief Stm32wb rng reset history.
+ */
 void noxtls_stm32wb_rng_reset_history(void)
 {
     s_noxtls_stm32wb_rng_prev = 0U;

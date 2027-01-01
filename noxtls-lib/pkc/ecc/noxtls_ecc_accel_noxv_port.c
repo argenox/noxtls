@@ -54,6 +54,11 @@ static uint32_t s_noxv_ecc_last_status;
 static uint32_t s_noxv_ecc_last_stage;
 static volatile uint32_t s_noxv_ecc_busy;
 
+/**
+ * @internal
+ * @brief NoxV ECC accelerator ECC try lock.
+ * @return Computed result or status value.
+ */
 static int noxv_ecc_try_lock(void)
 {
 #if defined(__GNUC__) || defined(__clang__)
@@ -67,6 +72,10 @@ static int noxv_ecc_try_lock(void)
 #endif
 }
 
+/**
+ * @internal
+ * @brief NoxV ECC accelerator ECC unlock.
+ */
 static void noxv_ecc_unlock(void)
 {
 #if defined(__GNUC__) || defined(__clang__)
@@ -76,14 +85,69 @@ static void noxv_ecc_unlock(void)
 #endif
 }
 
-int noxtls_ecc_accel_is_ready(void) { return s_noxv_ecc_ready != 0u; }
-uint32_t noxtls_ecc_accel_operation_count(void) { return s_noxv_ecc_operations; }
-uint32_t noxtls_ecc_accel_fallback_count(void) { return s_noxv_ecc_fallbacks; }
-void noxtls_ecc_accel_note_fallback(void) { ++s_noxv_ecc_fallbacks; }
-int32_t noxtls_ecc_accel_last_rc(void) { return s_noxv_ecc_last_rc; }
-uint32_t noxtls_ecc_accel_last_status(void) { return s_noxv_ecc_last_status; }
-uint32_t noxtls_ecc_accel_last_stage(void) { return s_noxv_ecc_last_stage; }
-int noxtls_ecc_accel_input_echo_ok(void) { return 0; }
+/**
+ * @brief ECC accel is ready.
+ * @return Computed result or status value.
+ */
+int noxtls_ecc_accel_is_ready(void)
+{
+    return s_noxv_ecc_ready != 0u;
+}
+/**
+ * @brief ECC accel operation count.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_ecc_accel_operation_count(void)
+{
+    return s_noxv_ecc_operations;
+}
+/**
+ * @brief ECC accel fallback count.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_ecc_accel_fallback_count(void)
+{
+    return s_noxv_ecc_fallbacks;
+}
+/**
+ * @brief ECC accel note fallback.
+ */
+void noxtls_ecc_accel_note_fallback(void)
+{
+    ++s_noxv_ecc_fallbacks;
+}
+/**
+ * @brief ECC accel last rc.
+ * @return Computed result or status value.
+ */
+int32_t noxtls_ecc_accel_last_rc(void)
+{
+    return s_noxv_ecc_last_rc;
+}
+/**
+ * @brief ECC accel last status.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_ecc_accel_last_status(void)
+{
+    return s_noxv_ecc_last_status;
+}
+/**
+ * @brief ECC accel last stage.
+ * @return Computed result or status value.
+ */
+uint32_t noxtls_ecc_accel_last_stage(void)
+{
+    return s_noxv_ecc_last_stage;
+}
+/**
+ * @brief ECC accel input echo ok.
+ * @return Computed result or status value.
+ */
+int noxtls_ecc_accel_input_echo_ok(void)
+{
+    return 0;
+}
 
 uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset);
 void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset, uint32_t value);
@@ -94,6 +158,10 @@ void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset, uint32_t value);
  * existing platforms behave exactly as before. */
 int noxtls_noxv_ecc_p256_available(void);
 #if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
+/**
+ * @brief NoxV ECC accelerator ECC P-256 available.
+ * @return Computed result or status value.
+ */
 NOXTLS_NOXV_WEAK int noxtls_noxv_ecc_p256_available(void)
 {
     return 1;
@@ -102,6 +170,11 @@ NOXTLS_NOXV_WEAK int noxtls_noxv_ecc_p256_available(void)
 
 /* Explicit injection also supports toolchains without weak interposition. */
 #if !defined(NOXTLS_NOXV_ECC_EXTERNAL_IO) || !NOXTLS_NOXV_ECC_EXTERNAL_IO
+/**
+ * @brief NoxV ECC accelerator ECC P-256 MMIO read.
+ * @param offset Offset parameter.
+ * @return Computed result or status value.
+ */
 NOXTLS_NOXV_WEAK uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset)
 {
     volatile uint32_t *reg =
@@ -109,6 +182,11 @@ NOXTLS_NOXV_WEAK uint32_t noxtls_noxv_ecc_p256_mmio_read(uint32_t offset)
     return *reg;
 }
 
+/**
+ * @brief NoxV ECC accelerator ECC P-256 MMIO write.
+ * @param offset Offset parameter.
+ * @param value Value parameter.
+ */
 NOXTLS_NOXV_WEAK void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset,
                                                        uint32_t value)
 {
@@ -118,6 +196,12 @@ NOXTLS_NOXV_WEAK void noxtls_noxv_ecc_p256_mmio_write(uint32_t offset,
 }
 #endif
 
+/**
+ * @internal
+ * @brief Load 32-bit big-endian.
+ * @param bytes Bytes input.
+ * @return Computed result or status value.
+ */
 static uint32_t load_be32(const uint8_t *bytes)
 {
     return ((uint32_t)bytes[0] << 24) |
@@ -126,6 +210,12 @@ static uint32_t load_be32(const uint8_t *bytes)
            (uint32_t)bytes[3];
 }
 
+/**
+ * @internal
+ * @brief Store 32-bit big-endian.
+ * @param word Word parameter.
+ * @param bytes Bytes parameter.
+ */
 static void store_be32(uint32_t word, uint8_t *bytes)
 {
     bytes[0] = (uint8_t)(word >> 24);
@@ -134,6 +224,12 @@ static void store_be32(uint32_t word, uint8_t *bytes)
     bytes[3] = (uint8_t)word;
 }
 
+/**
+ * @internal
+ * @brief Curve is P-256.
+ * @param curve Elliptic curve parameters.
+ * @return Computed result or status value.
+ */
 static int curve_is_p256(const ecc_curve_params_t *curve)
 {
     const ecc_curve_params_t *ref = noxtls_ecc_curve_get(NOXTLS_ECC_SECP256R1);
@@ -149,6 +245,14 @@ static int curve_is_p256(const ecc_curve_params_t *curve)
            memcmp(curve->G.y, ref->G.y, 32u) == 0;
 }
 
+/**
+ * @brief ECC point multiply accel port.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_point_multiply_accel_port(
     ecc_point_t *result,
     const uint8_t *scalar,

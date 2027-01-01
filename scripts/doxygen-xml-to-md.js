@@ -1,23 +1,15 @@
 #!/usr/bin/env node
 /**
- * Optional local tool: converts Doxygen XML output (groups) to Markdown.
- *
- * This script is not part of the docs build or deploy. The published API reference in docs/docs/api is
- * produced by scripts/generate-api-docs-from-source.js plus hand-written pages. Use this script only to
- * inspect what Doxygen extracts, and write into a scratch directory, never into docs/docs.
- *
+ * Converts Doxygen XML output (groups) to Docusaurus Markdown under website/docs/api/.
  * Usage: node scripts/doxygen-xml-to-md.js <path-to-doxygen-xml> <path-to-output-dir>
- * Example: node scripts/doxygen-xml-to-md.js build/doxygen/xml build/doxygen/md/api
- *
- * Output: <output-dir>/<group>.md for API groups and <output-dir>/../applications/<group>.md for app_*
- * groups. The return_codes group is skipped: docs/docs/api/return_codes.md is the maintained page.
+ * Example: node scripts/doxygen-xml-to-md.js build/doxygen/xml website/docs/api
  */
 
 const fs = require('fs');
 const path = require('path');
 
 const xmlDir = process.argv[2] || path.join(__dirname, '..', 'build', 'doxygen', 'xml');
-const apiOutDir = process.argv[3] || path.join(__dirname, '..', 'build', 'doxygen', 'md', 'api');
+const apiOutDir = process.argv[3] || path.join(__dirname, '..', 'docs', 'docs', 'api');
 const outDirBase = path.dirname(apiOutDir);
 const applicationsOutDir = path.join(outDirBase, 'applications');
 
@@ -320,7 +312,7 @@ title: "${safeTitle}"
     if (m.kind === 'enum' && m.enumvalues && m.enumvalues.length > 0) {
       md += `| Code | Description |\n|------|-------------|\n`;
       for (const ev of m.enumvalues) {
-        const desc = ev.brief ? ev.brief.replace(/\|/g, '\\|') : '-';
+        const desc = ev.brief ? ev.brief.replace(/\|/g, '\\|') : '—';
         md += `| **${ev.name}** | ${desc} |\n`;
       }
       md += '\n';
@@ -328,7 +320,7 @@ title: "${safeTitle}"
     if (m.params && m.params.length > 0) {
       md += `**Parameters:**\n\n`;
       for (const p of m.params) {
-        md += `- \`${p.name}\`: ${p.desc || '(no description)'}\n`;
+        md += `- \`${p.name}\` — ${p.desc || '(no description)'}\n`;
       }
       md += '\n';
     }
@@ -420,8 +412,8 @@ const memberMap = buildMemberMap(xmlDir);
 const groupToMembers = buildGroupToMembers(xmlDir);
 const fileToMemberIds = buildFileToMemberIds(xmlDir);
 console.log('Member map has', Object.keys(memberMap).length, 'entries');
-console.log('Group to members map has', Object.keys(groupToMembers).length, 'groups');
-console.log('File to members map has', Object.keys(fileToMemberIds).length, 'file compounds');
+console.log('Group→members map has', Object.keys(groupToMembers).length, 'groups');
+console.log('File→members map has', Object.keys(fileToMemberIds).length, 'file compounds');
 const totalFromFiles = Object.values(fileToMemberIds).reduce((s, arr) => s + arr.length, 0);
 console.log('Total member ids from file compounds:', totalFromFiles);
 if (Object.keys(fileToMemberIds).length === 0 && Object.keys(memberMap).length > 0) {
@@ -436,6 +428,7 @@ let apiPosition = 1;
 let appPosition = 1;
 let writtenApi = 0;
 let writtenApp = 0;
+let wroteReturnCodes = false;
 for (const g of indexGroups) {
   const slug = groupRefIdToSlug(g.refid);
   if (slug === 'noxtls' || slug === '') continue;
@@ -453,20 +446,47 @@ for (const g of indexGroups) {
   }
 
   const isApp = slug.startsWith('app_');
-  /* docs/docs/api/return_codes.md is maintained by hand; never emit a second return-codes page. */
-  if (slug === 'return_codes' || slug === 'return__codes') {
-    console.log('Skipped return_codes group (docs/docs/api/return_codes.md is the maintained page)');
-    continue;
-  }
-  const position = isApp ? appPosition++ : apiPosition++;
+  const isReturnCodes = slug === 'return_codes' || slug === 'return__codes';
+  const position = isReturnCodes ? 7 : (isApp ? appPosition++ : apiPosition++);
   const result = generateGroupMarkdown(group, memberMap, groupToMembers, fileToMemberIds, position);
   if (!result) continue;
 
-  const outDir = isApp ? applicationsOutDir : apiOutDir;
-  const outPath = path.join(outDir, `${result.slug}.md`);
+  let outDir = isApp ? applicationsOutDir : apiOutDir;
+  let fileName = `${result.slug}.md`;
+  if (isReturnCodes) {
+    outDir = outDirBase;
+    fileName = 'return-codes.md';
+    wroteReturnCodes = true;
+  }
+  const outPath = path.join(outDir, fileName);
   fs.writeFileSync(outPath, result.md, 'utf8');
   if (isApp) writtenApp++; else writtenApi++;
   console.log('Wrote', outPath);
+}
+
+// Fallback: if return_codes group was not in index (e.g. different Doxygen index layout), try group XML files directly
+const returnCodesPath = path.join(outDirBase, 'return-codes.md');
+if (!wroteReturnCodes) {
+  const returnCodesRefIds = ['group__return_codes', 'group__return__codes', 'group__noxtls_return_codes'];
+  for (const refid of returnCodesRefIds) {
+    const xmlPath = path.join(xmlDir, `${refid}.xml`);
+    if (!fs.existsSync(xmlPath)) continue;
+    const group = processGroupFile(refid, xmlPath);
+    if (!group) continue;
+    const result = generateGroupMarkdown(group, memberMap, groupToMembers, fileToMemberIds, 7);
+    const slug = result ? groupRefIdToSlug(group.refid) : '';
+    if (result && (slug === 'return_codes' || slug === 'return__codes')) {
+      fs.writeFileSync(returnCodesPath, result.md, 'utf8');
+      console.log('Wrote', returnCodesPath, '(from', refid + '.xml)');
+      wroteReturnCodes = true;
+      writtenApi++;
+      break;
+    }
+  }
+}
+if (!wroteReturnCodes) {
+  console.error('ERROR: return-codes.md was not generated. Ensure noxtls_common.h (with @defgroup return_codes) is in Doxygen INPUT and that group XML exists in', xmlDir);
+  process.exit(1);
 }
 
 console.log('Done. Generated', writtenApi, 'API doc(s) in', apiOutDir, 'and', writtenApp, 'application(s) in', applicationsOutDir);

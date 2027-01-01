@@ -938,6 +938,49 @@ static int test_stateless_hrr_roundtrip(void)
     return 0;
 }
 
+/** noxtls_dtls13_cookie_build() / _check(): address binding, expiry, and a full handshake. */
+static int test_cookie_helper(void)
+{
+    static const uint8_t addr[] = { 192U, 0U, 2U, 1U, 0x12U, 0x34U };
+    static const uint8_t other[] = { 192U, 0U, 2U, 2U, 0x12U, 0x34U };
+    static uint8_t key[32];
+    static uint8_t cookie[NOXTLS_DTLS13_COOKIE_LEN];
+    uint8_t hash[32];
+    uint16_t suite = 0U;
+    uint16_t group = 0U;
+    lb_pair_t pair;
+
+    lb_fill_pattern(key, (uint32_t)sizeof(key), 5U);
+    LB_RUN(sa_pair_init(&pair, k_groups_x25519, 1U));
+    LB_RUN(sa_capture_ch1(&pair));
+    LB_CHECK_OK(noxtls_dtls13_cookie_build(key, 32U, addr, 6U, 1000U, k_suite, 0U, s_ch1, s_ch1_len, cookie));
+    LB_CHECK_OK(noxtls_dtls13_stateless_hrr(s_ch1, s_ch1_len, cookie, (uint16_t)sizeof(cookie), k_suite, 0U,
+                                            s_hrr, sizeof(s_hrr), &s_hrr_len));
+    LB_RUN(sa_push(&pair, 1, s_hrr, s_hrr_len));
+    pair.client.last_rc = lb_end_step(&pair.client);
+    s_ch2_len = sa_pop(&pair, 0, s_ch2, sizeof(s_ch2));
+    LB_CHECK(s_ch2_len > 0U);
+
+    LB_CHECK_EQ(noxtls_dtls13_cookie_check(key, 32U, other, 6U, 1001U, 30U, s_ch2, s_ch2_len,
+                                           &suite, &group, hash), NOXTLS_RETURN_AUTH_FAILED);
+    LB_CHECK_EQ(noxtls_dtls13_cookie_check(key, 32U, addr, 6U, 1031U, 30U, s_ch2, s_ch2_len,
+                                           &suite, &group, hash), NOXTLS_RETURN_AUTH_FAILED);
+    LB_CHECK_EQ(noxtls_dtls13_cookie_check(key, 32U, addr, 6U, 999U, 30U, s_ch2, s_ch2_len,
+                                           &suite, &group, hash), NOXTLS_RETURN_AUTH_FAILED);
+    LB_CHECK_EQ(noxtls_dtls13_cookie_check(key, 32U, addr, 6U, 1001U, 30U, s_ch1, s_ch1_len,
+                                           &suite, &group, hash), NOXTLS_RETURN_BAD_DATA);
+    LB_CHECK_EQ(noxtls_dtls13_cookie_check(key, 31U, addr, 6U, 1001U, 30U, s_ch2, s_ch2_len,
+                                           &suite, &group, hash), NOXTLS_RETURN_INVALID_PARAM);
+    LB_CHECK_OK(noxtls_dtls13_cookie_check(key, 32U, addr, 6U, 1030U, 30U, s_ch2, s_ch2_len,
+                                           &suite, &group, hash));
+    LB_CHECK_EQ(suite, k_suite);
+    LB_CHECK_EQ(group, 0U);
+    LB_CHECK(memcmp(hash, s_ch1_hash, 32U) == 0);
+    LB_RUN(sa_accept_ch2_and_finish(&pair, 0U));
+    lb_pair_free(&pair);
+    return 0;
+}
+
 /** Stateless admission with the server's own CID (the single-association node's path). */
 static int test_stateless_hrr_cid(void)
 {
@@ -1404,6 +1447,7 @@ static const lb_test_case_t s_cases[] = {
     { "sa_cid_api_errors", test_cid_api_errors },
     { "sa_newest_record", test_newest_record },
     { "sa_stateless_hrr_roundtrip", test_stateless_hrr_roundtrip },
+    { "sa_cookie_helper", test_cookie_helper },
     { "sa_stateless_hrr_cid", test_stateless_hrr_cid },
     { "sa_stateless_hrr_group", test_stateless_hrr_group },
     { "sa_stateless_hrr_errors", test_stateless_hrr_errors },

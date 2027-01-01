@@ -4,6 +4,7 @@
 #define NOXTLS_UT_ESP32S31_PKA_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef int32_t noxdrv_ret_t;
@@ -11,6 +12,8 @@ typedef int32_t noxdrv_ret_t;
 #define NOXDRV_ERROR_FAILURE      ((noxdrv_ret_t)-1)
 #define NOXDRV_ERROR_TIMEOUT      ((noxdrv_ret_t)-2)
 #define NOXDRV_ERROR_BUSY         ((noxdrv_ret_t)-3)
+
+#define ESP32S31_MPI_MAX_WORDS    128U
 
 typedef enum
 {
@@ -21,6 +24,8 @@ typedef enum
 
 noxdrv_ret_t esp32s31_pka_init(void);
 uint32_t esp32s31_ecc_curve_bytes(esp32s31_ecc_curve_t curve);
+noxdrv_ret_t esp32s31_rsa_mod_exp(const uint8_t *x, const uint8_t *e, size_t e_len,
+                                  const uint8_t *n, size_t n_len, uint8_t *out);
 noxdrv_ret_t esp32s31_ecc_point_mul(esp32s31_ecc_curve_t curve, const uint8_t *scalar,
                                     const uint8_t *px, const uint8_t *py,
                                     uint8_t *rx, uint8_t *ry, bool verify);

@@ -19,5 +19,7 @@
 #define noxtls_getopt getopt
 #endif
 
+/** @} */
+
 #endif /* NOXTLS_GETOPT_COMPAT_H */
 

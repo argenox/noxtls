@@ -31,6 +31,14 @@
 #define NOXTLS_CFG_ENABLE_NOXSIGHT 0
 #endif
 
+#if NOXTLS_CFG_ENABLE_NOXSIGHT
+#include "../../../noxsight/noxsight.h"
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Module masks for filtering and grouping. */
 #define NOXTLS_LOG_MOD_HANDSHAKE   (1U << 0)
 #define NOXTLS_LOG_MOD_RECORD      (1U << 1)
@@ -89,12 +97,12 @@ typedef uint32_t noxtls_state_id_t;
 #define NOXTLS_STATE_CLOSED                ((noxtls_state_id_t)16U)
 
 #if NOXTLS_CFG_ENABLE_NOXSIGHT
-#include "../../../noxsight/noxsight.h"
 
 /**
  * @brief Get the connection ID.
- * 
- * @param ctx_ptr The context pointer.
+ * @internal
+ *
+ * @param[in] ctx_ptr The context pointer.
  * @return The connection ID.
  */
 static inline uint32_t noxtls_ns_conn_id(const void *ctx_ptr)
@@ -137,6 +145,17 @@ static inline uint32_t noxtls_ns_conn_id(const void *ctx_ptr)
 #define NOXSIGHT_SEVERITY_TRACE 4U
 #endif
 
+/**
+ * @brief Handle NoxSight event stub.
+ * @internal
+ *
+ * @param[in] ctx_ Context.
+ * @param[in] module_ Module.
+ * @param[in] severity_ Severity.
+ * @param[in] event_ Event.
+ * @param[in] arg0_ Arg0.
+ * @param[in] arg1_ Arg1.
+ */
 static inline void noxtls_ns_event_stub(const void *ctx_, noxtls_ns_module_t module_, uint32_t severity_,
                                          noxtls_event_id_t event_, uint32_t arg0_, uint32_t arg1_)
 {
@@ -158,6 +177,10 @@ static inline void noxtls_ns_event_stub(const void *ctx_, noxtls_ns_module_t mod
 #define NOXTLS_STATE_EXIT(ctx_, state_, result_) \
     NOXTLS_NS_EVENT((ctx_), NOXTLS_NS_MOD_HANDSHAKE, NOXSIGHT_SEVERITY_DEBUG, \
                     NOXTLS_EVT_STATE_EXIT, (uint32_t)(state_), (uint32_t)(result_))
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* NOXTLS_TLS_NOXSIGHT_H_ */

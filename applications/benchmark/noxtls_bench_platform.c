@@ -8,6 +8,7 @@
 *
 */
 
+#include "noxtls_config.h"
 #include "noxtls_bench_platform.h"
 
 #include <stdarg.h>
@@ -24,6 +25,9 @@
 #include <time.h>
 #endif
 
+/**
+ * @brief Noxtls bench platform init.
+ */
 void noxtls_bench_platform_init(void)
 {
 #if defined(DWT) && defined(CoreDebug) && defined(CoreDebug_DEMCR_TRCENA_Msk) && defined(DWT_CTRL_CYCCNTENA_Msk)
@@ -33,6 +37,10 @@ void noxtls_bench_platform_init(void)
 #endif
 }
 
+/**
+ * @brief Noxtls bench time now ns.
+ * @return Status code or result value.
+ */
 uint64_t noxtls_bench_time_now_ns(void)
 {
 #if defined(DWT) && defined(SystemCoreClock) && defined(DWT_CTRL_CYCCNTENA_Msk)
@@ -62,6 +70,10 @@ uint64_t noxtls_bench_time_now_ns(void)
 #endif
 }
 
+/**
+ * @brief Noxtls bench log.
+ * @param fmt Parameter.
+ */
 void noxtls_bench_log(const uint8_t *fmt, ...)
 {
     uint8_t line[256];

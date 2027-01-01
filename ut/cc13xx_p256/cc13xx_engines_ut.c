@@ -75,7 +75,10 @@ static const uint8_t s_neg_gy[UT_P256_BYTES] = {
     0xd4, 0x31, 0xcc, 0xa9, 0x94, 0xce, 0xa1, 0x31, 0x34, 0x49, 0xbf, 0x97, 0xc8, 0x40, 0xae, 0x0a};
 
 static ecc_curve_params_t s_curve;
+/* AES port calls for the known-answer key, the requests this fixture makes itself. */
 static uint32_t s_aes_calls;
+/* AES port calls for any other key: the DRBG behind software P-256 coordinate blinding. */
+static uint32_t s_aes_other_calls;
 static uint32_t s_p256_calls;
 static noxtls_return_t s_aes_fail;
 static noxtls_return_t s_p256_fail;
@@ -164,7 +167,12 @@ static noxtls_return_t hw_aes(void *context, bool decrypt, const uint8_t *key,
     const noxtls_aes_type_t type = (key_length == 16U) ? NOXTLS_AES_128_BIT :
         ((key_length == 24U) ? NOXTLS_AES_192_BIT : NOXTLS_AES_256_BIT);
     (void)context;
-    ++s_aes_calls;
+    if ((key_length == UT_AES_BLOCK) && (memcmp(key, s_kat_key, UT_AES_BLOCK) == 0)) {
+        ++s_aes_calls;
+    } else {
+        ++s_aes_other_calls;
+    }
+
     if (s_aes_fail != NOXTLS_RETURN_SUCCESS) {
         return s_aes_fail;
     }
@@ -253,6 +261,7 @@ static noxtls_return_t bind_models(bool aes, bool p256)
 static noxtls_return_t setup(void)
 {
     s_aes_calls = 0U;
+    s_aes_other_calls = 0U;
     s_p256_calls = 0U;
     s_aes_fail = NOXTLS_RETURN_SUCCESS;
     s_p256_fail = NOXTLS_RETURN_SUCCESS;
@@ -397,6 +406,15 @@ REGISTER_TEST(test_engines_callback_errors_propagate)
     UTNOX_EQUALS(aes_kat(out), (UT_AES_PORT != 0U) ? NOXTLS_RETURN_TIMEOUT : NOXTLS_RETURN_SUCCESS);
     if (UT_AES_PORT == 0U) {
         UTNOX_EQUALS(memcmp(out, s_kat_ct, sizeof(out)), 0);
+    }
+
+    /* Software P-256 blinds its coordinates from the DRBG, which uses the AES
+     * engine: with that engine failing it fails too, and returns no point. */
+    if ((UT_P256_PORT == 0U) && (UT_AES_PORT != 0U) && (NOXTLS_ECC_RANDOMIZE_COORDINATES != 0)) {
+        UTNOX_IS_TRUE(multiply_g(&result, false) != NOXTLS_RETURN_SUCCESS);
+        UTNOX_IS_TRUE(!point_is(&result, false));
+        UTNOX_IS_TRUE(s_aes_other_calls > 0U);
+        s_aes_fail = NOXTLS_RETURN_SUCCESS;
     }
 
     UTNOX_EQUALS(multiply_g(&result, false),

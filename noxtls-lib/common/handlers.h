@@ -40,4 +40,6 @@ typedef uint32_t input_data_type_t;
 #define INPUT_DATA_TYPE_STRING ((input_data_type_t)0U)
 #define INPUT_DATA_TYPE_HEX    ((input_data_type_t)1U)
 
+/** @} */
+
 #endif /* HANDLERS_H_ */

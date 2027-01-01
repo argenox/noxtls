@@ -14,6 +14,14 @@
 
 #if NOXTLS_FEATURE_ECDH
 
+/**
+ * @brief ECDH compute shared secret accel port.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecdh_compute_shared_secret_accel_port(
     const ecc_key_t * private_key, const ecc_point_t * peer_public_key,
     uint8_t * shared_secret, uint32_t * shared_secret_len)

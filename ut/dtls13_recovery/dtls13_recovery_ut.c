@@ -879,12 +879,12 @@ REGISTER_TEST(dtls13_recovery_repeated_flight_boundaries)
     UTNOX_EQUALS(base->peer_retransmit_ms, 1U);
     /* A complete-flight ACK cancels retransmission (RFC 9147 7.1). */
     base->flight_has_range = 1U;
-    base->last_ack_valid = 1U;
-    base->last_ack_epoch = base->flight_epoch;
-    base->last_ack_range_min = base->flight_min_seq;
-    base->last_ack_range_max = base->flight_max_seq;
+    const uint32_t unacked_len = base->flight_buffer_len;
+    uint8_t unacked[sizeof(storage)];
+    memcpy(unacked, storage, unacked_len);
+    UTNOX_EQUALS(noxtls_dtls_flight_ack_record(base, (uint16_t)base->flight_epoch, base->flight_min_seq, NULL), 1U);
     UTNOX_EQUALS(noxtls_dtls_answer_repeated_flight(base), NOXTLS_RETURN_SUCCESS);
-    base->last_ack_valid = 0U;
+    memcpy(storage, unacked, unacked_len);
     /* A clock that went backwards does not suppress the answer. */
     base->peer_retransmit_ms = s_now + 1U;
     UTNOX_EQUALS(noxtls_dtls_answer_repeated_flight(base), NOXTLS_RETURN_FAILED);

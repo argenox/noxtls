@@ -1,5 +1,3 @@
-> Superseded for 0.4.0 by the published guide [Mutual TLS](docs/guides/mutual-tls.md) (`docs/docs/guides/mutual-tls.md`), which uses the current function names. This file is kept as source material.
-
 # Client Certificate Authentication (Mutual TLS) in NoxTLS
 
 This document describes how to use **client certificate authentication** (mutual TLS / mTLS) with NoxTLS TLS 1.3. When enabled, the server requests a certificate from the client and optionally verifies it; the client sends its certificate and proves possession of the private key via a CertificateVerify signature.

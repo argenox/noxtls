@@ -1,3 +1,21 @@
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+* This file is part of the NoxTLS Library.
+*
+* Alternatively, this file may be used under the terms of a
+* commercial license from Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+* File:    verify_then_boot.h
+* Summary: Firmware verify-then-boot reference interface.
+*
+*****************************************************************************/
+
 #ifndef NOXTLS_FW_VERIFY_THEN_BOOT_H_
 #define NOXTLS_FW_VERIFY_THEN_BOOT_H_
 

@@ -51,6 +51,11 @@ static uint32_t s_noxtls_esp32s31_sha_blocks;
 /** @brief Non-blocking peripheral busy flag. */
 static volatile uint8_t s_noxtls_esp32s31_sha_busy;
 
+/**
+ * @brief Esp32s31 sha try lock.
+ * @internal
+ * @return Operation result or status value.
+ */
 static uint8_t noxtls_esp32s31_sha_try_lock(void)
 {
     uint8_t acquired = 0U;
@@ -68,6 +73,10 @@ static uint8_t noxtls_esp32s31_sha_try_lock(void)
     return acquired;
 }
 
+/**
+ * @brief Esp32s31 sha unlock.
+ * @internal
+ */
 static void noxtls_esp32s31_sha_unlock(void)
 {
 #if defined(__GNUC__) || defined(__clang__)
@@ -77,6 +86,10 @@ static void noxtls_esp32s31_sha_unlock(void)
 #endif
 }
 
+/**
+ * @brief Esp32s31 hash block count.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_esp32s31_hash_block_count(void)
 {
     return s_noxtls_esp32s31_sha_blocks;
@@ -115,6 +128,13 @@ static uint32_t noxtls_esp32s31_bswap32(uint32_t v)
     return ((v & 0x000000FFU) << 24) | ((v & 0x0000FF00U) << 8) | ((v >> 8) & 0x0000FF00U) | (v >> 24);
 }
 
+/**
+ * @brief Sha256 blocks accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @param block_count Parameter block_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uint8_t *input, uint32_t block_count)
 {
     uint32_t st[NOXTLS_ESP32S31_SHA256_WORDS];
@@ -141,11 +161,24 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
     return rc;
 }
 
+/**
+ * @brief Sha256 round accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha256_round_accel_port(noxtls_sha_ctx_t *ctx, const uint8_t *input)
 {
     return noxtls_sha256_blocks_accel_port(ctx, input, 1U);
 }
 
+/**
+ * @brief Sha512 blocks accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @param block_count Parameter block_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha512_blocks_accel_port(noxtls_sha512_ctx_t *ctx, const uint8_t *input, uint32_t block_count)
 {
     uint32_t st[2U * NOXTLS_ESP32S31_SHA512_WORDS];

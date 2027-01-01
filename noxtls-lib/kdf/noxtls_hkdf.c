@@ -12,28 +12,24 @@
 #include "mac/noxtls_hmac.h"
 #include "noxtls_ct.h"
 
+/* MAC size of a digest HKDF accepts: every HMAC digest except MD5; else 0. */
 static uint32_t noxtls_hkdf_hash_output_size(noxtls_hash_algos_t hash_algo)
 {
-    uint32_t size;
+    uint32_t size = 0U;
 
-    switch (hash_algo) {
-        case NOXTLS_HASH_SHA1:
-            size = 20U;
-            break;
-        case NOXTLS_HASH_SHA_256:
-            size = 32U;
-            break;
-        case NOXTLS_HASH_SHA_384:
-            size = 48U;
-            break;
-        case NOXTLS_HASH_SHA_512:
-            size = 64U;
-            break;
-        default:
-            size = 0U;
-            break;
+    if (hash_algo != NOXTLS_HASH_MD5) {
+        /* get_sizes leaves size 0 for an unusable digest. */
+        (void)noxtls_hmac_get_sizes(hash_algo, NULL, &size);
     }
     return size;
+}
+
+/* Status for a digest with no HKDF output size. */
+static noxtls_return_t noxtls_hkdf_unusable_algorithm(noxtls_hash_algos_t hash_algo)
+{
+    noxtls_return_t rc = noxtls_hmac_get_sizes(hash_algo, NULL, NULL);
+
+    return ((hash_algo == NOXTLS_HASH_MD5) || (rc == NOXTLS_RETURN_SUCCESS)) ? NOXTLS_RETURN_INVALID_ALGORITHM : rc;
 }
 
 noxtls_return_t noxtls_hkdf_extract(noxtls_hash_algos_t hash_algo,
@@ -50,7 +46,7 @@ noxtls_return_t noxtls_hkdf_extract(noxtls_hash_algos_t hash_algo,
         return NOXTLS_RETURN_NULL;
     }
     if (hash_size == 0U) {
-        return NOXTLS_RETURN_INVALID_ALGORITHM;
+        return noxtls_hkdf_unusable_algorithm(hash_algo);
     }
     if (*prk_len < hash_size) {
         *prk_len = hash_size;
@@ -88,7 +84,7 @@ noxtls_return_t noxtls_hkdf_expand_parts(noxtls_hash_algos_t hash_algo,
         return NOXTLS_RETURN_NULL;
     }
     if (hash_size == 0U) {
-        return NOXTLS_RETURN_INVALID_ALGORITHM;
+        return noxtls_hkdf_unusable_algorithm(hash_algo);
     }
     if (okm_len > (255U * hash_size)) {
         return NOXTLS_RETURN_INVALID_PARAM;

@@ -9,7 +9,26 @@ import {
   OG_IMAGE,
   SITE_NAME,
   SITE_URL,
-} from './seo-defaults.js';
+} from './seo-defaults';
+import versions from './versions.json';
+
+// SEO: only the latest release is indexable. versions.json lists the newest
+// version first; every older snapshot, and the unreleased "current" docs at
+// /docs/next, is marked noindex and left out of the sitemap so search engines
+// do not see a duplicate copy of every page per release. The pages stay
+// online and reachable from the version dropdown.
+const [, ...archivedVersions] = versions;
+const noIndexVersions = Object.fromEntries(
+  ['current', ...archivedVersions].map((version) => [version, {noIndex: true}]),
+);
+const sitemapIgnorePatterns = [
+  '/docs/next',
+  '/docs/next/**',
+  ...archivedVersions.flatMap((version) => [
+    `/docs/${version}`,
+    `/docs/${version}/**`,
+  ]),
+];
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
@@ -28,12 +47,6 @@ const config = {
   onBrokenAnchors: 'warn',
   trailingSlash: false,
 
-  // Parse .md as CommonMark and .mdx as MDX. A stray "<" or "{" in a .md page then renders as text
-  // instead of failing the build as a JSX parse error. Pages that need JSX must use the .mdx extension.
-  markdown: {
-    format: 'detect',
-  },
-
   i18n: {
     defaultLocale: 'en',
     locales: ['en'],
@@ -46,6 +59,10 @@ const config = {
       ({
         docs: {
           sidebarPath: './sidebars.js',
+          versions: noIndexVersions,
+        },
+        sitemap: {
+          ignorePatterns: sitemapIgnorePatterns,
         },
         blog: false,
         theme: {
@@ -63,7 +80,6 @@ const config = {
         {name: 'description', content: DEFAULT_DESCRIPTION},
         {name: 'keywords', content: DEFAULT_KEYWORDS},
         {name: 'author', content: 'Argenox Technologies LLC'},
-        {name: 'robots', content: 'index, follow'},
         {property: 'og:type', content: 'website'},
         {property: 'og:site_name', content: SITE_NAME},
         {property: 'og:locale', content: 'en_US'},
@@ -103,13 +119,13 @@ const config = {
           {
             title: 'Documentation',
             items: [
-              { label: 'What is NoxTLS', to: '/docs/start-here/what-is-noxtls' },
-              { label: 'Quickstart', to: '/docs/start-here/quickstart' },
+              { label: 'Introduction', to: '/docs/intro' },
+              { label: 'Getting Started', to: '/docs/getting-started' },
               { label: 'Architecture', to: '/docs/architecture' },
               { label: 'Security', to: '/docs/security' },
               { label: 'Security Reporting', to: '/docs/security-reporting' },
-              { label: 'API Reference', to: '/docs/api' },
-              { label: 'Sample Applications', to: '/docs/applications' },
+              { label: 'Crypto API', to: '/docs/api' },
+              { label: 'Applications', to: '/docs/applications' },
               { label: 'Release Notes', to: '/docs/release-notes' },
               { label: 'Project', to: '/docs/project' },
             ],
@@ -117,7 +133,7 @@ const config = {
           {
             title: 'Get the Code',
             items: [
-              { label: 'Build from source', to: '/docs/start-here/quickstart' },
+              { label: 'Build from source', to: '/docs/getting-started' },
               { label: 'GitHub', href: 'https://github.com/argenox/noxtls' },
             ],
           },

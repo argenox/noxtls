@@ -66,28 +66,16 @@ typedef struct
 } noxtls_ecdh_diagnostic_t;
 
 /**
- * @brief Compute an ECDH shared secret and report non-secret failure provenance.
+ * @brief ECDH shared secret with optional non-secret failure provenance.
  *
- * @details Diagnostic form of noxtls_ecdh_compute_shared_secret(). The peer point is validated
- * (not the point at infinity, coordinates below p, on the curve) before the secret scalar is
- * used. A registered accelerator port is tried first and the portable scalar multiplication is
- * used when it declines. With NOXTLS_FEATURE_ATECC608, a key bound with noxtls_ecc_opaque_bind()
- * is routed to its crypto provider.
- * @param[in] private_key Local ECC key with private scalar d and curve set.
- * @param[in] peer_public_key Peer public point on the same curve. size must equal the curve
- *            coordinate size.
- * @param[out] shared_secret Receives the x coordinate of the shared point, big-endian, curve
- *            coordinate size in bytes (32 for P-256, 48 for P-384, 66 for P-521). Caller-allocated.
- *            Secret: wipe after use. Feed it to a KDF, do not use it directly as a key.
- * @param[in,out] shared_secret_len In: capacity of shared_secret in bytes. Out: bytes written.
- * @param[out] diagnostic Optional. Receives the failing stage (NOXTLS_ECDH_DIAGNOSTIC_*) and the
- *            internal result. May be NULL. Never contains key material.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_ECDH_PRIVATE_KEY_INVALID if the key has no curve.
- *         NOXTLS_RETURN_ECDH_OUTPUT_TOO_SMALL if the buffer is smaller than the coordinate size.
- *         NOXTLS_RETURN_ECDH_PEER_PUBLIC_KEY_INVALID if the peer point fails validation.
- *         NOXTLS_RETURN_ECDH_SCALAR_MULTIPLY_FAILED if the multiplication fails.
- *         NOXTLS_RETURN_ECDH_SHARED_POINT_INFINITY if the result is the point at infinity.
+ * This is the diagnostic form of noxtls_ecdh_compute_shared_secret().  Pass
+ * NULL for @p diagnostic when no additional information is required.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @param diagnostic Diagnostic parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecdh_compute_shared_secret_ex(
     ecc_key_t *private_key,
@@ -97,34 +85,46 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret_ex(
     noxtls_ecdh_diagnostic_t *diagnostic);
 
 /**
- * @brief Compute an ECDH shared secret: the x coordinate of private_key * peer_public_key.
- *
- * @details Equivalent to noxtls_ecdh_compute_shared_secret_ex() with a NULL diagnostic.
- * @param[in] private_key Local ECC key with private scalar d and curve set.
- * @param[in] peer_public_key Peer public point on the same curve. Validated before use.
- * @param[out] shared_secret Receives the x coordinate of the shared point, big-endian, curve
- *            coordinate size in bytes. Caller-allocated. Secret: wipe after use.
- * @param[in,out] shared_secret_len In: capacity of shared_secret in bytes. Out: bytes written.
- * @return NOXTLS_RETURN_SUCCESS on success, otherwise the same codes as
- *         noxtls_ecdh_compute_shared_secret_ex().
+ * @brief ECDH shared secret: scalar multiplication of peer public point by our private key.
+ * @param private_key Our ECC private key (curve must match peer point).
+ * @param peer_public_key Peer's public curve point.
+ * @param shared_secret Output buffer for the x-coordinate (or implementation-defined encoding).
+ * @param shared_secret_len In: buffer size in bytes; out: bytes written on success.
+ * @return `NOXTLS_RETURN_SUCCESS` on success, or another `noxtls_return_t` on failure.
  */
 noxtls_return_t noxtls_ecdh_compute_shared_secret(ecc_key_t *private_key,
                                                   const ecc_point_t *peer_public_key,
                                                   uint8_t *shared_secret,
                                                   uint32_t *shared_secret_len);
 
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
 /**
- * @brief Platform hook: compute the ECDH shared secret with a hardware accelerator.
+ * @brief noxtls_ecdh_compute_shared_secret() in budgeted steps (see noxtls_ecc_restart_t).
  *
- * @details Implemented by the selected accelerator port. The portable build provides a version
- * that returns NOXTLS_RETURN_NOT_SUPPORTED. Applications call
- * noxtls_ecdh_compute_shared_secret() instead of this function.
- * @param[in] private_key Local ECC key.
- * @param[in] peer_public_key Peer public point, already validated by the caller.
- * @param[out] shared_secret Receives the x coordinate of the shared point, big-endian.
- * @param[in,out] shared_secret_len In: capacity of shared_secret in bytes. Out: bytes written.
- * @return NOXTLS_RETURN_SUCCESS if the accelerator produced the secret. Any other value, normally
- *         NOXTLS_RETURN_NOT_SUPPORTED, makes the caller use the portable implementation.
+ * @param ctx Operation context.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @return NOXTLS_RETURN_IN_PROGRESS to be called again; then as
+ *         noxtls_ecdh_compute_shared_secret(); NOXTLS_RETURN_BAD_STATE when the context
+ *         holds another pending operation
+ */
+noxtls_return_t noxtls_ecdh_compute_shared_secret_restartable(
+    noxtls_ecc_restart_t *ctx,
+    const ecc_key_t *private_key,
+    const ecc_point_t *peer_public_key,
+    uint8_t *shared_secret,
+    uint32_t *shared_secret_len);
+#endif
+
+/**
+ * @brief ECDH compute shared secret accel port.
+ * @param private_key Private key buffer.
+ * @param peer_public_key Peer public key buffer.
+ * @param shared_secret Shared secret output buffer.
+ * @param shared_secret_len Shared secret length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecdh_compute_shared_secret_accel_port(
     const ecc_key_t *private_key, const ecc_point_t *peer_public_key,
@@ -133,6 +133,8 @@ noxtls_return_t noxtls_ecdh_compute_shared_secret_accel_port(
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif /* NOXTLS_ECDH_H_ */
 

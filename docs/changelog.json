@@ -1,12 +1,211 @@
 {
   "releases": [
     {
+      "version": "0.5.50",
+      "date": "2026-12-31",
+      "summary": "NoxTLS 0.5.50 delivers comprehensive software and clean-room hardware cryptographic optimizations across Arm Cortex-M4/M33/M7, Cortex-A9/A53+, RISC-V (ESP32-S31), and x86_64; adds clean-room CC310/CC312 bulk DMA AES & SHA-256, STM32F4 CRYP+HASH+HMAC, STM32U5 RM0456 HASH, nRF54L15 CRACEN small-op/bounce-wipe tuning, ESP32-S31 + NoxOS PKA/batched CTR-DRBG, and ESP-IDF v5.5.1/v6.0.1 accelerator upgrades; adds TLS 1.2 client Raw Public Key negotiation (RFC 7250); hardens constant-time ECC/ECDH/ECDSA/bignum paths, Falcon barriers, RFC 8446 4.2.10 early_data resumption, DTLS 1.3 cookie-before-PSK handling, and AES-ECB error wiping; adds continuous ASan+UBSan, libFuzzer, Valgrind TIMECOP, and dudect CI gates plus CycloneDX 1.5 SBOM & SHA256SUMS release artifacts and CMake/pkg-config SDK packaging; and passes MISRA C:2025 (CodeNox 0.2.1: 0 conclusive Mandatory, 17 conclusive Required — 207 fewer than 0.5.0, and 0 in heap-free, stdio-free builds), exhaustive Cppcheck, Clang-Tidy, 83.7% line / 93.3% function library coverage, and live 5-board hardware benchmarks across nRF52840, nRF54L15, ESP32-S31, STM32F439ZI, STM32U575ZI-Q, and Host x86_64.",
+      "highlights": [
+        "nRF52840 DK (64 MHz Cortex-M4F + CC310): clean-room CC310 Bulk DMA + PKA reaches 18.5-19.1 MB/s AES-CBC/CTR/CMAC (3.60x-6.33x Vendor HW SDK), 11.1 MB/s SHA-256 1KB (1.85x), RSA-2048 sign 124.5 ms (1.02x) & verify 3.36 ms (1.71x), P-384 1.31x-2.17x, P-256 1.10x-1.75x, and X25519 11.49 ms (1.02x) in 216.8 KB Flash (27.5% smaller than Library B).",
+        "nRF54L15 DK (128 MHz Cortex-M33F + full CRACEN): clean-room BA411/413/417/418/414EP drivers deliver 10.29x CMAC, 8.56x HMAC, 4.53x-4.54x AES CBC/CTR, 3.42x GCM, 3.11x ChaCha20-Poly1305, 2.24x RSA-2048 sign (20.70 ms), 1.01x-1.07x X25519/Ed25519 sign, 0.97x-1.00x ECDSA parity (ecc_fb=0), and BA418 HW-Keccak-accelerated ML-KEM-768 (1.62x-2.08x) & ML-DSA-65 (1.89x-2.43x) vs Vendor SW ASM with 18.8 KB less static RAM.",
+        "STM32F439ZI (180 MHz Cortex-M4F + pipelined CRYP/HASH): on identical silicon vs Library A (HW ALT), achieves AES-ECB 16B 1.22 us (1.15x), CBC/CTR 48.4/47.6 MB/s (1.45x-1.47x), GCM 20.59x, CMAC 7.12x, CCM 6.51x, HMAC 4.07x, and CTR-DRBG 1.46x in 209.2 KB Flash (31.1% smaller than Library B).",
+        "STM32U575ZI-Q (160 MHz Cortex-M33F + HASH): hardware HASH reaches 39.8 MB/s SHA-256 (1.02x Library A HW ALT) and 18.5 MB/s HMAC (1.49x); Cortex-M33 SW reaches RSA-2048 sign 122.84 ms (1.17x Library B), SHA3-256 535.6 us (1.64x), ML-KEM-768 1.35x-1.44x, ML-DSA-65 verify 1.72x, and SW SHA-256 1.10x in 198.1 KB Flash (34.1% smaller than Library B).",
+        "ESP32-S31 + NoxOS (320 MHz RV32 + HW AES/SHA/ECC/RSA PKA): smart-dispatch HW port on identical libnox_driver_lib.a peripherals achieves AES-ECB 1.73x, GCM 2.39x, CTR-DRBG 2.16x, SHA-256/384/512 1.05x-1.12x, RSA-2048 sign 97.38 ms (1.61x) & verify 6.63 ms (1.43x), and P-256/P-384 keygen & sign 1.37x-1.82x vs Library A (HW ALT), with hardware-bound parity on CBC/CTR/ECDH/ECDSA verify.",
+        "Real-World Application Benchmarks (5 MCUs + Host x86_64): 512 KB firmware boot verification (ECDSA P-256, RSA-2048, Ed25519, CNSA 2.0 ML-DSA-65 — 14.34 ms PQ boot verify on nRF54L15 CRACEN = 24.5x Vendor SW ASM; 17.76 ms ECDSA / 12.70 ms RSA on STM32U575; 21.05 ms / 14.82 ms on STM32F439; 49.43 ms / 45.78 ms on ESP32-S31; 94.37 ms / 76.85 ms on nRF52840), TLS 1.3 mTLS and Hybrid Post-Quantum handshakes, and 64 KB encrypted TLS 1.3 record streams.",
+        "MISRA C:2025, Static Analysis & Coverage: CodeNox 0.2.1 (155 TUs) exit 0 with 0 conclusive Mandatory, 17 conclusive Required (-207 vs 0.5.0; 0 in heap-free, stdio-free builds), 0 regressions, and Dir 4.3 ASM deviations; Cppcheck exhaustive exit 0; Clang-Tidy 0 errors; Host CTest 100% pass (heap-full 804, static-memory 168, nodtls 3, nrf54_ut 29/29); combined noxtls-lib/ coverage 83.7% lines, 60.1% branches, 93.3% functions."
+      ],
+      "changes": [
+        "Symmetric, AEAD, hash & DRBG optimizations (SW + HW): added Thumb-2 assembly cores for AES encrypt/decrypt (NOXTLS_AES_ASM), circular-buffer load-use-scheduled SHA-256 (NOXTLS_SHA256_ASM, -192 B stack), SHA-512 (NOXTLS_SHA512_ASM), bit-interleaved lazy-rotation SHA-3/Keccak-f[1600] (NOXTLS_SHA3_KECCAK_ASM), delayed-rotate ChaCha20 (NOXTLS_CHACHA20_ASM), and UMAAL Poly1305 (NOXTLS_POLY1305_ASM); added byte-step 4-bit GHASH (NOXTLS_GCM_TABLE_BYTE_STEP), 32-bit Keccak/SHA-512 paths for RV32, ARMv8 AES CE on non-Apple AArch64 (Cortex-A53+), ARMv7-A NEON ChaCha20 on Cortex-A9, x86_64 AES-NI/SHA-NI/PCLMULQDQ/AVX2 paths, and batched / single-shot HW AES-ECB CTR-DRBG.",
+        "Classical PKC & PQC optimizations: added Pornin 29-bit batched binary GCD for 32-bit-limb bignum inversion (lifting Cortex-M33/M4 RSA-2048 sign by 1.21x); added Cortex-M4/M33 Thumb-2 UMAAL Montgomery kernels for secp256r1 and secp384r1 (NOXTLS_ECC_P256_FAST/_ASM, NOXTLS_ECC_P384_FAST/_ASM) with Bernstein-Yang divsteps29 inversion, Meloni co-Z odd-multiple tables, and wNAF-7/wNAF-6 generator tables; added 4-row tiled UMAAL Montgomery RSA/DH kernels (NOXTLS_BN_UMAAL); optimized ARMv7E-M packed-field X25519/Ed25519; added Thumb-2 DSP packed 2x16-bit ML-KEM kernels (NOXTLS_MLKEM_ARM_DSP_ASM) and merged-layer Thumb-2 NTT/SMLAL dot-product plus signing cache levels 0/1/2 (NOXTLS_MLDSA_SIGN_CACHE) for ML-DSA.",
+        "Clean-room hardware accelerator drivers & platform port upgrades: expanded Nordic CC310/CC312 clean-room drivers with bulk DMA AES/SHA-256 + PKA RSA-2048 CRT (blinded + Bellcore fault-checked) + PKA Jacobian P-256/P-384; expanded Nordic nRF54L15 CRACEN with BA411 CMAC, BA417 ChaCha20-Poly1305, BA413 HW-padded SHA-2 & single-job HMAC, BA418 HW SHA-3/Keccak (also accelerating ML-KEM & ML-DSA), and full BA414EP PKE (P-256/P-384/X25519/Ed25519/RSA); added 2-block FIFO-pipelined CRYP with HW DATATYPE_8B byte-swap, leaf 16B ECB, single-shot HW CTR-DRBG, and native HASH_CR.MODE=1 HMAC for STM32F2/F4/F7/H7; added clean-room STM32U5 RM0456 HASH SHA-224/256 driver; added ESP32-S31 smart-dispatch (fixed-base ECC, ECDSA sign, small-exponent RSA) alongside 4096-bit RSA/MPI PKA and 16-block batched HW CTR-DRBG; upgraded ESP-IDF v5.5.1 / v6.0.1 (TF-PSA-Crypto) ports with 4096-bit RSA/MPI, DMA AES-CBC/CTR/ECB (NOXTLS_PORT_AES_MODE_ACCEL), SHA-384/512 (NOXTLS_PORT_SHA512_ACCEL), P-384 ECC, and hardware ECDSA verify.",
+        "Added TLS 1.2 / DTLS 1.2 client_certificate_type negotiation (RFC 7250) so servers accept pinned client Raw Public Keys (#222, #343).",
+        "Added NOXTLS_PROFILE_CNSA2_TLS13 to ESP-IDF and Zephyr Kconfig, added esp32s31 and noxtls_sha3 to the ESP-IDF component port, added optional vendor targets (noxtls_nrf54, noxtls_efr32, noxtls_stm32wb, noxtls_atecc608) and NOXTLS_NRF52840_CC310_ECC to the Zephyr port, and added C++ extern \"C\" guards to nine public TLS, ESP-IDF, and STM32 headers.",
+        "Expanded unit test, variant, white-box, and gcov/gcovr coverage infrastructure (scripts/run_coverage.py, ut/cc31x_pka, ut/esp32s31, QEMU Cortex-M4/M3 suites) and published modular per-platform 0.5.50 benchmarks (docs/docs/benchmarks/) and MISRA C:2025 Dir 4.3 ASM deviation records (misra/analysis-notes.md).",
+        "Added continuous security verification CI gates: Clang ASan + UBSan + LSan across the full 589-test CTest suite, 8 coverage-guided libFuzzer targets with 45 seed corpora (tests/fuzz/), Valgrind TIMECOP / ctgrind taint verification across 14 cryptographic test cases, and dudect Welch's t-test statistical timing checks (tests/ct/).",
+        "Added CycloneDX 1.5 SBOM generation (scripts/generate_sbom.py) and SHA256SUMS.txt checksum verification to release builds, updated SECURITY.md, fixed CMake find_package(NoxTLS) and pkg-config SDK installs, and updated the standalone ESP-IDF component manifest to ^0.5.50."
+      ],
+      "fixed": [
+        "Hardened constant-time ECC, ECDH, ECDSA, and bignum paths surfaced by Valgrind TIMECOP: made noxtls_bn_is_zero() and noxtls_bn_is_one() branchless full-buffer scans, replaced the secret-dependent k >= n branch in ecc_scalar_recode_fixed() with zero-heap public-shift CT subtractions, switched P-384/P-521 ecc_jpoint_to_affine() to branchless Fermat inversion, replaced the early-exit loop in noxtls_ecdh_compute_shared_secret_ex() with a full-buffer scan, replaced variable-time binary GCD on secret ECDSA nonces with constant-time Fermat inversion (p256_scalar_inv_mod_ct and low-heap ecdsa_bn_mod_inv_fermat_ct) alongside DRBG blinding, and switched non-P-256 r = kG.x mod n to noxtls_bn_mod_ct().",
+        "Fixed single-block AES-ECB duplicate accelerator port-hook invocation and missing output zeroization on port error in noxtls_aes_ecb.c.",
+        "Fixed nRF54L15 CRACEN small-op regressions and bounce-buffer wipe overhead (added NOXTLS_NRF54_CONFIG_AES_MIN_BYTES and NOXTLS_NRF54_CONFIG_SHA256_MIN_BLOCKS thresholds and exact used-byte bounce wiping) and fixed Zephyr CMake detection of fe25519 ARMv7E-M assembly when added inside find_package(Zephyr).",
+        "Fixed five STM32F4 CRYP/HASH hardware bugs: write-only CRYP_K0LR probe that silently disabled CRYP on STM32F2/F4/F7/H7, missing ALGOMODE=7 key preparation before AES-ECB/CBC decryption, per-call RCC_AHB2RSTR reset in GCM, software-only STM32 HASH stub, and root vendor/st include shadowing.",
+        "Fixed STM32U5 non-AES SKU detection (STM32U575xx HASH-only without AES/PKA), sha256 autoconfig include, and NOXTLS_PORT_AES_ACCEL bypass on non-AES STM32 SKUs.",
+        "TLS 1.3 client resumption no longer emits the early_data (42) extension when the stored NewSessionTicket did not advertise max_early_data_size > 0 (RFC 8446 Section 4.2.10), fixing OpenSSL 3.x resumption interoperability.",
+        "DTLS 1.3 servers now validate the cookie and send HelloRetryRequest before verifying PSK binders, preventing premature PSK failures prior to cookie exchange.",
+        "Added constant-time value barriers (falcon_ct_barrier_u64/u32) in Falcon floating-point conversion and comparison helpers to stay branch-free on Arm GNU 14.2 and GCC 15+ Cortex-M0+.",
+        "Fixed NOXTLS_AES_ROM_TABLES Kconfig defaults so non-Thumb-2 targets (ESP32, Cortex-M0+, RISC-V) keep AES tables in ROM/flash by default.",
+        "Completed hardware accelerator mutual-exclusion and boolean validation checks in noxtls_check_config.h for ESP32-S31, EFR32xG2x, and STM32WB.",
+        "Resolved all post-Phase-2 CodeNox MISRA C:2025 conclusive Required findings (-207 net vs 0.5.0), Cppcheck exhaustive findings (exit 0 across all matrices), Clang-Tidy issues (0 errors), and ESP32-S31 heap-full test linking."
+      ],
+      "known_issues": [
+        "No PKCS#11 or TPM reference backend for the crypto provider yet.",
+        "Continuous libFuzzer + ASan/UBSan smoke fuzzing runs in CI (tests/fuzz/); public OSS-Fuzz onboarding is planned."
+      ],
+      "anomalies": [],
+      "resolved": [
+        {
+          "id": "NOXTLS-RI-0.5.50-01",
+          "title": "TLS 1.2 client Raw Public Key negotiation",
+          "description": "TLS 1.2 / DTLS 1.2 servers now negotiate RFC 7250 client_certificate_type and verify pinned client SubjectPublicKeyInfo credentials.",
+          "refs": [
+            "#222",
+            "#343"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.50-02",
+          "title": "Unsolicited early_data extension on TLS 1.3 resumption",
+          "description": "Clients now record max_early_data_size from NewSessionTicket and omit early_data in ClientHello unless the ticket authorized 0-RTT.",
+          "refs": [
+            "RFC 8446 4.2.10"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.50-03",
+          "title": "DTLS 1.3 PSK binder verified before cookie exchange",
+          "description": "DTLS 1.3 servers now check the cookie and issue HelloRetryRequest before verifying PSK binders.",
+          "refs": [
+            "RFC 9147"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.50-04",
+          "title": "Falcon constant-time masks optimized into branches on newer GCC",
+          "description": "Added falcon_ct_barrier_u64/u32 value barriers in Falcon floating-point conversion and comparison helpers to stay branch-free across Arm GNU 14.2 and GCC 15+.",
+          "refs": [
+            "DEV-DIR4.3-FALCON-01"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.50-05",
+          "title": "Constant-time hardening in bignum, ECC, ECDH, and ECDSA",
+          "description": "Eliminated secret-dependent branches surfaced by Valgrind TIMECOP in noxtls_bn_is_zero/noxtls_bn_is_one, ecc_scalar_recode_fixed, P-384/P-521 ecc_jpoint_to_affine, noxtls_ecdh_compute_shared_secret_ex, and ECDSA nonce inversion (switched to constant-time Fermat inversion alongside DRBG blinding).",
+          "refs": [
+            "PR #352"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.50-06",
+          "title": "AES-ECB single-block accelerator hook duplicate call and error-path wipe",
+          "description": "Removed duplicate single-block AES-ECB accelerator port-hook invocation and ensured output buffers are zeroed on port error in noxtls_aes_ecb.c.",
+          "refs": [
+            "PR #351"
+          ]
+        }
+      ],
+      "security": [],
+      "security_recommendations": [
+        "On Armv7-M / Armv8-M targets configured with CCR.UNALIGN_TRP=1, set NOXTLS_SHA256_ASM=0 or ensure 4-byte-aligned input buffers.",
+        "Table-based software AES (NOXTLS_AES_CONSTANT_TIME=0) and 4-bit GHASH (NOXTLS_GCM_TABLE_BITS=4) are default in 0.5.50; on systems with shared or attacker-observable data caches, opt in to table-free constant-time software cores (-DNOXTLS_AES_CONSTANT_TIME=1 -DNOXTLS_GCM_TABLE_BITS=0) or enable hardware AES/CLMUL acceleration."
+      ]
+    },
+    {
+      "version": "0.5.0",
+      "date": "2026-12-28",
+      "summary": "NoxTLS 0.5.0 closes 14 of the 15 priority feature gaps against mbedTLS and wolfSSL: TLS 1.2 and DTLS 1.2 PSK suites, application callbacks, client ALPN, deterministic ECDSA, streaming AEAD, RSA-OAEP and PSS certificates, key serialization and complete CSRs, a threading layer, platform TLS ports, DTLS 1.2 Connection ID, a new session model, a unified self-test API with entropy health tests, and a PSA Crypto API frontend. It also adds dedicated secp384r1 arithmetic and fixes about 155 bugs found during the work, each with a regression test.",
+      "changes": [
+        "Added TLS 1.2 and DTLS 1.2 PSK, ECDHE_PSK and DHE_PSK cipher suites (RSA_PSK opt-in) with GCM, CCM, CCM_8 and ChaCha20-Poly1305, the identity hint, client and server PSK callbacks, and a TLS 1.3 PSK lookup callback for servers with several identities (#100). The DHE_PSK and DHE client group size is capped, by default at ffdhe3072 (#293).",
+        "Added certificate verify, CA lookup, SNI certificate selection, ALPN selection and session cache callbacks, plus the client ALPN setter and a negotiated-protocol getter (#101, #171). A verify callback cannot override a revocation or key purpose failure (#255, #274, #275).",
+        "Added RFC 6979 deterministic and hedged ECDSA built on a new HMAC_DRBG (#102).",
+        "Added streaming init, update and final APIs for GCM, CCM and ChaCha20-Poly1305, on by default, with GCM IV and tag length parameters (#103). Added HMAC over SHA-224 and SHA-3, CBC with PKCS#7 padding (opt-in), AES-KWP and CCM* (#103, #104), and a public TLS 1.2 PRF and hash and HMAC clone API (#104).",
+        "Added RSA-OAEP with constant-time decoding, PSS with any salt length, PSS signing over a precomputed digest, RSASSA-PSS in certificates, CRLs and OCSP, and RSA keys up to 8192 bits (#105).",
+        "Added DER and PEM writers for PKCS#8 (including encrypted PKCS#8), SEC1, PKCS#1 and SPKI, standalone public key parsing, PEM bundle loading, CSR extensionRequest and challengePassword attributes, and certificate and CSR signing through the crypto provider or an opaque key (#105, #106). The RFC 6960 OCSP verifier is now a public certs API (#106).",
+        "Added a threading layer (noxtls_threading_set_ops) with locks on all process-global state, and runtime allocator and wall-clock hooks (#107, #110, #111, #238).",
+        "Added platform TLS ports: an esp-tls custom stack, Zephyr SOL_TLS socket offload, lwIP altcp_tls, and coreMQTT and coreHTTP transports for FreeRTOS+TCP and lwIP, with ALPN, PSK, verify modes and resumption (#108).",
+        "Added noxtls_selftest_run with known-answer tests across the algorithms, pairwise consistency tests on key generation, several entropy sources with SP 800-90B repetition count and adaptive proportion tests, and an NV seed (#109, #102).",
+        "Added an opt-in PSA Crypto API 1.2 frontend with keys, policy and multipart AEAD (#109), and runtime provider hooks for the AES block, AES-GCM, SHA-256 and SHA-512 blocks and random numbers (#179).",
+        "Added DTLS 1.2 Connection ID (RFC 9146) (#173).",
+        "Added per-connection TLS 1.2 client sessions, stateless AEAD session tickets with key rotation and key usage limits, session cache callbacks, and TLS 1.2 and DTLS 1.2 connection save and load (noxtls_tls12_context_save and noxtls_tls12_context_load take a uint64_t generation counter against replay) (#171, #172, #174, #292, #296).",
+        "Added the SecP256r1MLKEM768 and SecP384r1MLKEM1024 hybrid groups (#146), read-side pending and peek (#147), and a key log callback for TLS 1.2 and TLS 1.3 that writes the full NSS key log (#119).",
+        "Added dedicated secp384r1 scalar multiplication on 32-bit limbs, with a fixed-base comb table for the generator, coordinate randomization and Arm assembly for the limb arithmetic.",
+        "With NOXTLS_HAVE_TIME=0, certificate verification uses an installed clock when one is set and otherwise reports NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED.",
+        "A required_eku of 0 now means that no extended key usage check is made, matching OpenSSL (#233).",
+        "DES and 3DES CBC now reject a NULL IV.",
+        "NOXTLS_ABI_REVISION is now 9; code built against 0.4.0 headers must be rebuilt.",
+        "Added CI jobs for static memory, no-clock and UTNox configurations (#311), and the configuration matrix job now prints the output of failed tests."
+      ],
+      "fixed": [
+        "Static-memory builds with a record size limit zeroed 16 or 32 KB of a smaller workspace, overwriting the memory after it (#305).",
+        "A verify callback could accept a revoked or wrong-purpose leaf certificate on an untrusted chain (#255).",
+        "One forged datagram could lock a DTLS 1.3 client out of its connection (#239).",
+        "The lwIP altcp_tls receive callback used a pbuf after returning it to lwIP (#236).",
+        "ECDSA signing with an initialized but empty key returned success (#232).",
+        "The X25519MLKEM768 shared secret used the wrong combiner order and did not interoperate with OpenSSL (#137).",
+        "The NV seed written back at boot was predictable (#264).",
+        "CMS EnvelopedData CBC decryption was a padding oracle; AuthEnvelopedData is now the default (#267).",
+        "A saved TLS 1.2 connection could be loaded more than once, reusing GCM nonces (#292).",
+        "The CTR_DRBG self-test ran when CTR_DRBG was compiled out (#228), and TLS 1.2 raw public keys had no way to pin the server key (#220).",
+        "The secp384r1 tests did not build in the minimal_tls_client profile (#335), and the OpenSSL post-handshake authentication interop test raced s_client (#332)."
+      ],
+      "known_issues": [
+        "No PKCS#11 or TPM reference backend for the crypto provider yet.",
+        "No continuous fuzzing job in CI or OSS-Fuzz yet."
+      ],
+      "anomalies": [],
+      "resolved": [
+        {
+          "id": "NOXTLS-RI-0.5.0-01",
+          "title": "Static-memory record size limit overwrote memory",
+          "description": "The record size limit cleared a fixed 16 or 32 KB region in static-memory builds even when the workspace was smaller.",
+          "refs": [
+            "#305"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.0-02",
+          "title": "Verify callback could override revocation and key purpose failures",
+          "description": "A verify callback could accept a revoked or wrong-purpose leaf on an untrusted chain; those failures can no longer be overridden.",
+          "refs": [
+            "#255",
+            "#274",
+            "#275"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.0-03",
+          "title": "DTLS 1.3 client lockout from one forged datagram",
+          "description": "A single forged datagram could leave a DTLS 1.3 client unable to continue its connection.",
+          "refs": [
+            "#239"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.0-04",
+          "title": "CMS EnvelopedData CBC padding oracle",
+          "description": "CBC decryption of CMS EnvelopedData revealed padding errors; AuthEnvelopedData is now the default.",
+          "refs": [
+            "#267"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.0-05",
+          "title": "Saved TLS 1.2 connection could be loaded twice",
+          "description": "Loading the same saved connection twice reused GCM nonces; context save and load now carry a generation counter.",
+          "refs": [
+            "#292"
+          ]
+        },
+        {
+          "id": "NOXTLS-RI-0.5.0-06",
+          "title": "Predictable NV seed",
+          "description": "The NV seed written back at boot did not depend on fresh entropy.",
+          "refs": [
+            "#264"
+          ]
+        }
+      ],
+      "security": [],
+      "security_recommendations": [
+        "Rebuild all code against the 0.5.0 headers (ABI revision 9).",
+        "Use AuthEnvelopedData for new CMS content."
+      ]
+    },
+    {
       "version": "0.4.0",
       "date": "2026-12-20",
-      "summary": "NoxTLS 0.4.0 adds CNSA 2.0 conformance profiles, HQC v5.1.0 code-based key encapsulation (HQC team specification, pending NIST FIPS) with TLS 1.3/DTLS 1.3 support on private-use group codepoints, NoxV AES/ECC hardware port improvements, and resolves all 60 Round 2 deep security audit findings (NX-B01 through NX-B60) across TLS 1.3/DTLS 1.3, TLS 1.2/DTLS 1.2, X.509/ASN.1, PQC & core cryptography, memory allocators, and hardware crypto backends.",
+      "summary": "NoxTLS 0.4.0 adds CNSA 2.0 conformance profiles, experimental HQC v5.1.0 post-quantum key encapsulation, NoxV AES/ECC hardware port improvements, and resolves all 60 Round 2 deep security audit findings (NX-B01 through NX-B60) across TLS 1.3/DTLS 1.3, TLS 1.2/DTLS 1.2, X.509/ASN.1, PQC & core cryptography, memory allocators, and hardware crypto backends.",
       "changes": [
         "Added CNSA 2.0 TLS 1.3 and DTLS 1.3 conformance profiles (strict/prefer modes, ML-DSA-87 certificate chain and revocation policy, firmware verification and rollback protection, pinned NIST ACVP tests).",
-        "Added HQC v5.1.0 KEM (HQC team specification, pending NIST FIPS) and HQC groups in TLS 1.3 and DTLS 1.3 on private-use codepoints 0xFE50-0xFE58, with NULL guards and prior client key-share cleanup on HelloRetryRequest (NX-A25).",
+        "Added experimental HQC v5.1.0 KEM and draft HQC groups in TLS 1.3 and DTLS 1.3, with NULL guards and prior client key-share cleanup on HelloRetryRequest (NX-A25).",
         "NoxV AES single-block encrypt now bounded-waits for idle and rejects denied START with balanced IRQ restore; NoxV P-256 port adds optional noxtls_noxv_ecc_p256_available() hook.",
         "TLS 1.3 / DTLS 1.3 hardening (NX-B01..NX-B16, NX-B22..NX-B23, NX-B43, NX-B45..NX-B46, NX-B48, NX-B58): gated 0-RTT on explicit opt-in and single-use ticket consumption with RFC 8446 empty early_data wire framing; deferred DTLS 1.3 CID promotion until after AEAD auth; enforced DTLS 1.3 encrypted-flight anti-amplification, 48-bit sequence and AEAD confidentiality limits, strict epoch validation, and rejection of inner APPLICATION_DATA during handshake; hardened epoch-0 replay/ACK handling, plaintext alerts, coalesced record boundaries, mTLS EKU enforcement, CNSA 2.0 strict negotiation, and unified/auto wrapper state.",
         "TLS 1.2 / DTLS 1.2 hardening (NX-B13, NX-B17..NX-B21, NX-B47..NX-B48, NX-B57): fixed inverted CCS guard, client session-resume error handling, cross-SNI ticket binding, and full RFC 6960 DER OCSP response/signature/CertID/freshness verification; rejected unsolicited extensions, enlarged ClientHello extension handling, blocked unsigned DHE/ECDHE fallback, and enforced mTLS EKU.",
@@ -35,29 +234,9 @@
           "title": "Round 2 TLS 1.3, DTLS 1.3, record layer, and unified wrapper security hardening",
           "description": "Resolved 0-RTT replay/wire format, DTLS 1.3 CID promotion, anti-amplification, sequence/AEAD confidentiality limits, epoch/ACK/replay poisoning, plaintext alert/coalescing/NST/HRR invariants, CNSA 2.0 strict negotiation, and mTLS EKU enforcement.",
           "refs": [
-            "NX-B01",
-            "NX-B02",
-            "NX-B03",
-            "NX-B04",
-            "NX-B05",
-            "NX-B06",
-            "NX-B07",
-            "NX-B08",
-            "NX-B09",
-            "NX-B10",
-            "NX-B11",
-            "NX-B12",
-            "NX-B13",
-            "NX-B14",
-            "NX-B15",
-            "NX-B16",
-            "NX-B22",
-            "NX-B23",
-            "NX-B43",
-            "NX-B45",
-            "NX-B46",
-            "NX-B48",
-            "NX-B58"
+            "NX-B01", "NX-B02", "NX-B03", "NX-B04", "NX-B05", "NX-B06", "NX-B07", "NX-B08",
+            "NX-B09", "NX-B10", "NX-B11", "NX-B12", "NX-B13", "NX-B14", "NX-B15", "NX-B16",
+            "NX-B22", "NX-B23", "NX-B43", "NX-B45", "NX-B46", "NX-B48", "NX-B58"
           ]
         },
         {
@@ -65,15 +244,7 @@
           "title": "Round 2 TLS 1.2, DTLS 1.2, and RFC 6960 OCSP stapling hardening",
           "description": "Fixed inverted CCS pre-Finished guard, client resume error handling, cross-SNI session ticket isolation, full RFC 6960 OCSP stapling verification, extension/SKE strictness, and mTLS EKU enforcement.",
           "refs": [
-            "NX-B13",
-            "NX-B17",
-            "NX-B18",
-            "NX-B19",
-            "NX-B20",
-            "NX-B21",
-            "NX-B47",
-            "NX-B48",
-            "NX-B57"
+            "NX-B13", "NX-B17", "NX-B18", "NX-B19", "NX-B20", "NX-B21", "NX-B47", "NX-B48", "NX-B57"
           ]
         },
         {
@@ -81,16 +252,7 @@
           "title": "Round 2 X.509, ASN.1, Base64, and certificate writer hardening",
           "description": "Hardened ASN.1 length/error handling, CRL serial comparison, chain path building, RSA key bounds, Name Constraints, Base64 bounds, and DER encoding strictness in x509_write.",
           "refs": [
-            "NX-B28",
-            "NX-B29",
-            "NX-B30",
-            "NX-B31",
-            "NX-B32",
-            "NX-B33",
-            "NX-B51",
-            "NX-B52",
-            "NX-B53",
-            "NX-B59"
+            "NX-B28", "NX-B29", "NX-B30", "NX-B31", "NX-B32", "NX-B33", "NX-B51", "NX-B52", "NX-B53", "NX-B59"
           ]
         },
         {
@@ -98,16 +260,7 @@
           "title": "Round 2 PQC, core cryptography, DRBG, and static allocator hardening",
           "description": "Implemented constant-time Falcon/P-256/HQC/ML-DSA/GHASH paths, 40-round randomized RSA Miller-Rabin, XMSS BDS k bounds, Ed25519/Ed448 small-order rejection, and static allocator bounds/locking.",
           "refs": [
-            "NX-B24",
-            "NX-B25",
-            "NX-B26",
-            "NX-B27",
-            "NX-B44",
-            "NX-B49",
-            "NX-B50",
-            "NX-B55",
-            "NX-B56",
-            "NX-B58"
+            "NX-B24", "NX-B25", "NX-B26", "NX-B27", "NX-B44", "NX-B49", "NX-B50", "NX-B55", "NX-B56", "NX-B58"
           ]
         },
         {
@@ -115,29 +268,19 @@
           "title": "Round 2 hardware crypto backend and platform port hardening",
           "description": "Hardened EFR32xG2x SEMAILBOX/DPA, nRF54x DMA, STM32 F4/H7/U5 locking and TrustZone NS checks, ESP32 ECC cache sync, CC312 fault handling, ATECC608 ECDH/slot cleanup, and NoxV key wiping.",
           "refs": [
-            "NX-B34",
-            "NX-B35",
-            "NX-B36",
-            "NX-B37",
-            "NX-B38",
-            "NX-B39",
-            "NX-B40",
-            "NX-B41",
-            "NX-B42",
-            "NX-B54",
-            "NX-B60"
+            "NX-B34", "NX-B35", "NX-B36", "NX-B37", "NX-B38", "NX-B39", "NX-B40", "NX-B41", "NX-B42", "NX-B54", "NX-B60"
           ]
         }
       ],
       "security": [],
       "security_recommendations": [
-        "For CNSA 2.0 deployments, select the NOXTLS_TLS13_CNSA2_STRICT mode with noxtls_tls_connection_set_cnsa2_mode()."
+        "Enable NOXTLS_TLS13_CNSA2_STRICT for CNSA 2.0 deployments."
       ]
     },
     {
-      "version": "0.3.91",
+      "version": "0.3.90",
       "date": "2026-12-17",
-      "summary": "NoxTLS 0.3.91 resolves security findings from the December 2026 security audit across X.509/ASN.1, TLS 1.3/DTLS 1.3, TLS 1.2, static region memory, nRF54 CRACEN, and integrates the hardened ATECC608, STM32WB55, and ESP32-S31 hardware backends.",
+      "summary": "NoxTLS 0.3.90 resolves all core-stack security findings from the December 2026 Gemini 4 Neon security audit (NX-A01 through NX-A08, NX-A13 through NX-A21, and NX-A26) across X.509/ASN.1, TLS 1.3/DTLS 1.3, TLS 1.2, static region memory, and nRF54 CRACEN.",
       "changes": [
         "X.509 Name Constraints now trim and align Subject CN checks with hostname matching and reject wildcard dNSName entries that intersect excludedSubtrees.",
         "X.509 path validation enforces intermediate CA Extended Key Usage chaining, strict inner/outer signatureAlgorithm matching, zero unused-bits on signature/SPKI BIT STRINGs, exact ML-DSA SPKI OID matching, strict SAN and TBSCertificate DER boundaries, RFC 5280 calendar/timezone/pre-1970 time validation, and full chain constraints in noxtls_x509_certificate_chain_verify().",
@@ -154,7 +297,7 @@
       "anomalies": [],
       "resolved": [
         {
-          "id": "NOXTLS-RI-0.3.91-01",
+          "id": "NOXTLS-RI-0.3.90-01",
           "title": "X.509 Name Constraints, EKU chaining, CRL dispatch, strict DER and time parsing",
           "description": "Closed CN whitespace/charset and excluded-wildcard Name Constraints bypasses, added intermediate CA EKU chaining, fixed CRL PQC/EdDSA verification dispatch, enforced inner/outer signatureAlgorithm equality and BIT STRING unused-bit checks, hardened SAN/SPKI/TBS parsing and exact ML-DSA OID matching, fixed ASN.1 time parsing, enforced chain constraints in noxtls_x509_certificate_chain_verify(), and enlarged ECDSA sign DER stack buffers.",
           "refs": [
@@ -172,7 +315,7 @@
           ]
         },
         {
-          "id": "NOXTLS-RI-0.3.91-02",
+          "id": "NOXTLS-RI-0.3.90-02",
           "title": "TLS 1.3 / DTLS 1.3 0-RTT key separation, EOED ordering, ServerHello/HRR validation, and TLS 1.2 downgrade/SKE binding",
           "description": "Enforced strict 0-RTT early-key vs handshake-key separation and bounded rejected-0-RTT skipping, corrected client EndOfEarlyData order and early-key encryption, enforced ServerHello/HRR invariants and DTLS 1.3 single-HRR limit, hardened TLS 1.3 error state and Finished key wiping, and added TLS 1.2 downgrade sentinel and SKE cipher-suite auth binding.",
           "refs": [
@@ -184,7 +327,7 @@
           ]
         },
         {
-          "id": "NOXTLS-RI-0.3.91-03",
+          "id": "NOXTLS-RI-0.3.90-03",
           "title": "Static region allocator overflow and nRF54 CRACEN split-ownership synchronization",
           "description": "Eliminated 32-bit alignment wraparound in static region alloc/realloc and fixed nRF54 CRACEN IRQ-safe lock state updates, pre-powerdown event clearing, and legacy release safety.",
           "refs": [
@@ -195,16 +338,16 @@
       ],
       "security": [
         {
-          "id": "NOXTLS-SA-0.3.91-01",
+          "id": "NOXTLS-SA-0.3.90-01",
           "severity": "high",
-          "title": "December 2026 security audit remediation",
-          "description": "Remediated all core-stack and hardware backend security findings (NX-A01..NX-A24, NX-A26) with regression test coverage.",
-          "affected_versions": "< 0.3.91",
+          "title": "December 2026 Gemini 4 Neon security audit remediation",
+          "description": "Remediated all 17 core-stack security findings (8 High, 6 Medium, 3 Low) on rc_0.3.90 with regression test coverage.",
+          "affected_versions": "< 0.3.90",
           "cve": null
         }
       ],
       "security_recommendations": [
-        "Upgrade deployments from 0.3.50/0.3.51/rc_0.3.80 to 0.3.91.",
+        "Upgrade deployments from 0.3.50/0.3.51/rc_0.3.80 to 0.3.90.",
         "Use noxtls_x509_verify_server_cert_trust*() / noxtls_x509_verify_client_cert_trust*() against configured trust anchors when authenticating peer chains."
       ]
     },

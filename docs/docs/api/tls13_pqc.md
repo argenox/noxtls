@@ -36,9 +36,7 @@ Defined in `noxtls_tls_common.h`:
 - `TLS_NAMED_GROUP_X25519_MLKEM768` (`0x11EC`, with `0xFE41` as the legacy ID)
 - `TLS_NAMED_GROUP_X25519_MLKEM1024` (`0xFE42`)
 
-Pure ML-KEM groups provide PQ KEM-only key exchange. Hybrid groups combine X25519 and ML-KEM key material.
-
-With `NOXTLS_CFG_FEATURE_HQC=ON`, private-use HQC groups are also defined: `TLS_NAMED_GROUP_HQCKEM128` (`0xFE50`), `TLS_NAMED_GROUP_HQCKEM192` (`0xFE51`), `TLS_NAMED_GROUP_HQCKEM256` (`0xFE52`) and the hybrids `TLS_NAMED_GROUP_HQCKEM192X25519` (`0xFE53`) through `TLS_NAMED_GROUP_HQCKEM256MLKEM1024X448` (`0xFE58`). An HQC group is used only when both peers require it with [noxtls_tls13_set_hqc_group](./tls13.md#noxtls_tls13_set_hqc_group). See [HQC](./hqc.md).
+Pure ML-KEM groups provide PQ KEM-only key exchange; hybrid groups combine X25519 and ML-KEM key material.
 
 ## Signature schemes
 
@@ -51,9 +49,8 @@ Defined in `noxtls_tls_common.h`:
 - `TLS_SIGSCHEME_RSA_PSS_SHA256_MLDSA65` (`0xFEB1`)
 - `TLS_SIGSCHEME_RSA_PSS_SHA384_MLDSA87` (`0xFEB2`)
 - `TLS_SIGSCHEME_SLHDSA_SHA2_128S` (`0xFEC0`) through `TLS_SIGSCHEME_SLHDSA_SHAKE_256F` (`0xFECB`)
-- `TLS_SIGSCHEME_FALCON512` (`0xFECC`), `TLS_SIGSCHEME_FALCON1024` (`0xFECD`)
 
-The standalone ML-KEM and pure ML-DSA code points come from the [IANA TLS registry](https://www.iana.org/assignments/tls-parameters). The listed RSA composites, SLH-DSA and Falcon values are experimental private-use code points.
+The standalone ML-KEM and pure ML-DSA code points come from the [IANA TLS registry](https://www.iana.org/assignments/tls-parameters). The listed RSA composites and SLH-DSA values are experimental private-use code points.
 
 When upgrading a deployment that used the prototype standalone ML-KEM or pure ML-DSA code points, upgrade both endpoints together. Those older peers use different wire identifiers for the same algorithms.
 
@@ -100,26 +97,6 @@ noxtls_return_t tls13_set_client_cert_slhdsa(tls13_context_t *ctx,
                                              const uint8_t *private_key);
 ```
 
-Falcon (`NOXTLS_CFG_FEATURE_FALCON=ON`) has the same pair with `noxtls_falcon_param_t`: `noxtls_tls13_set_server_private_falcon()` and `tls13_set_client_cert_falcon()`.
-
-All of these copy the private key into the handshake state and return `NOXTLS_RETURN_SUCCESS`, `NOXTLS_RETURN_NULL`, `NOXTLS_RETURN_INVALID_PARAM`, `NOXTLS_RETURN_NOT_INITIALIZED` or `NOXTLS_RETURN_NOT_SUPPORTED`. The client forms also copy the DER certificate and can return `NOXTLS_RETURN_FAILED` when that copy cannot be allocated.
-
-### Restricting the client to post-quantum groups
-
-By default the client offers its built-in group list. To offer only chosen groups, pass a list. The array is borrowed until the context is freed.
-
-```c
-/* Fragment: ctx is an initialized TLS 1.3 client context, before connect. */
-static const uint16_t pq_groups[] = {
-    TLS_NAMED_GROUP_X25519_MLKEM768,
-    TLS_NAMED_GROUP_MLKEM1024
-};
-noxtls_tls13_set_client_supported_groups(&ctx, pq_groups,
-                                         (uint32_t)(sizeof(pq_groups) / sizeof(pq_groups[0])));
-```
-
-After the handshake, `ctx.selected_kex_group` holds the negotiated group and `ctx.selected_kex_is_hybrid` is 1 for a hybrid.
-
 ## Behavior overview
 
 1. Client advertises supported groups and signature schemes.
@@ -133,9 +110,9 @@ After the handshake, `ctx.selected_kex_group` holds the negotiated group and `ct
 - Run unit and conformance tests from PQ-enabled test builds (`ctest --output-on-failure`).
 - Select `NOXTLS_PROFILE=cnsa2_tls13` for the strict CNSA 2.0 TLS profile. The full official ML-KEM-1024 and ML-DSA-87 vector suites require `NOXTLS_CFG_PQC_STRICT_OFFICIAL_VECTORS=ON` and a local verified vector corpus.
 
-## See also
+See also:
 
-- [ML-KEM](./mlkem.md)
-- [ML-DSA](./mldsa.md)
-- [TLS 1.3 API](./tls13.md)
-- [Build Configuration Checks](./build_config.md)
+- [ML-KEM](/docs/api/mlkem)
+- [ML-DSA](/docs/api/mldsa)
+- [TLS 1.3 API](/docs/api/tls13)
+- [Build Configuration Checks](/docs/api/build_config)

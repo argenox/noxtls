@@ -43,6 +43,8 @@ static uint8_t g_msg[MLDSA_TEST_MAX_MESSAGE_LEN];
 static uint8_t g_ctx[256];
 static uint8_t g_rnd[32];
 static uint32_t g_ws_words[(NOXTLS_MLDSA_MAX_WORKSPACE_LEN / 4U) + 1U];
+/* Signing workspace with the matrix and mask cache, plus a guard word. */
+static uint32_t g_ws_cache_words[(NOXTLS_MLDSA_MAX_SIGN_CACHE_WORKSPACE_LEN / 4U) + 1U];
 
 static const noxtls_mldsa_param_t g_params[3] = { NOXTLS_MLDSA_44, NOXTLS_MLDSA_65, NOXTLS_MLDSA_87 };
 
@@ -102,6 +104,18 @@ static void test_sizes(void)
     PQ_CHECK(noxtls_mldsa_workspace_len(NOXTLS_MLDSA_65) == 9216U, "ws len 65");
     PQ_CHECK(noxtls_mldsa_workspace_len(NOXTLS_MLDSA_87) == NOXTLS_MLDSA_MAX_WORKSPACE_LEN, "ws len 87");
     PQ_CHECK(noxtls_mldsa_workspace_len(NOXTLS_MLDSA_NONE) == 0U, "ws len none");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_44, 0U) == 7168U, "sign ws len 44 level 0");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_44, 1U) == 27648U, "sign ws len 44 level 1");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_44, 2U) == 39936U, "sign ws len 44 level 2");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_65, 1U) == 45056U, "sign ws len 65 level 1");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_65, 2U) == 62464U, "sign ws len 65 level 2");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_87, 0U) == NOXTLS_MLDSA_MAX_WORKSPACE_LEN,
+             "sign ws len 87 level 0");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_87, 1U) == 75776U, "sign ws len 87 level 1");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_87, 2U) == NOXTLS_MLDSA_MAX_SIGN_CACHE_WORKSPACE_LEN,
+             "sign ws len 87 level 2");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_87, 3U) == 0U, "sign ws len level 3");
+    PQ_CHECK(noxtls_mldsa_sign_workspace_len(NOXTLS_MLDSA_NONE, 1U) == 0U, "sign ws len none");
 }
 
 static void test_keygen_kat(void)
@@ -486,6 +500,65 @@ static void test_roundtrip_and_negative(noxtls_mldsa_param_t p)
     (void)sk_len;
 }
 
+/**
+ * @brief Signing with a cache gives the signature of the low-memory path.
+ *
+ * Deterministic signing of several messages (so that different numbers of rejection rounds
+ * occur) with the minimum workspace and with the workspaces of cache levels 1 and 2, and with
+ * each of those one word short (which selects the level below); the cache workspace must come
+ * back all zero and its guard word untouched.
+ *
+ * @param[in] p Parameter set.
+ */
+static void test_sign_cache(noxtls_mldsa_param_t p)
+{
+    const uint32_t ws_min = noxtls_mldsa_workspace_len(p);
+    const uint32_t sig_len_exp = noxtls_mldsa_signature_len(p);
+    uint8_t zero_rnd[32] = { 0U };
+    uint32_t m = 0U;
+    uint32_t w = 0U;
+    uint32_t level = 0U;
+
+    pq_test_rng_seed_label("mldsa-cache-keygen", (uint32_t)p);
+    PQ_CHECK_RC(noxtls_mldsa_keygen(p, g_pk, g_sk), NOXTLS_RETURN_SUCCESS, "cache: keygen");
+    for(m = 0U; m < 12U; m += 1U) {
+        uint32_t len_a = sizeof(g_sig);
+        noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+        g_msg[0] = (uint8_t)m;
+        g_msg[1] = (uint8_t)p;
+        rc = noxtls_mldsa_sign_ex(p, g_sk, g_msg, 64U + m, NULL, 0U, zero_rnd, g_sig, &len_a, g_ws_words, ws_min);
+        PQ_CHECK_RC(rc, NOXTLS_RETURN_SUCCESS, "cache: sign, minimum workspace");
+        PQ_CHECK(len_a == sig_len_exp, "cache: signature length, minimum workspace");
+        for(level = 1U; level <= 2U; level += 1U) {
+            const uint32_t ws_cache = noxtls_mldsa_sign_workspace_len(p, level);
+            uint32_t len_b = sizeof(g_sig2);
+            uint32_t dirty = 0U;
+
+            g_ws_cache_words[ws_cache / 4U] = 0xA5A5A5A5U;
+            rc = noxtls_mldsa_sign_ex(p, g_sk, g_msg, 64U + m, NULL, 0U, zero_rnd, g_sig2, &len_b,
+                                      g_ws_cache_words, ws_cache);
+            PQ_CHECK_RC(rc, NOXTLS_RETURN_SUCCESS, "cache: sign, cache workspace");
+            PQ_CHECK(len_b == sig_len_exp, "cache: signature length");
+            PQ_CHECK_MEM(g_sig2, g_sig, sig_len_exp, "cache: same signature as the low-memory path");
+            for(w = 0U; w < (ws_cache / 4U); w += 1U) {
+                dirty |= g_ws_cache_words[w];
+            }
+            PQ_CHECK(dirty == 0U, "cache: workspace wiped");
+            PQ_CHECK(g_ws_cache_words[ws_cache / 4U] == 0xA5A5A5A5U, "cache: guard word intact");
+            rc = noxtls_mldsa_verify_ex(p, g_pk, g_msg, 64U + m, NULL, 0U, g_sig2, len_b, g_ws_words, ws_min);
+            PQ_CHECK_RC(rc, NOXTLS_RETURN_SUCCESS, "cache: signature verifies");
+            /* One word short of this level: the level below, same signature. */
+            len_b = sizeof(g_sig2);
+            rc = noxtls_mldsa_sign_ex(p, g_sk, g_msg, 64U + m, NULL, 0U, zero_rnd, g_sig2, &len_b,
+                                      g_ws_cache_words, ws_cache - 4U);
+            PQ_CHECK_RC(rc, NOXTLS_RETURN_SUCCESS, "cache: sign, workspace below the level size");
+            PQ_CHECK_MEM(g_sig2, g_sig, sig_len_exp, "cache: same signature below the level size");
+        }
+    }
+    pq_test_rng_restore();
+}
+
 int noxtls_pq_test_mldsa(void)
 {
     uint32_t i = 0U;
@@ -497,6 +570,7 @@ int noxtls_pq_test_mldsa(void)
     test_sigver_kat();
     for(i = 0U; i < 3U; i += 1U) {
         test_roundtrip_and_negative(g_params[i]);
+        test_sign_cache(g_params[i]);
     }
     return pq_test_end("ML-DSA (FIPS 204)");
 }

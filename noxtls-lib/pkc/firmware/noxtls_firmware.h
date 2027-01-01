@@ -1,10 +1,27 @@
-/****************************************************************************
- * CNSA 2.0 firmware manifest verification and boot authorization.
- *
- * The API deliberately covers verification only. Firmware key provisioning,
- * update staging, monotonic storage and transfer of control are platform
- * responsibilities; see applications/firmware_secure_boot/README.md.
- ****************************************************************************/
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
+*
+* This file is part of the NoxTLS Library.
+*
+* Licensed under the GNU General Public License v2.0 or later,
+* or alternatively under a commercial license from
+* Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+*
+* File:    noxtls_firmware.h
+* Summary: CNSA 2.0 firmware manifest verification and boot authorization.
+*
+* The API deliberately covers verification only. Firmware key provisioning,
+* update staging, monotonic storage and transfer of control are platform
+* responsibilities; see applications/firmware_secure_boot/README.md.
+*
+*****************************************************************************/
 
 #ifndef NOXTLS_FIRMWARE_H_
 #define NOXTLS_FIRMWARE_H_
@@ -70,53 +87,35 @@ typedef noxtls_return_t (*noxtls_firmware_svn_compare_advance_fn)(void *user,
                                                                  uint64_t desired_floor);
 
 /**
- * @brief Encode a manifest into its fixed, big-endian 112-byte canonical signed form.
- *
- * @details The encoded bytes are what the firmware signature covers. The layout is a wire format,
- * not a C structure dump.
- * @param[in] manifest Manifest to encode. image_length must be non-zero and product_id and
- *            component_id must not be all zero.
- * @param[out] wire Receives NOXTLS_FW_MANIFEST_LEN (112) bytes. Caller-allocated.
- * @param[in] wire_cap Capacity of wire in bytes, at least NOXTLS_FW_MANIFEST_LEN.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_INVALID_PARAM if wire_cap is too small or the manifest has a zero image
- *         length or an all-zero identifier.
+ * @brief Encode the fixed, big-endian 112-byte canonical signed manifest.
+ * @param manifest Manifest input.
+ * @param wire Wire parameter.
+ * @param wire_cap Wire cap in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_manifest_encode(const noxtls_firmware_manifest_t *manifest,
                                                 uint8_t *wire,
                                                 uint32_t wire_cap);
 
 /**
- * @brief Decode exactly one canonical signed manifest.
- *
- * @details Rejects a wrong domain tag, an unknown format version and non-zero reserved bytes.
- * Decoding does not authenticate anything: pass the result to noxtls_firmware_verify_init().
- * @param[out] manifest Receives the decoded fields. Caller-allocated.
- * @param[in] wire Encoded manifest.
- * @param[in] wire_len Length of wire in bytes. Must equal NOXTLS_FW_MANIFEST_LEN (112).
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_INVALID_PARAM for a wrong length. NOXTLS_RETURN_BAD_DATA for a malformed
- *         manifest.
+ * @brief Decode exactly one canonical signed manifest; reject tags/reserved bytes.
+ * @param manifest Manifest parameter.
+ * @param wire Wire input.
+ * @param wire_len Wire len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_manifest_decode(noxtls_firmware_manifest_t *manifest,
                                                 const uint8_t *wire,
                                                 uint32_t wire_len);
 
 /**
- * @brief Check a manifest against the local CNSA firmware allow-list before expensive verification.
- *
- * @details Accepts NOXTLS_FW_ALG_ML_DSA_87, and bare (single-tree) NOXTLS_FW_ALG_LMS and
- * NOXTLS_FW_ALG_XMSS with SP 800-208 parameter sets, each only when the matching algorithm is
- * enabled in the build. Key and signature sizes must match the parameter set exactly. HSS,
- * XMSS-MT and SLH-DSA are rejected.
- * @param[in] manifest Decoded manifest.
- * @param[in] public_key Trusted verification key in the encoding of the algorithm.
- * @param[in] public_key_len Length of public_key in bytes.
- * @param[in] signature_len Length of the manifest signature in bytes.
- * @return NOXTLS_RETURN_SUCCESS if the package is acceptable. NOXTLS_RETURN_NULL for NULL
- *         pointers. NOXTLS_RETURN_INVALID_PARAM for a zero image length, signature length or key
- *         length. NOXTLS_RETURN_NOT_SUPPORTED for an algorithm, parameter set or size outside the
- *         policy or not built in.
+ * @brief Check the local CNSA firmware allow-list and key/signature sizes before
+ * doing expensive verification.  Bare LMS and single-tree XMSS only.
+ * @param manifest Manifest input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *manifest,
                                              const uint8_t *public_key,
@@ -124,28 +123,21 @@ noxtls_return_t noxtls_firmware_policy_check(const noxtls_firmware_manifest_t *m
                                              uint32_t signature_len);
 
 /**
- * @brief Verify the manifest signature and start streaming verification of the image.
- *
- * @details Compares the manifest identities with the expected ones, runs
- * noxtls_firmware_policy_check(), verifies the signature over the canonical manifest encoding,
- * and starts the SHA-384 computation of the image. On success the context state is
- * NOXTLS_FW_STATE_RECEIVING. On any failure it is NOXTLS_FW_STATE_FAILED.
- * @param[out] ctx Verification context. Caller-allocated. Any previous content is overwritten.
- * @param[in] manifest Decoded manifest. Copied into the context.
- * @param[in] expected_product_id Product identity from trusted platform configuration,
- *            NOXTLS_FW_ID_LEN (16) bytes. Must not come from the package.
- * @param[in] expected_component_id Component identity from trusted platform configuration,
- *            NOXTLS_FW_ID_LEN (16) bytes.
- * @param[in] public_key Trusted verification key. Not retained.
- * @param[in] public_key_len Length of public_key in bytes.
- * @param[in] signature Signature over the 112-byte canonical manifest. Not retained.
- * @param[in] signature_len Length of signature in bytes.
- * @param[in] mldsa_workspace Scratch memory for ML-DSA-87: NOXTLS_FW_MLDSA_WORKSPACE_LEN (11264)
- *            bytes, 4-byte aligned, caller-owned. May be NULL for LMS and XMSS.
- * @param[in] mldsa_workspace_len Size of mldsa_workspace in bytes.
- * @return NOXTLS_RETURN_SUCCESS if the manifest is authentic and acceptable. NOXTLS_RETURN_NULL
- *         for NULL pointers. NOXTLS_RETURN_FAILED for an identity mismatch or an invalid
- *         signature. Otherwise the encode, policy or signature verification error.
+ * @brief Verify the manifest signature and begin streaming the image. `expected_*`
+ * are immutable platform identities, not values taken from the package.
+ * ML-DSA-87 requires a caller workspace of NOXTLS_FW_MLDSA_WORKSPACE_LEN
+ * bytes (4-byte aligned); other supported algorithms need no workspace.
+ * @param ctx Operation context.
+ * @param manifest Manifest input.
+ * @param expected_product_id Expected product id input.
+ * @param expected_component_id Expected component id input.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param mldsa_workspace ML-DSA workspace parameter.
+ * @param mldsa_workspace_len ML-DSA workspace len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_verify_init(noxtls_firmware_verify_ctx_t *ctx,
                                             const noxtls_firmware_manifest_t *manifest,
@@ -159,50 +151,32 @@ noxtls_return_t noxtls_firmware_verify_init(noxtls_firmware_verify_ctx_t *ctx,
                                             uint32_t mldsa_workspace_len);
 
 /**
- * @brief Feed the next image bytes, in order, to the image digest.
- *
- * @details The image can be read directly from staging flash in chunks of any size. Feeding more
- * bytes than manifest.image_length fails and moves the context to NOXTLS_FW_STATE_FAILED.
- * @param[in,out] ctx Context in state NOXTLS_FW_STATE_RECEIVING.
- * @param[in] data Image bytes. May be NULL only if data_len is 0.
- * @param[in] data_len Number of bytes. 0 is allowed and does nothing.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL or data is NULL with
- *         a non-zero length. NOXTLS_RETURN_FAILED if the context is not receiving.
- *         NOXTLS_RETURN_INVALID_PARAM if the image would exceed the manifest length. Otherwise
- *         the hash error.
+ * @brief Feed image bytes in order. The image may be read directly from staging flash.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_verify_update(noxtls_firmware_verify_ctx_t *ctx,
                                               const uint8_t *data,
                                               uint32_t data_len);
 
 /**
- * @brief Finish the image digest and compare it with the manifest in constant time.
- *
- * @details Success means only that the image is authentic (state NOXTLS_FW_STATE_IMAGE_VERIFIED).
- * Call noxtls_firmware_authorize_boot() before booting it.
- * @param[in,out] ctx Context that has received the whole image.
- * @return NOXTLS_RETURN_SUCCESS if the image matches. NOXTLS_RETURN_NULL if ctx is NULL.
- *         NOXTLS_RETURN_BAD_DATA if fewer bytes than manifest.image_length were fed.
- *         NOXTLS_RETURN_FAILED if the context is not receiving or the digest does not match.
+ * @brief Finish SHA-384 verification; successful return only means image verified.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_verify_finish(noxtls_firmware_verify_ctx_t *ctx);
 
 /**
- * @brief Enforce the anti-rollback floor and atomically advance it to the image security version.
- *
- * @details Reads the secure monotonic floor, rejects a manifest whose security_version is below
- * it, then asks the platform to compare-and-advance the floor to security_version. An equal
- * version is allowed so the active image can reboot. Boot only after this function returns
- * NOXTLS_RETURN_SUCCESS (state NOXTLS_FW_STATE_BOOT_AUTHORIZED).
- * @param[in,out] ctx Context in state NOXTLS_FW_STATE_IMAGE_VERIFIED.
- * @param[in] read_floor Callback that returns the durable floor. Must not be NULL.
- * @param[in] compare_advance Callback that atomically checks the stored value still equals
- *            expected_floor and durably commits desired_floor. It must return success only after
- *            the commit is durable. Must not be NULL.
- * @param[in] counter_user Opaque pointer passed to both callbacks. May be NULL.
- * @return NOXTLS_RETURN_SUCCESS if boot is authorized. NOXTLS_RETURN_NULL for NULL ctx or
- *         callbacks. NOXTLS_RETURN_FAILED if the image is not verified or its security version is
- *         below the floor. Otherwise the callback error.
+ * @brief Require a secure rollback floor and atomically compare-and-advance it only
+ * after manifest signature and image digest verification. Boot only after
+ * success. Equal SVN is allowed for rebooting the already-active image.
+ * @param ctx Operation context.
+ * @param read_floor Read floor parameter.
+ * @param compare_advance Compare advance parameter.
+ * @param counter_user Counter user parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_firmware_authorize_boot(noxtls_firmware_verify_ctx_t *ctx,
                                                noxtls_firmware_svn_read_fn read_floor,
@@ -210,9 +184,8 @@ noxtls_return_t noxtls_firmware_authorize_boot(noxtls_firmware_verify_ctx_t *ctx
                                                void *counter_user);
 
 /**
- * @brief Wipe a verification context after use.
- *
- * @param[in,out] ctx Context to wipe. May be NULL.
+ * @brief Wipe verifier state after use.
+ * @param ctx Operation context.
  */
 void noxtls_firmware_verify_clear(noxtls_firmware_verify_ctx_t *ctx);
 

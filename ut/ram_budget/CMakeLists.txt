@@ -3,12 +3,13 @@
 # structure sizes, checked against NOXTLS_RAM_BUDGET_<metric> cache variables.
 #
 # Defaults are the values measured on the default host configuration (x86_64,
-# clang/MinGW, default noxtls_config.h, NOXTLS_TLS_MAX_RECORD_SIZE 16384) plus ~10%.
+# gcc 16/MinGW, default noxtls_config.h, NOXTLS_TLS_MAX_RECORD_SIZE 16384) plus 10% rounded up.
 # Tighten them as RAM reductions land; set a budget to 0 to stop checking it, or
 # -DNOXTLS_RAM_BUDGET_ENFORCE=OFF to only report.
 #
 # The budgets are calibrated for the default feature set only. When the build enables
-# non-default features that change the measured structures (PQ algorithms), disables a
+# non-default features that change the measured structures (PQ algorithms) or the measured
+# handshake work (the pairwise consistency test of every generated key), disables a
 # default protocol, or passes -DNOXTLS_* overrides in CMAKE_C_FLAGS (e.g. a different
 # NOXTLS_TLS_MAX_RECORD_SIZE), the test runs report-only (every budget 0, the table is
 # still printed). -DNOXTLS_RAM_BUDGET_ENFORCE_ANY_CONFIG=ON enforces the default
@@ -21,7 +22,8 @@ option(NOXTLS_RAM_BUDGET_ENFORCE_ANY_CONFIG
 set(_noxtls_ram_budget_nondefault "")
 foreach(_opt NOXTLS_CFG_FEATURE_ML_KEM NOXTLS_CFG_FEATURE_ML_DSA NOXTLS_CFG_FEATURE_FALCON
              NOXTLS_CFG_FEATURE_SLH_DSA NOXTLS_CFG_FEATURE_LMS_HSS NOXTLS_CFG_FEATURE_XMSS
-             NOXTLS_CFG_FEATURE_TLS10 NOXTLS_CFG_FEATURE_TLS11)
+             NOXTLS_CFG_FEATURE_TLS10 NOXTLS_CFG_FEATURE_TLS11
+             NOXTLS_CFG_FEATURE_KEYGEN_PCT)
     if(${_opt})
         list(APPEND _noxtls_ram_budget_nondefault "${_opt}=ON")
     endif()
@@ -43,35 +45,35 @@ endif()
 
 # metric;default-budget pairs (bytes, or allocation counts for *_ALLOCS).
 set(_noxtls_ram_budget_defaults
-    SIZEOF_TLS13_CONTEXT 3309
-    SIZEOF_TLS12_CONTEXT 3028
-    SIZEOF_TLS_CONNECTION 3800
-    SIZEOF_X509_CERTIFICATE 282
-    TRUST_STORE_1_ANCHOR 805
-    TLS13_CLIENT_INIT_LIVE 12963
-    TLS13_CLIENT_HS_PEAK 35975
+    SIZEOF_TLS13_CONTEXT 3591
+    SIZEOF_TLS12_CONTEXT 3292
+    SIZEOF_TLS_CONNECTION 4048
+    SIZEOF_X509_CERTIFICATE 291
+    TRUST_STORE_1_ANCHOR 813
+    TLS13_CLIENT_INIT_LIVE 13086
+    TLS13_CLIENT_HS_PEAK 40472
     TLS13_CLIENT_HS_ALLOCS 58
-    TLS13_CLIENT_STEADY 18719
-    TLS13_CLIENT_DATA_PEAK 36760
-    TLS13_SERVER_INIT_LIVE 12963
-    TLS13_SERVER_HS_PEAK 33806
-    TLS13_SERVER_HS_ALLOCS 38
-    TLS13_SERVER_STEADY 18125
-    TLS13_SERVER_DATA_PEAK 36166
-    TLS13_TOTAL_POOL_PEAK 59726
+    TLS13_CLIENT_STEADY 18737
+    TLS13_CLIENT_DATA_PEAK 36778
+    TLS13_SERVER_INIT_LIVE 13086
+    TLS13_SERVER_HS_PEAK 33951
+    TLS13_SERVER_HS_ALLOCS 40
+    TLS13_SERVER_STEADY 18143
+    TLS13_SERVER_DATA_PEAK 36184
+    TLS13_TOTAL_POOL_PEAK 59840
     TLS12_CLIENT_INIT_LIVE 9012
-    TLS12_CLIENT_HS_PEAK 32037
+    TLS12_CLIENT_HS_PEAK 36403
     TLS12_CLIENT_HS_ALLOCS 68
     TLS12_CLIENT_STEADY 18772
     TLS12_CLIENT_DATA_PEAK 36821
     TLS12_SERVER_INIT_LIVE 9012
-    TLS12_SERVER_HS_PEAK 32359
-    TLS12_SERVER_HS_ALLOCS 44
+    TLS12_SERVER_HS_PEAK 32350
+    TLS12_SERVER_HS_ALLOCS 46
     TLS12_SERVER_STEADY 18178
     TLS12_SERVER_DATA_PEAK 36227
-    TLS12_TOTAL_POOL_PEAK 59902
-    TLS12_MTLS_CLIENT_HS_PEAK 32743
-    TLS12_MTLS_SERVER_HS_PEAK 33874
+    TLS12_TOTAL_POOL_PEAK 59911
+    TLS12_MTLS_CLIENT_HS_PEAK 36684
+    TLS12_MTLS_SERVER_HS_PEAK 33865
 )
 
 add_executable(ram_budget_test ram_budget_test.c "${NOXTLS_LB_DIR}/lb_alloc.c")

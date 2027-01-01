@@ -64,7 +64,6 @@ extern "C" {
  * @brief Report whether EC-JPAKE is configured on the context (password set).
  *
  * @param[in] ctx TLS 1.2 context (may be NULL).
- *
  * @return 1 when configured, 0 otherwise.
  */
 int tls12_ecjpake_active(const tls12_context_t *ctx);
@@ -81,7 +80,6 @@ int tls12_ecjpake_active(const tls12_context_t *ctx);
  * @param[out] out Destination (extension list without the 2-octet list length).
  * @param[in] out_size Size of out.
  * @param[out] out_len Octets written.
- *
  * @return NOXTLS_RETURN_SUCCESS or an error code.
  */
 noxtls_return_t tls12_ecjpake_write_client_hello_extensions(tls12_context_t *ctx, uint8_t *out,
@@ -93,9 +91,7 @@ noxtls_return_t tls12_ecjpake_write_client_hello_extensions(tls12_context_t *ctx
  * @param[in,out] ctx Client context.
  * @param[in] data Extension body.
  * @param[in] len Extension body length.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR or
- *         NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_TLS_ALERT_DECODE_ERROR or NOXTLS_RETURN_TLS_ALERT_ILLEGAL_PARAMETER.
  */
 noxtls_return_t tls12_ecjpake_client_read_server_hello_extension(tls12_context_t *ctx, const uint8_t *data,
                                                                  uint32_t len);
@@ -106,7 +102,6 @@ noxtls_return_t tls12_ecjpake_client_read_server_hello_extension(tls12_context_t
  * @param[in,out] ctx Client context.
  * @param[in] body ServerKeyExchange body (after the handshake header).
  * @param[in] len Body length.
- *
  * @return NOXTLS_RETURN_SUCCESS or an alert-class error code.
  */
 noxtls_return_t tls12_ecjpake_client_read_server_key_exchange(tls12_context_t *ctx, const uint8_t *body,
@@ -119,7 +114,6 @@ noxtls_return_t tls12_ecjpake_client_read_server_key_exchange(tls12_context_t *c
  * @param[out] out Destination for the ClientKeyExchange body.
  * @param[in] out_size Size of out.
  * @param[out] out_len Octets written.
- *
  * @return NOXTLS_RETURN_SUCCESS or an error code.
  */
 noxtls_return_t tls12_ecjpake_client_write_key_exchange(tls12_context_t *ctx, uint8_t *out,
@@ -133,7 +127,6 @@ noxtls_return_t tls12_ecjpake_client_write_key_exchange(tls12_context_t *ctx, ui
  * alert on failure.
  *
  * @param[in,out] ctx Server context whose client_extensions are parsed.
- *
  * @return NOXTLS_RETURN_SUCCESS or an error code.
  */
 noxtls_return_t tls12_ecjpake_server_process_client_hello(tls12_context_t *ctx);
@@ -145,7 +138,6 @@ noxtls_return_t tls12_ecjpake_server_process_client_hello(tls12_context_t *ctx);
  * @param[out] out Destination.
  * @param[in] out_size Size of out.
  * @param[out] out_len Octets written.
- *
  * @return NOXTLS_RETURN_SUCCESS or an error code.
  */
 noxtls_return_t tls12_ecjpake_write_server_hello_extension(tls12_context_t *ctx, uint8_t *out,
@@ -158,7 +150,6 @@ noxtls_return_t tls12_ecjpake_write_server_hello_extension(tls12_context_t *ctx,
  * @param[out] out Destination.
  * @param[in] out_size Size of out.
  * @param[out] out_len Octets written.
- *
  * @return NOXTLS_RETURN_SUCCESS or an error code.
  */
 noxtls_return_t tls12_ecjpake_server_write_key_exchange(tls12_context_t *ctx, uint8_t *out,
@@ -170,7 +161,6 @@ noxtls_return_t tls12_ecjpake_server_write_key_exchange(tls12_context_t *ctx, ui
  * @param[in,out] ctx Server context (premaster_secret is filled).
  * @param[in] body ClientKeyExchange body (after the handshake header).
  * @param[in] len Body length.
- *
  * @return NOXTLS_RETURN_SUCCESS or an alert-class error code.
  */
 noxtls_return_t tls12_ecjpake_server_read_client_key_exchange(tls12_context_t *ctx, const uint8_t *body,
@@ -180,7 +170,6 @@ noxtls_return_t tls12_ecjpake_server_read_client_key_exchange(tls12_context_t *c
  * @brief Map an EC-JPAKE error to a TLS alert description.
  *
  * @param[in] rc Error code.
- *
  * @return TLS_ALERT_DECODE_ERROR, TLS_ALERT_ILLEGAL_PARAMETER or TLS_ALERT_INTERNAL_ERROR.
  */
 uint8_t tls12_ecjpake_alert_for(noxtls_return_t rc);

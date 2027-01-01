@@ -39,7 +39,7 @@
  * @param key is a pointer to the encryption key
  * @param data is a pointer to the plaintext to be encrypted
  * @param data_len is the length of the plaintext in bytes
- * @param iv is the Initialization Vector (16 bytes). If NULL, zero IV is used.
+ * @param iv is the Initialization Vector (16 bytes). Required: NULL is rejected.
  * @param output is the output buffer where the encrypted plaintext will be placed
  * @param type is the Camellia variant, 128, 192, 256
  * @return NOXTLS_RETURN_SUCCESS on success
@@ -55,8 +55,6 @@ noxtls_return_t noxtls_camellia_encrypt_ofb(const uint8_t* key,
     uint32_t cur_block = 0U;
     uint32_t i;
     uint8_t keystream_block[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    uint8_t zero_iv[NOXTLS_CAMELLIA_BLOCK_LENGTH];
-    const uint8_t * iv_src = NULL;
     const uint32_t block_sz = (uint32_t)NOXTLS_CAMELLIA_BLOCK_LENGTH;
 
     {
@@ -65,20 +63,16 @@ noxtls_return_t noxtls_camellia_encrypt_ofb(const uint8_t* key,
             return rc;
         }
     }
+    /* A missing IV is a caller error: an implied all-zero IV would repeat the
+     * same keystream or first block for every message under one key. */
+    if (iv == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
 
     /* Initialize keystream block with IV */
-    if (iv == NULL) {
-        noxtls_secure_zero((zero_iv), (size_t)(block_sz));
-        iv_src = zero_iv;
-    }
-    else {
-        iv_src = iv;
-    }
+    noxtls_copy_u8(keystream_block, sizeof(keystream_block), iv, (size_t)block_sz);
 
-    noxtls_copy_u8(keystream_block, sizeof(keystream_block), iv_src, (size_t)block_sz);
-
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 

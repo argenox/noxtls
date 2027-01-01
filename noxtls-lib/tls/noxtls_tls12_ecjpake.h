@@ -112,10 +112,7 @@ typedef struct tls12_context_s tls12_context_t;
  * @param[in,out] ctx TLS 1.2 context (client or server).
  * @param[in] password Thread PSKc (Commissioner / Border Agent) or PSKd (Joiner) octets.
  * @param[in] password_len Length, NOXTLS_ECJPAKE_PASSWORD_MIN_LEN to NOXTLS_ECJPAKE_PASSWORD_MAX_LEN.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM,
- *         NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or NOXTLS_RETURN_FAILED when a handshake
- *         is already in progress.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM, NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or NOXTLS_RETURN_FAILED when a handshake is already in progress.
  */
 noxtls_return_t noxtls_tls12_set_ecjpake_password(tls12_context_t *ctx,
                                                   const uint8_t *password,
@@ -125,7 +122,6 @@ noxtls_return_t noxtls_tls12_set_ecjpake_password(tls12_context_t *ctx,
  * @brief Report whether the completed (or running) handshake negotiated EC-JPAKE.
  *
  * @param[in] ctx TLS 1.2 context (may be NULL).
- *
  * @return 1 when the selected cipher suite is TLS_ECJPAKE_WITH_AES_128_CCM_8, else 0.
  */
 int noxtls_tls12_ecjpake_negotiated(const tls12_context_t *ctx);
@@ -143,10 +139,7 @@ int noxtls_tls12_ecjpake_negotiated(const tls12_context_t *ctx);
  * @param[out] out Output buffer.
  * @param[in] out_size Size of out, at least NOXTLS_TLS12_ECJPAKE_KEY_BLOCK_SIZE.
  * @param[out] out_len Octets written.
- *
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM
- *         (buffer too small) or NOXTLS_RETURN_NOT_INITIALIZED (not connected or
- *         EC-JPAKE not negotiated).
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM (buffer too small) or NOXTLS_RETURN_NOT_INITIALIZED (not connected or EC-JPAKE not negotiated).
  */
 noxtls_return_t noxtls_tls12_ecjpake_export_key_block(const tls12_context_t *ctx,
                                                       uint8_t *out,

@@ -100,18 +100,16 @@ int main(void)
 noxtls_return_t noxtls_aes_encrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aes_type_t type);
 ```
 
-Encrypt or decrypt with AES-CTR (NIST SP 800-38A section 6.5).
-
-CTR is its own inverse: call the same function with the same key and counter block to decrypt. The whole 16-byte counter block is incremented as one 128-bit big-endian integer after each block. Any length is accepted and no padding is used. The expanded key is wiped from the stack before return. If the block cipher fails after processing started, output is zeroed.
+Encrypt data with AES-CTR.
 
 **Parameters:**
 
-- `key` (in): AES key: 16, 24 or 32 bytes for NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT. Not retained.
-- `data` (in): Input (plaintext or ciphertext), data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte initial counter block. Required. A (key, counter block) pair must never be reused, including the counter ranges consumed by earlier messages.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_AES_128_BIT, NOXTLS_AES_192_BIT or NOXTLS_AES_256_BIT.
+- `key`: AES key bytes for the selected key size.
+- `data`: Input plaintext buffer.
+- `data_len`: Input length in bytes.
+- `iv`: Initial counter block of NOXTLS_AES_BLOCK_LENGTH bytes.
+- `output`: Output ciphertext buffer.
+- `type`: AES key size selector.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (also for data_len 0). NOXTLS_RETURN_NULL if key, data, output or iv is NULL. NOXTLS_RETURN_NOT_SUPPORTED if the key size is disabled in this build, NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success or a noxtls_return_t error code.
 

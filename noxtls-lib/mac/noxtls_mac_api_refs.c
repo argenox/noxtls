@@ -19,3 +19,21 @@ NOXTLS_MISRA_KEEP static void noxtls_mac_misra_api_refs_keep(void)
 {
     noxtls_mac_misra_api_refs();
 }
+
+/* Hash / MAC / KDF / Ascon / HPKE additions. */
+#if NOXTLS_FEATURE_SIPHASH
+#include "noxtls_siphash.h"
+#endif
+static void noxtls_mac_misra_gap_refs(void)
+{
+    NOXTLS_MISRA_REF_FN(&noxtls_hmac_clone);
+#if NOXTLS_FEATURE_SIPHASH
+    NOXTLS_MISRA_REF_FN(&noxtls_siphash24);
+    NOXTLS_MISRA_REF_FN(&noxtls_siphash_self_test);
+#endif
+}
+
+NOXTLS_MISRA_KEEP static void noxtls_mac_misra_gap_refs_keep(void)
+{
+    noxtls_mac_misra_gap_refs();
+}

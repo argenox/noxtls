@@ -69,23 +69,54 @@
 #define NOXTLS_STM32_GCM_CAN_TOUCH_F4_CRYP 0
 #endif
 
-static uint32_t noxtls_load_be32(const uint8_t *src)
+/**
+ * @brief Load be32.
+ * @internal
+ * @param src Parameter src.
+ * @return Operation result or status value.
+ */
+static inline uint32_t noxtls_load_be32(const uint8_t *src)
 {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    uint32_t val;
+    (void)memcpy(&val, src, sizeof(val));
+    return __builtin_bswap32(val);
+#else
     return ((uint32_t)src[0] << 24) |
            ((uint32_t)src[1] << 16) |
            ((uint32_t)src[2] << 8U) |
            ((uint32_t)src[3]);
+#endif
 }
 
-static void noxtls_store_be32(uint8_t *dst, uint32_t val)
+/**
+ * @brief Store be32.
+ * @internal
+ * @param dst Parameter dst.
+ * @param val Parameter val.
+ */
+static inline void noxtls_store_be32(uint8_t *dst, uint32_t val)
 {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    uint32_t swapped = __builtin_bswap32(val);
+    (void)memcpy(dst, &swapped, sizeof(swapped));
+#else
     dst[0] = (uint8_t)(val >> 24);
     dst[1] = (uint8_t)(val >> 16);
     dst[2] = (uint8_t)(val >> 8U);
     dst[3] = (uint8_t)val;
+#endif
 }
 
-static int noxtls_wait_sr(uintptr_t base, uint32_t mask, uint32_t value)
+/**
+ * @brief Wait sr.
+ * @internal
+ * @param base Parameter base.
+ * @param mask Parameter mask.
+ * @param value Parameter value.
+ * @return Operation result or status value.
+ */
+static inline int noxtls_wait_sr(uintptr_t base, uint32_t mask, uint32_t value)
 {
     uint32_t i;
     for(i = 0u; i < NOXTLS_STM32_GCM_POLL_LIMIT; i += 1U) {
@@ -96,7 +127,15 @@ static int noxtls_wait_sr(uintptr_t base, uint32_t mask, uint32_t value)
     return 0;
 }
 
-static int noxtls_wait_cr(uintptr_t base, uint32_t mask, uint32_t value)
+/**
+ * @brief Wait cr.
+ * @internal
+ * @param base Parameter base.
+ * @param mask Parameter mask.
+ * @param value Parameter value.
+ * @return Operation result or status value.
+ */
+static inline int noxtls_wait_cr(uintptr_t base, uint32_t mask, uint32_t value)
 {
     uint32_t i;
     for(i = 0u; i < NOXTLS_STM32_GCM_POLL_LIMIT; i += 1U) {
@@ -107,6 +146,12 @@ static int noxtls_wait_cr(uintptr_t base, uint32_t mask, uint32_t value)
     return 0;
 }
 
+/**
+ * @brief Set phase.
+ * @internal
+ * @param base Parameter base.
+ * @param phase Parameter phase.
+ */
 static void noxtls_set_phase(uintptr_t base, uint32_t phase)
 {
     uint32_t cr = NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF);
@@ -115,37 +160,46 @@ static void noxtls_set_phase(uintptr_t base, uint32_t phase)
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) = cr;
 }
 
-static void noxtls_cryp_clock_reset(noxtls_stm32_accel_family_t family)
+/**
+ * @brief Cryp clock enable once.
+ * @internal
+ * @param family Parameter family.
+ */
+static void noxtls_cryp_clock_enable_once(noxtls_stm32_accel_family_t family)
 {
+    static uint8_t h7_gcm_clk_ready;
     volatile uint32_t readback;
 
     if((family == NOXTLS_STM32_ACCEL_F2) ||
        (family == NOXTLS_STM32_ACCEL_F4) ||
        (family == NOXTLS_STM32_ACCEL_F7)) {
+        static uint8_t f4_gcm_clk_ready;
+        if(f4_gcm_clk_ready != 0u) {
+            return;
+        }
         NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2ENR) |= NOXTLS_STM32_F4_RCC_AHB2ENR_CRYPEN;
         readback = NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2ENR);
         (void)readback;
-        NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2RSTR) |= NOXTLS_STM32_F4_RCC_AHB2RSTR_CRYPRST;
-        readback = NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2RSTR);
-        (void)readback;
-        NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2RSTR) &= ~NOXTLS_STM32_F4_RCC_AHB2RSTR_CRYPRST;
-        readback = NOXTLS_STM32_REG32(NOXTLS_STM32_F4_RCC_AHB2RSTR);
-        (void)readback;
+        f4_gcm_clk_ready = 1u;
         return;
     }
 
+    if(h7_gcm_clk_ready != 0u) {
+        return;
+    }
     NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2ENR) |= NOXTLS_STM32_H7_RCC_AHB2ENR_CRYPEN;
     readback = NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2ENR);
     (void)readback;
-
-    NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2RSTR) |= NOXTLS_STM32_H7_RCC_AHB2RSTR_CRYPRST;
-    readback = NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2RSTR);
-    (void)readback;
-    NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2RSTR) &= ~NOXTLS_STM32_H7_RCC_AHB2RSTR_CRYPRST;
-    readback = NOXTLS_STM32_REG32(NOXTLS_STM32_H7_RCC_AHB2RSTR);
-    (void)readback;
+    h7_gcm_clk_ready = 1u;
 }
 
+/**
+ * @brief Get cryp base.
+ * @internal
+ * @param family Parameter family.
+ * @param base Parameter base.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_get_cryp_base(noxtls_stm32_accel_family_t family, uintptr_t *base)
 {
     if(base == NULL) {
@@ -172,27 +226,50 @@ static noxtls_return_t noxtls_get_cryp_base(noxtls_stm32_accel_family_t family, 
     return NOXTLS_RETURN_SUCCESS;
 }
 
-static noxtls_return_t noxtls_cryp_write_block(uintptr_t base, const uint8_t *block)
+/**
+ * @brief Cryp write block.
+ * @internal
+ * @param base Parameter base.
+ * @param block Parameter block.
+ * @return Operation result or status value.
+ */
+static inline noxtls_return_t noxtls_cryp_write_block(uintptr_t base, const uint8_t *block)
 {
-    uint32_t i;
-    for(i = 0u; i < 4u; i += 1U) {
-        if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_IFNF, NOXTLS_CRYP_SR_IFNF) == 0) {
-            return NOXTLS_RETURN_TIMEOUT;
-        }
-        NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = noxtls_load_be32(&block[(i * 4u)]);
+    if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_IFNF, NOXTLS_CRYP_SR_IFNF) == 0) {
+        return NOXTLS_RETURN_TIMEOUT;
     }
+    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = noxtls_load_be32(&block[0]);
+    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = noxtls_load_be32(&block[4]);
+    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = noxtls_load_be32(&block[8]);
+    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DIN_OFF) = noxtls_load_be32(&block[12]);
     return NOXTLS_RETURN_SUCCESS;
 }
 
-static noxtls_return_t noxtls_cryp_read_block(uintptr_t base, uint8_t *block)
+/**
+ * @brief Cryp read block.
+ * @internal
+ * @param base Parameter base.
+ * @param block Parameter block.
+ * @return Operation result or status value.
+ */
+static inline noxtls_return_t noxtls_cryp_read_block(uintptr_t base, uint8_t *block)
 {
-    uint32_t i;
+    uint32_t w0;
+    uint32_t w1;
+    uint32_t w2;
+    uint32_t w3;
+
     if(noxtls_wait_sr(base, NOXTLS_CRYP_SR_OFNE, NOXTLS_CRYP_SR_OFNE) == 0) {
         return NOXTLS_RETURN_TIMEOUT;
     }
-    for(i = 0u; i < 4u; i += 1U) {
-        noxtls_store_be32(&block[(i * 4u)], NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DOUT_OFF));
-    }
+    w0 = NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DOUT_OFF);
+    w1 = NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DOUT_OFF);
+    w2 = NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DOUT_OFF);
+    w3 = NOXTLS_STM32_REG32(base + NOXTLS_CRYP_DOUT_OFF);
+    noxtls_store_be32(&block[0],  w0);
+    noxtls_store_be32(&block[4],  w1);
+    noxtls_store_be32(&block[8],  w2);
+    noxtls_store_be32(&block[12], w3);
     return NOXTLS_RETURN_SUCCESS;
 }
 
@@ -218,6 +295,14 @@ static void noxtls_cryp_clear_key_regs(uintptr_t base)
     }
 }
 
+/**
+ * @brief Stm32 gcm load key.
+ * @internal
+ * @param base Parameter base.
+ * @param key Parameter key.
+ * @param key_bytes Parameter key_bytes.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_stm32_gcm_load_key(uintptr_t base,
                                                  const uint8_t *key,
                                                  uint32_t key_bytes)
@@ -297,9 +382,10 @@ static noxtls_return_t noxtls_stm32_gcm_process(noxtls_stm32_accel_family_t fami
         return NOXTLS_RETURN_NOT_SUPPORTED;
     }
 
-    noxtls_cryp_clock_reset(family);
+    noxtls_cryp_clock_enable_once(family);
 
     NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) = 0u;
+    NOXTLS_STM32_REG32(base + NOXTLS_CRYP_CR_OFF) = NOXTLS_STM32_AES_CR_FFLUSH;
     noxtls_set_phase(base, NOXTLS_CRYP_CR_GCM_PHASE_INIT);
 
     rc = noxtls_stm32_gcm_load_key(base, key, key_bytes);
@@ -398,12 +484,20 @@ fail_hw:
     return rc;
 }
 
+/**
+ * @brief Stm32 gcm is supported.
+ * @return Operation result or status value.
+ */
 int noxtls_stm32_gcm_is_supported(void)
 {
     return (NOXTLS_STM32_GCM_CAN_TOUCH_H7_CRYP != 0) ||
            (NOXTLS_STM32_GCM_CAN_TOUCH_F4_CRYP != 0);
 }
 
+/**
+ * @brief Stm32 gcm support status.
+ * @return Operation result or status value.
+ */
 int noxtls_stm32_gcm_support_status(void)
 {
 #if defined(NOXTLS_STM32H7_FORCE_CRYP_HASH)

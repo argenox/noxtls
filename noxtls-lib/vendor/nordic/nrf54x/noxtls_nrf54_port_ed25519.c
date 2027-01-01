@@ -72,6 +72,13 @@ static uint8_t noxtls_nrf54_port_ed_noncanonical(const uint8_t *enc)
     return ((high != 0U) && (enc[0] >= NOXTLS_NRF54_PORT_ED_P_LOW)) ? 1U : 0U;
 }
 
+/**
+ * @brief Ed25519 verify accel port.
+ * @param public_key Parameter public_key.
+ * @param signature Parameter signature.
+ * @param k_digest Parameter k_digest.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_ed25519_verify_accel_port(const uint8_t public_key[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
                                                  const uint8_t signature[NOXTLS_ED25519_SIGNATURE_SIZE],
                                                  const uint8_t k_digest[NOXTLS_ED25519_SHA512_DIGEST_BYTES])
@@ -87,6 +94,26 @@ noxtls_return_t noxtls_ed25519_verify_accel_port(const uint8_t public_key[NOXTLS
     } else {
         rc = noxtls_nrf54_pke_ed25519_verify(public_key, signature, k_digest);
         if ((rc != NOXTLS_RETURN_SUCCESS) && (rc != NOXTLS_RETURN_FAILED)) {
+            rc = NOXTLS_RETURN_NOT_SUPPORTED;
+        }
+    }
+    return rc;
+}
+
+/**
+ * @brief Ed25519 base encode accel port.
+ * @param out Parameter out.
+ * @param s_le Parameter s_le.
+ * @return Operation result or status value.
+ */
+noxtls_return_t noxtls_ed25519_base_encode_accel_port(uint8_t out[NOXTLS_ED25519_PUBLIC_KEY_SIZE],
+                                                      const uint8_t s_le[NOXTLS_ED25519_FE25519_BYTES])
+{
+    noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
+
+    if ((out != NULL) && (s_le != NULL) && (noxtls_nrf54_cracen_is_enabled() != 0U)) {
+        rc = noxtls_nrf54_pke_ed25519_ptmul(s_le, NOXTLS_ED25519_FE25519_BYTES, out);
+        if (rc != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_NOT_SUPPORTED;
         }
     }

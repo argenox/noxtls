@@ -127,6 +127,7 @@ typedef struct {
     uint32_t aes_keys;   /**< BA411 key sizes: bit0 128, bit1 192, bit2 256. */
     uint32_t ctr_bits;   /**< BA411 CTR counter width in bits. */
     uint32_t hash_algos; /**< BA413 algorithms (NOXTLS_NRF54_HASH_ALGO_* bits). */
+    uint32_t hash_caps;  /**< Full BA413 capabilities word (includes HWPAD / HMAC bits). */
     uint8_t valid;       /**< Non-zero once read. */
 } noxtls_nrf54_caps_t;
 

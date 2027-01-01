@@ -56,11 +56,12 @@ extern "C" {
 
 /** AEAD module state (defined in noxtls_nrf54_aead.c; read and written by the DMA). */
 typedef struct {
-    noxtls_nrf54_desc_t fetch[10];                    /**< Config, key, IV, AAD (up to 3), data (up to 2), final block. */
+    noxtls_nrf54_desc_t fetch[10];                    /**< Config, key, IV/ctr/nonce, AAD, data, final block. */
     noxtls_nrf54_desc_t push[6];                      /**< AAD discard, data, pad discard, tag, tag pad. */
     uint32_t cfg;                                     /**< Configuration word. */
+    uint8_t ctr[4];                                   /**< BA417 ChaCha20 initial counter word. */
     uint8_t key[32];                                  /**< Key copy. */
-    uint8_t iv[NOXTLS_NRF54_GCM_IV_BYTES];            /**< GCM IV copy. */
+    uint8_t iv[NOXTLS_NRF54_GCM_IV_BYTES];            /**< GCM / ChaCha20-Poly1305 96-bit nonce copy. */
     uint8_t hdr[NOXTLS_NRF54_CCM_HDR_BYTES];          /**< CCM formatted header start. */
     uint8_t lens[NOXTLS_NRF54_AEAD_BLOCK];            /**< GCM len(A) || len(C) / CCM received tag. */
     uint8_t tag[NOXTLS_NRF54_AEAD_TAG_MAX];           /**< Engine tag output. */
@@ -114,6 +115,26 @@ noxtls_return_t noxtls_nrf54_aead_gcm(uint8_t decrypt, const uint8_t *key, uint3
 noxtls_return_t noxtls_nrf54_aead_ccm(uint8_t decrypt, const uint8_t *key, uint32_t key_len, const uint8_t *nonce,
                                       uint32_t nonce_len, const uint8_t *aad, uint32_t aad_len, const uint8_t *in,
                                       uint8_t *out, uint32_t len, uint8_t *tag, uint32_t tag_len);
+
+/**
+ * @brief ChaCha20-Poly1305 AEAD encrypt or decrypt (RFC 8439, 32-byte key, 12-byte nonce, 16-byte tag)
+ *        on the CRACEN BA417 engine.
+ *
+ * @param[in]     decrypt Non-zero to decrypt and verify.
+ * @param[in]     key     32-byte key.
+ * @param[in]     nonce   12-byte nonce.
+ * @param[in]     aad     Associated data (NULL when @p aad_len is 0).
+ * @param[in]     aad_len AAD bytes.
+ * @param[in]     in      Plaintext (encrypt) or ciphertext (decrypt).
+ * @param[out]    out     Output (may equal @p in).
+ * @param[in]     len     Payload bytes.
+ * @param[in,out] tag     Encrypt: receives the 16-byte tag. Decrypt: 16-byte tag to verify.
+ *
+ * @return As noxtls_nrf54_aead_gcm().
+ */
+noxtls_return_t noxtls_nrf54_aead_chachapoly(uint8_t decrypt, const uint8_t *key, const uint8_t *nonce,
+                                             const uint8_t *aad, uint32_t aad_len, const uint8_t *in,
+                                             uint8_t *out, uint32_t len, uint8_t *tag);
 
 #ifdef __cplusplus
 }

@@ -33,9 +33,36 @@
 #include "noxtls_ct.h"
 #include "noxtls_memory.h"
 #include "drbg/noxtls_drbg.h"
+#include "pkc/noxtls_pkc_rng.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 
 /** Length of the DER-encoded hash OIDs 2.16.840.1.101.3.4.2.x. */
 #define MLDSA_PH_OID_LEN 11U
+
+/*
+ * NOXTLS_MLDSA_SIGN_CACHE
+ *
+ * Cache level used when a signing function allocates its own workspace (ws == NULL); if the
+ * allocation fails the next lower level is tried. A caller that passes its own workspace
+ * selects the level by its size (noxtls_mldsa_sign_workspace_len()).
+ *   0: minimum memory (7,168 / 9,216 / 11,264 bytes for ML-DSA-44 / -65 / -87). Every
+ *      rejection round expands the public matrix again and samples the mask twice.
+ *   1: the matrix is expanded once per signature and the mask sampled once per round
+ *      (27,648 / 45,056 / 75,776 bytes).
+ *   2: as 1, and NTT(s1), NTT(s2), NTT(t0) are computed once per signature
+ *      (39,936 / 62,464 / 99,328 bytes).
+ * The signature bytes are the same at every level.
+ *
+ * Default: 0
+ */
+#ifndef NOXTLS_MLDSA_SIGN_CACHE
+#define NOXTLS_MLDSA_SIGN_CACHE 0
+#endif
+#if (NOXTLS_MLDSA_SIGN_CACHE < 0) || (NOXTLS_MLDSA_SIGN_CACHE > 2)
+#error "NOXTLS_MLDSA_SIGN_CACHE must be 0, 1 or 2"
+#endif
 
 /** Operation selector for workspace sizing. */
 #define MLDSA_OP_KEYGEN 0U
@@ -56,6 +83,7 @@ typedef struct
 } mldsa_message_t;
 
 /**
+ * @internal
  * @brief Resolve the parameter set and its byte sizes.
  * @param[in] param Parameter set.
  * @param[out] sizes Output sizes.
@@ -113,6 +141,7 @@ uint32_t noxtls_mldsa_signature_len(noxtls_mldsa_param_t param)
 }
 
 /**
+ * @internal
  * @brief Workspace bytes required by one operation.
  * @param[in] spec Parameter set.
  * @param[in] op MLDSA_OP_*.
@@ -148,6 +177,98 @@ uint32_t noxtls_mldsa_workspace_len(noxtls_mldsa_param_t param)
 }
 
 /**
+ * @brief Workspace size for signing at a cache level.
+ *
+ * @param[in] param Parameter set.
+ * @param[in] cache_level 0, 1 or 2 (see noxtls_mldsa.h).
+ * @return Size in bytes, or 0 for an unsupported set or level.
+ */
+uint32_t noxtls_mldsa_sign_workspace_len(noxtls_mldsa_param_t param, uint32_t cache_level)
+{
+    noxtls_mldsa_param_spec_t spec;
+
+    if(cache_level > 2U) {
+        return 0U;
+    }
+    if(noxtls_mldsa_internal_get_param_spec(param, &spec) != NOXTLS_RETURN_SUCCESS) {
+        return 0U;
+    }
+    return noxtls_mldsa_backend_sign_cache_ws_len(&spec, cache_level);
+}
+
+/**
+ * @internal
+ * @brief Workspace for signing: the caller's, or an allocated one.
+ *
+ * A caller workspace selects the highest cache level that fits in it (at least the minimum).
+ * Without a caller workspace the library allocates for level NOXTLS_MLDSA_SIGN_CACHE and
+ * falls back level by level when an allocation fails.
+ *
+ * @param[in] spec Parameter set.
+ * @param[in] ws Caller workspace or NULL.
+ * @param[in] ws_len Caller workspace length.
+ * @param[out] out Workspace pointer.
+ * @param[out] owned 1 when the workspace was allocated here.
+ * @param[out] used_len Bytes of the workspace that signing may write (wiped on release).
+ * @param[out] cache Cache level of the workspace (0, 1 or 2).
+ * @return As mldsa_ws_acquire.
+ */
+static noxtls_return_t mldsa_sign_ws_acquire(const noxtls_mldsa_param_spec_t *spec,
+                                             void *ws, uint32_t ws_len,
+                                             noxtls_mldsa_poly_t **out, uint32_t *owned,
+                                             uint32_t *used_len, uint32_t *cache)
+{
+    uint32_t level = 2U;
+
+    *owned = 0U;
+    *out = NULL;
+    *used_len = 0U;
+    *cache = 0U;
+    if(ws != NULL) {
+        if(ws_len < noxtls_mldsa_backend_sign_cache_ws_len(spec, 0U)) {
+            return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
+        }
+        if((((uintptr_t)ws) & (uintptr_t)3U) != 0U) {
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
+        while(ws_len < noxtls_mldsa_backend_sign_cache_ws_len(spec, level)) {
+            level -= 1U;
+        }
+        *out = (noxtls_mldsa_poly_t *)ws;
+        *used_len = noxtls_mldsa_backend_sign_cache_ws_len(spec, level);
+        *cache = level;
+        return NOXTLS_RETURN_SUCCESS;
+    }
+    /*
+     * When ws == NULL, allocate the best signing cache level that fits in the heap
+     * (falling back level by level to level 0 on allocation failure):
+     *   - Explicit NOXTLS_MLDSA_SIGN_CACHE=1 or 2 starts at that level.
+     *   - Default NOXTLS_MLDSA_SIGN_CACHE=0 auto-selects level 2 -> 1 -> 0 unless
+     *     NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM=1 is set (which forces level 0 only).
+     */
+#if (NOXTLS_MLDSA_SIGN_CACHE == 0) && (!defined(NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM) || (NOXTLS_MLDSA_SIGN_CACHE_MIN_RAM == 0))
+    level = 2U;
+#else
+    level = (uint32_t)NOXTLS_MLDSA_SIGN_CACHE;
+#endif
+    for(;;) {
+        *used_len = noxtls_mldsa_backend_sign_cache_ws_len(spec, level);
+        *out = (noxtls_mldsa_poly_t *)NOXTLS_MALLOC((size_t)*used_len);
+        if((*out != NULL) || (level == 0U)) {
+            break;
+        }
+        level -= 1U;
+    }
+    if(*out == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    *owned = 1U;
+    *cache = level;
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+/**
+ * @internal
  * @brief Use the caller workspace or allocate one.
  * @param[in] spec Parameter set.
  * @param[in] op MLDSA_OP_*.
@@ -185,6 +306,7 @@ static noxtls_return_t mldsa_ws_acquire(const noxtls_mldsa_param_spec_t *spec, u
 }
 
 /**
+ * @internal
  * @brief Wipe and (if owned) free a workspace.
  * @param[in] spec Parameter set.
  * @param[in] op MLDSA_OP_*.
@@ -203,6 +325,7 @@ static void mldsa_ws_release(const noxtls_mldsa_param_spec_t *spec, uint32_t op,
 }
 
 /**
+ * @internal
  * @brief Draw 32 bytes from a freshly instantiated CTR_DRBG.
  * @param[out] out Output buffer.
  * @return NOXTLS_RETURN_SUCCESS or the DRBG / entropy error.
@@ -220,6 +343,7 @@ static noxtls_return_t mldsa_random32(uint8_t out[32])
 }
 
 /**
+ * @internal
  * @brief Map a pre-hash identifier to its DER OID and digest length.
  * @param[in] ph Pre-hash identifier.
  * @param[out] oid Output 11-byte OID.
@@ -259,6 +383,7 @@ static noxtls_return_t mldsa_prehash_info(noxtls_mldsa_prehash_t ph,
 }
 
 /**
+ * @internal
  * @brief mu = H(tr || M', 64) where M' is described by msg.
  * @param[in] tr 64-byte public-key hash.
  * @param[in] msg Message description.
@@ -306,7 +431,16 @@ static noxtls_return_t mldsa_compute_mu(const uint8_t tr[NOXTLS_MLDSA_TRBYTES],
 }
 
 /**
+ * @internal
  * @brief Common signing path.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param msg Input message buffer.
+ * @param rnd Rnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
  * @return See noxtls_mldsa_sign_ex.
  */
 static noxtls_return_t mldsa_sign_common(noxtls_mldsa_param_t param,
@@ -320,6 +454,8 @@ static noxtls_return_t mldsa_sign_common(noxtls_mldsa_param_t param,
     noxtls_mldsa_param_spec_t spec;
     noxtls_mldsa_poly_t *work = NULL;
     uint32_t owned = 0U;
+    uint32_t work_len = 0U;
+    uint32_t cache = 0U;
     uint8_t mu[NOXTLS_MLDSA_MUBYTES];
     uint8_t rnd_buf[NOXTLS_MLDSA_RND_LEN];
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
@@ -337,18 +473,24 @@ static noxtls_return_t mldsa_sign_common(noxtls_mldsa_param_t param,
         noxtls_copy_u8(rnd_buf, sizeof(rnd_buf), rnd, NOXTLS_MLDSA_RND_LEN);
         rc = NOXTLS_RETURN_SUCCESS;
     } else {
-        rc = mldsa_random32(rnd_buf);
+        rc = noxtls_pkc_rng_generate(NOXTLS_PKC_RNG_SLOT_ECDSA, rnd_buf, NOXTLS_MLDSA_RND_LEN * 8U);
     }
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = mldsa_compute_mu(&secret_key[2U * NOXTLS_MLDSA_SEEDBYTES], msg, mu);
     }
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = mldsa_ws_acquire(&spec, MLDSA_OP_SIGN, ws, ws_len, &work, &owned);
+        rc = mldsa_sign_ws_acquire(&spec, ws, ws_len, &work, &owned, &work_len, &cache);
     }
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = noxtls_mldsa_backend_sign(&spec, secret_key, mu, rnd_buf, signature, work);
+        rc = noxtls_mldsa_backend_sign(&spec, secret_key, mu, rnd_buf, signature, work, cache);
     }
-    mldsa_ws_release(&spec, MLDSA_OP_SIGN, work, owned);
+    if(work != NULL) {
+        /* The whole part that signing wrote: with the cache it includes the mask vector. */
+        noxtls_secure_zero(work, (size_t)work_len);
+        if(owned != 0U) {
+            noxtls_free(work);
+        }
+    }
     noxtls_secure_zero(mu, sizeof(mu));
     noxtls_secure_zero(rnd_buf, sizeof(rnd_buf));
     if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -358,7 +500,15 @@ static noxtls_return_t mldsa_sign_common(noxtls_mldsa_param_t param,
 }
 
 /**
+ * @internal
  * @brief Common verification path.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param msg Input message buffer.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
  * @return See noxtls_mldsa_verify_ex.
  */
 static noxtls_return_t mldsa_verify_common(noxtls_mldsa_param_t param,
@@ -399,7 +549,15 @@ static noxtls_return_t mldsa_verify_common(noxtls_mldsa_param_t param,
 }
 
 /**
+ * @internal
  * @brief Validate (msg, ctx) arguments and fill a pure / pre-hash message description.
+ * @param m M parameter.
+ * @param domain Domain parameter.
+ * @param oid OID input.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_INVALID_PARAM.
  */
 static noxtls_return_t mldsa_message_init(mldsa_message_t *m,
@@ -515,6 +673,11 @@ noxtls_return_t noxtls_mldsa_keygen_ex(noxtls_mldsa_param_t param,
     }
     mldsa_ws_release(&spec, MLDSA_OP_KEYGEN, work, owned);
     noxtls_secure_zero(xi, sizeof(xi));
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_pct_mldsa(param, public_key, secret_key, ws, ws_len);
+    }
+#endif
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(secret_key, spec.secret_key_len);
     }

@@ -230,6 +230,10 @@ static noxtls_return_t noxtls_stm32wb_pka_account(noxtls_return_t rc)
     return rc;
 }
 
+/**
+ * @brief Stm32wb pka stats.
+ * @return Operation result or status value.
+ */
 const noxtls_stm32wb_pka_stats_t *noxtls_stm32wb_pka_stats(void)
 {
     return &s_noxtls_stm32wb_pka_stats;
@@ -311,6 +315,14 @@ static noxtls_return_t noxtls_stm32wb_pka_run(uint32_t mode)
     return rc;
 }
 
+/**
+ * @brief Stm32wb pka is p256.
+ * @param p Parameter p.
+ * @param a Parameter a.
+ * @param b Parameter b.
+ * @param n Parameter n.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_stm32wb_pka_is_p256(const uint8_t *p, const uint8_t *a, const uint8_t *b, const uint8_t *n)
 {
     uint32_t is = 0U;
@@ -352,6 +364,12 @@ static noxtls_return_t noxtls_stm32wb_pka_check_locked(const uint8_t *x, const u
     return rc;
 }
 
+/**
+ * @brief Stm32wb pka p256 check.
+ * @param x Parameter x.
+ * @param y Parameter y.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_pka_p256_check(const uint8_t *x, const uint8_t *y)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -363,6 +381,15 @@ noxtls_return_t noxtls_stm32wb_pka_p256_check(const uint8_t *x, const uint8_t *y
     return noxtls_stm32wb_pka_account(rc);
 }
 
+/**
+ * @brief Stm32wb pka p256 mul.
+ * @param k Parameter k.
+ * @param px Parameter px.
+ * @param py Parameter py.
+ * @param rx Parameter rx.
+ * @param ry Parameter ry.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_pka_p256_mul(const uint8_t *k, const uint8_t *px, const uint8_t *py,
                                             uint8_t *rx, uint8_t *ry)
 {
@@ -410,6 +437,15 @@ noxtls_return_t noxtls_stm32wb_pka_p256_mul(const uint8_t *k, const uint8_t *px,
     return noxtls_stm32wb_pka_account(rc);
 }
 
+/**
+ * @brief Stm32wb pka p256 sign.
+ * @param d Parameter d.
+ * @param k Parameter k.
+ * @param e Parameter e.
+ * @param r Parameter r.
+ * @param s Parameter s.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_pka_p256_sign(const uint8_t *d, const uint8_t *k, const uint8_t *e,
                                              uint8_t *r, uint8_t *s)
 {
@@ -450,6 +486,15 @@ noxtls_return_t noxtls_stm32wb_pka_p256_sign(const uint8_t *d, const uint8_t *k,
     return noxtls_stm32wb_pka_account(rc);
 }
 
+/**
+ * @brief Stm32wb pka p256 verify.
+ * @param qx Parameter qx.
+ * @param qy Parameter qy.
+ * @param e Parameter e.
+ * @param r Parameter r.
+ * @param s Parameter s.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_pka_p256_verify(const uint8_t *qx, const uint8_t *qy, const uint8_t *e,
                                                const uint8_t *r, const uint8_t *s)
 {
@@ -508,6 +553,16 @@ static uint32_t noxtls_stm32wb_pka_less(const uint8_t *a, const uint8_t *b, uint
     return ((i < len) && (a[i] < b[i])) ? 1U : 0U;
 }
 
+/**
+ * @brief Stm32wb pka modexp.
+ * @param out Parameter out.
+ * @param base Parameter base.
+ * @param exp Parameter exp.
+ * @param exp_len Parameter exp_len.
+ * @param mod Parameter mod.
+ * @param mod_len Parameter mod_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_stm32wb_pka_modexp(uint8_t *out, const uint8_t *base, const uint8_t *exp, uint32_t exp_len,
                                           const uint8_t *mod, uint32_t mod_len)
 {

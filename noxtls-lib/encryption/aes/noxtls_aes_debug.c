@@ -53,8 +53,7 @@ void noxtls_print_state(uint32_t cur_round, const uint8_t state[4][4], const uin
     uint32_t row;
     uint32_t val[4];
 
-    for (row = 0U; row < 4U; row += 1U)
-    {
+    for (row = 0U; row < 4U; row += 1U) {
         val[row] = (((uint32_t)state[0][row] <<24U) |
                     ((uint32_t)state[1][row] <<16U) |
                     ((uint32_t)state[2][row] <<8U) |
@@ -84,8 +83,7 @@ void noxtls_print_state_matrix(const uint8_t state[4][4])
     uint32_t row;
     uint32_t col;
 
-    for (row = 0U; row < 4U; row += 1U)
-    {
+    for (row = 0U; row < 4U; row += 1U) {
         for (col = 0U; col < 4U; col += 1U) {
             (void)noxtls_debug_printf((const uint8_t *)"%02x ", state[row][col]);
         }

@@ -240,12 +240,25 @@ static noxtls_return_t noxtls_nrf54_kmu_nvm(uint8_t enable)
            NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Nrf54 kmu set nvm hook.
+ * @param fn Parameter fn.
+ * @param ctx Parameter ctx.
+ */
 void noxtls_nrf54_kmu_set_nvm_hook(noxtls_nrf54_kmu_nvm_fn_t fn, void *ctx)
 {
     s_noxtls_nrf54_kmu_nvm = fn;
     s_noxtls_nrf54_kmu_nvm_ctx = ctx;
 }
 
+/**
+ * @brief Nrf54 kmu read metadata locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param metadata Parameter metadata.
+ * @param state Parameter state.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_read_metadata_locked(uint32_t slot, uint32_t *metadata, noxtls_nrf54_kmu_state_t *state)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -273,16 +286,37 @@ static noxtls_return_t noxtls_nrf54_kmu_read_metadata_locked(uint32_t slot, uint
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu push locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_push_locked(uint32_t slot, uint32_t count)
 {
     return noxtls_nrf54_kmu_range(slot, count, NOXTLS_NRF54_KMU_TASKS_PUSH, NOXTLS_NRF54_KMU_EVENTS_PUSHED);
 }
 
+/**
+ * @brief Nrf54 kmu push block locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_push_block_locked(uint32_t slot, uint32_t count)
 {
     return noxtls_nrf54_kmu_range(slot, count, NOXTLS_NRF54_KMU_TASKS_PUSHBLOCK, NOXTLS_NRF54_KMU_EVENTS_PUSHBLOCKED);
 }
 
+/**
+ * @brief Nrf54 kmu block locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_block_locked(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -293,6 +327,13 @@ static noxtls_return_t noxtls_nrf54_kmu_block_locked(uint32_t slot, uint32_t cou
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu provision locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param data Parameter data.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_provision_locked(uint32_t slot, const noxtls_nrf54_kmu_slot_data_t *data)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -313,6 +354,13 @@ static noxtls_return_t noxtls_nrf54_kmu_provision_locked(uint32_t slot, const no
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu revoke locked.
+ * @internal
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 static noxtls_return_t noxtls_nrf54_kmu_revoke_locked(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = (noxtls_nrf54_kmu_range_ok(slot, count) != 0U) ? NOXTLS_RETURN_SUCCESS :
@@ -328,6 +376,13 @@ static noxtls_return_t noxtls_nrf54_kmu_revoke_locked(uint32_t slot, uint32_t co
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu read metadata.
+ * @param slot Parameter slot.
+ * @param metadata Parameter metadata.
+ * @param state Parameter state.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_read_metadata(uint32_t slot, uint32_t *metadata, noxtls_nrf54_kmu_state_t *state)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */
@@ -339,6 +394,12 @@ noxtls_return_t noxtls_nrf54_kmu_read_metadata(uint32_t slot, uint32_t *metadata
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu push.
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_push(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */
@@ -350,6 +411,12 @@ noxtls_return_t noxtls_nrf54_kmu_push(uint32_t slot, uint32_t count)
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu push block.
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_push_block(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */
@@ -361,6 +428,12 @@ noxtls_return_t noxtls_nrf54_kmu_push_block(uint32_t slot, uint32_t count)
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu block.
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_block(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */
@@ -372,6 +445,12 @@ noxtls_return_t noxtls_nrf54_kmu_block(uint32_t slot, uint32_t count)
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu provision.
+ * @param slot Parameter slot.
+ * @param data Parameter data.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_provision(uint32_t slot, const noxtls_nrf54_kmu_slot_data_t *data)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */
@@ -383,6 +462,12 @@ noxtls_return_t noxtls_nrf54_kmu_provision(uint32_t slot, const noxtls_nrf54_kmu
     return rc;
 }
 
+/**
+ * @brief Nrf54 kmu revoke.
+ * @param slot Parameter slot.
+ * @param count Parameter count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_kmu_revoke(uint32_t slot, uint32_t count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_TIMEOUT; /* KMU in use by another operation */

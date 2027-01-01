@@ -20,6 +20,8 @@
  * pure ML-DSA certificate signatures and the PEM buffer size helper.
  */
 #include "lb_fixture.h"
+#include "noxtls_config.h"
+#include "common/noxtls_time.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,10 +40,10 @@
 
 #define KEY_EC 100  /* ECDSA P-256 key lb_ec_csr_key / lb_ec_csr_point */
 
-static uint8_t s_tmp[8192];
-static uint8_t s_tbs[8192];
+static uint8_t s_tmp[32768];
+static uint8_t s_tbs[32768];
 #define SLOTS 40U
-static uint8_t s_cert_buf[SLOTS][2048];
+static uint8_t s_cert_buf[SLOTS][16384];
 static uint32_t s_cert_len[SLOTS];
 static x509_certificate_t s_certs[SLOTS];
 
@@ -102,7 +104,7 @@ static uint32_t ext(uint8_t *out, const uint8_t *oid, uint32_t oid_len, int crit
                     const uint8_t *val, uint32_t val_len)
 {
     static const uint8_t crit_true[] = { 0x01, 0x01, 0xFF };
-    uint8_t body[1024];
+    static uint8_t body[16384];
     uint32_t n = 0U;
     n += tlv(&body[n], 0x06U, oid, oid_len);
     if(critical != 0) {
@@ -273,7 +275,7 @@ static uint32_t build_cert(uint8_t *out, const cspec_t *c)
     }
     n += spki(&s_tbs[n], c->subj_key);
     if(c->exts != NULL) {
-        uint8_t e[2048];
+        static uint8_t e[16384];
         uint32_t en = 0U;
         if(c->exts_raw != 0) {
             memcpy(e, c->exts, c->exts_len);
@@ -389,6 +391,77 @@ static noxtls_return_t make_leaf(uint32_t slot, const char *issuer_cn, int signe
 }
 
 /* ------------------------------------------------------------------------- */
+/* Issue 233: required_eku 0 means no EKU constraint, with and without policy */
+/* ------------------------------------------------------------------------- */
+
+/** noxtls_x509_verify_cert_path() without a policy: global trust store, purpose @p eku. */
+static noxtls_return_t verify_no_policy(uint32_t leaf, uint32_t eku)
+{
+    noxtls_x509_verify_params_t params;
+    noxtls_x509_path_t path;
+    noxtls_return_t rc;
+
+    memset(&params, 0, sizeof(params));
+    memset(&path, 0, sizeof(path));
+    params.required_eku = eku;
+    params.path = &path;
+    rc = noxtls_x509_verify_cert_path(&s_certs[leaf], NULL, &params, NULL);
+    noxtls_x509_path_free(&path);
+    return rc;
+}
+
+static int t_eku_unset(void)
+{
+    static const uint8_t eku_code[] = { 0x30, 0x0A, 0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03 };
+    x509_certificate_chain_t anchors;
+    noxtls_x509_verify_policy_t policy;
+    noxtls_x509_verify_params_t params;
+    uint8_t e[256];
+    uint32_t n;
+    size_t base = lb_alloc_live_bytes();
+
+    LB_RUN(make_root());
+    (void)noxtls_x509_certificate_chain_init(&anchors);
+    LB_CHECK_OK(noxtls_x509_certificate_chain_add_der_nocopy(&anchors, s_cert_buf[0], s_cert_len[0]));
+    LB_CHECK_OK(noxtls_x509_trust_store_set(&anchors));
+
+    /* codeSigning only: no purpose set accepts it, a required purpose does not. */
+    n = ext(e, k_oid_eku, sizeof(k_oid_eku), 0, eku_code, sizeof(eku_code));
+    LB_CHECK_OK(make_leaf(1U, "Root", 1, "leaf", e, n));
+    LB_CHECK_OK(verify_no_policy(1U, 0U));
+    LB_CHECK_EQ(verify_no_policy(1U, X509_EKU_SERVER_AUTH), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    LB_CHECK_EQ(verify_no_policy(1U, X509_EKU_CLIENT_AUTH), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    memset(&params, 0, sizeof(params));
+    LB_CHECK_OK(noxtls_x509_check_untrusted_chain(&s_certs[1], NULL, &params));
+    params.required_eku = X509_EKU_SERVER_AUTH;
+    LB_CHECK_EQ(noxtls_x509_check_untrusted_chain(&s_certs[1], NULL, &params),
+                NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    /* The server and client trust functions always set their purpose. */
+    LB_CHECK_EQ(noxtls_x509_verify_server_cert_trust(&s_certs[1], NULL), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    LB_CHECK_EQ(noxtls_x509_verify_client_cert_trust(&s_certs[1], NULL), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    /* An explicit policy with required_eku 0 means the same. */
+    memset(&policy, 0, sizeof(policy));
+    policy.trust_anchors = &anchors;
+    policy.time_mode = NOXTLS_X509_TIME_EXPLICIT;
+    policy.verify_time = T_VALID;
+    LB_CHECK_OK(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, NULL));
+
+    /* An EKU that lists no recognized purpose, and no EKU at all. */
+    n = ext(e, k_oid_eku, sizeof(k_oid_eku), 0, k_eku_docsign, sizeof(k_eku_docsign));
+    LB_CHECK_OK(make_leaf(2U, "Root", 1, "leaf", e, n));
+    LB_CHECK_OK(verify_no_policy(2U, 0U));
+    LB_CHECK_EQ(verify_no_policy(2U, X509_EKU_SERVER_AUTH), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
+    LB_CHECK_OK(make_leaf(3U, "Root", 1, "leaf", NULL, 0U));
+    LB_CHECK_OK(verify_no_policy(3U, 0U));
+    LB_CHECK_OK(verify_no_policy(3U, X509_EKU_SERVER_AUTH));
+
+    noxtls_x509_trust_store_clear();
+    (void)noxtls_x509_certificate_chain_free(&anchors);
+    free_all();
+    return lb_expect_no_leak(base, "eku unset");
+}
+
+/* ------------------------------------------------------------------------- */
 /* Issue 93: EKU / Key Usage presence                                        */
 /* ------------------------------------------------------------------------- */
 
@@ -410,15 +483,15 @@ static int t_eku_ku_presence(void)
     n = ext(e, k_oid_eku, sizeof(k_oid_eku), 0, k_eku_docsign, sizeof(k_eku_docsign));
     LB_CHECK_OK(make_leaf(1U, "Root", 1, "leaf", e, n));
     LB_CHECK_EQ(s_certs[1].ext_key_usage_bits, 0U);
-    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     /* Empty EKU SEQUENCE. */
     n = ext(e, k_oid_eku, sizeof(k_oid_eku), 0, k_eku_empty, sizeof(k_eku_empty));
     LB_CHECK_OK(make_leaf(1U, "Root", 1, "leaf", e, n));
-    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     /* Key Usage present with no bit set. */
     n = ext(e, k_oid_ku, sizeof(k_oid_ku), 1, k_ku_zero, sizeof(k_ku_zero));
     LB_CHECK_OK(make_leaf(1U, "Root", 1, "leaf", e, n));
-    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     /* Sub-CA whose Key Usage has no bit set cannot issue. */
     {
         uint8_t ce[256];
@@ -934,7 +1007,7 @@ static int t_ext_walker(void)
     n += ext(&e[n], k_oid_eku, sizeof(k_oid_eku), 0, eku_code, sizeof(eku_code));
     c.exts_len = n;
     LB_CHECK_OK(make(1U, &c));
-    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    LB_CHECK_EQ(verify(1U, NULL, 0U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_PURPOSE);
     free_all();
     return lb_expect_no_leak(base, "ext walker");
 }
@@ -988,10 +1061,64 @@ static int t_ip_hostname(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Issue 286: commonName host names                                          */
+/* ------------------------------------------------------------------------- */
+
+/** SAN with one GeneralName of @p tag. */
+static uint32_t san_other(uint8_t *out, uint8_t tag, const uint8_t *val, uint32_t len)
+{
+    uint8_t v[128];
+    uint32_t n = tlv(v, tag, val, len);
+    n = tlv(v, 0x30U, v, n);
+    return ext(out, k_oid_san, sizeof(k_oid_san), 0, v, n);
+}
+
+static int t_cn_fallback(void)
+{
+    static const uint8_t ip4[] = { 10, 0, 0, 1 };
+    static const char *const host = "host.example.test";
+    static const char *const mail = "a@example.test";
+    static const char *const uri = "https://example.test/id";
+    uint8_t e[256];
+    uint32_t n;
+    uint32_t i;
+    size_t base = lb_alloc_live_bytes();
+
+    /* A SAN without any dNSName: the matching CN must not count. */
+    for(i = 0U; i < 3U; i++) {
+        if(i == 0U) {
+            n = san_ip(e, ip4, sizeof(ip4));
+        } else if(i == 1U) {
+            n = san_other(e, 0x81U, (const uint8_t *)mail, (uint32_t)strlen(mail));
+        } else {
+            n = san_other(e, 0x86U, (const uint8_t *)uri, (uint32_t)strlen(uri));
+        }
+        LB_CHECK_OK(make_leaf(1U, "Root", 1, host, e, n));
+        LB_CHECK_EQ(noxtls_x509_certificate_matches_hostname(&s_certs[1], (const uint8_t *)host, 0U),
+                    NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH);
+    }
+    /* No SAN at all: RFC 6125 still allows the CN. */
+    LB_CHECK_EQ(noxtls_x509_get_hostname_cn_fallback(), 1);
+    LB_CHECK_OK(make_leaf(1U, "Root", 1, host, NULL, 0U));
+    LB_CHECK_OK(noxtls_x509_certificate_matches_hostname(&s_certs[1], (const uint8_t *)host, 0U));
+    /* RFC 9525: never. dNSName matching is unaffected. */
+    noxtls_x509_set_hostname_cn_fallback(0);
+    LB_CHECK_EQ(noxtls_x509_certificate_matches_hostname(&s_certs[1], (const uint8_t *)host, 0U),
+                NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH);
+    n = san_dns(e, host);
+    LB_CHECK_OK(make_leaf(1U, "Root", 1, "leaf", e, n));
+    LB_CHECK_OK(noxtls_x509_certificate_matches_hostname(&s_certs[1], (const uint8_t *)host, 0U));
+    noxtls_x509_set_hostname_cn_fallback(1);
+    free_all();
+    return lb_expect_no_leak(base, "cn fallback");
+}
+
+/* ------------------------------------------------------------------------- */
 /* Issues 184-187: CRLs                                                      */
 /* ------------------------------------------------------------------------- */
 
 static uint8_t s_crl_buf[6][1024];
+static int s_crl_signer = KEY_EC;
 
 /**
  * Build a CRL issued by the EC root (CN=CRoot) into s_crl_buf[slot]. @p issuer_name overrides the
@@ -1007,7 +1134,7 @@ static uint32_t build_crl(uint32_t slot, const uint8_t *issuer_name, uint32_t is
     uint32_t n = 0U;
     uint32_t i;
     cat(s_tbs, &n, version, sizeof(version));
-    n += sig_alg(&s_tbs[n], KEY_EC);
+    n += sig_alg(&s_tbs[n], s_crl_signer);
     if(issuer_name != NULL) {
         cat(s_tbs, &n, issuer_name, issuer_len);
     } else {
@@ -1038,7 +1165,7 @@ static uint32_t build_crl(uint32_t slot, const uint8_t *issuer_name, uint32_t is
         n += tlv(&s_tbs[n], 0xA0U, e, en);
     }
     n = tlv(s_tbs, 0x30U, s_tbs, n);
-    return sign_wrap(s_crl_buf[slot], s_tbs, n, KEY_EC);
+    return sign_wrap(s_crl_buf[slot], s_tbs, n, s_crl_signer);
 }
 
 static noxtls_x509_crl_t s_crl[6];
@@ -2027,7 +2154,7 @@ static int t_audit_r2_regressions(void)
             cen = tlv(cext, 0x30U, cext, cen);
             /* v1 (no version field) + crlExtensions [0]. */
             n = 0U;
-            n += sig_alg(&s_tbs[n], KEY_EC);
+            n += sig_alg(&s_tbs[n], s_crl_signer);
             n += name_cn(&s_tbs[n], "CRoot");
             cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
             cat(s_tbs, &n, k_next_upd, sizeof(k_next_upd));
@@ -2038,7 +2165,7 @@ static int t_audit_r2_regressions(void)
 
             /* CRL missing nextUpdate -> fails closed with NOXTLS_RETURN_CRL_EXPIRED. */
             n = 0U;
-            n += sig_alg(&s_tbs[n], KEY_EC);
+            n += sig_alg(&s_tbs[n], s_crl_signer);
             n += name_cn(&s_tbs[n], "CRoot");
             cat(s_tbs, &n, k_this_upd, sizeof(k_this_upd));
             n = tlv(s_tbs, 0x30U, s_tbs, n);
@@ -2241,8 +2368,525 @@ static int t_audit_r2_regressions(void)
     return lb_expect_no_leak(base, "round-2 audit regressions");
 }
 
+/* ------------------------------------------------------------------------- */
+/* Issue 124: a CRL whose AKI differs from the issuer SKI                     */
+/* ------------------------------------------------------------------------- */
+
+static int t_crl_key_id(void)
+{
+    static const uint32_t anch[] = { 0U };
+    static const uint8_t revoked40[] = { 40 };
+    static const char *k_next = "491231235959Z";
+    static const uint8_t oid_ski[] = { 0x55, 0x1D, 0x0E };
+    static const uint8_t oid_aki[] = { 0x55, 0x1D, 0x23 };
+    static const uint8_t ski_val[] = { 0x04, 0x04, 'A', 'A', 'A', 'A' };
+    static const uint8_t aki_other[] = { 0x30, 0x06, 0x80, 0x04, 'B', 'B', 'B', 'B' };
+    uint8_t e[256];
+    uint8_t x[64];
+    uint8_t ce[256];
+    uint32_t n;
+    uint32_t len;
+    cspec_t c;
+    noxtls_x509_verify_flags_t flags = 0U;
+    size_t base = lb_alloc_live_bytes();
+
+    n = ext(x, oid_ski, sizeof(oid_ski), 0, ski_val, sizeof(ski_val));
+    memset(&c, 0, sizeof(c));
+    c.issuer_cn = "CRoot";
+    c.subject_cn = "CRoot";
+    c.exts = ce;
+    c.exts_len = ca_exts(ce, x, n);
+    c.subj_key = KEY_EC;
+    c.signer_key = KEY_EC;
+    c.serial = 1;
+    LB_CHECK_OK(make(0U, &c));
+    LB_CHECK_OK(make_leaf(1U, "CRoot", KEY_EC, "leaf", NULL, 0U));
+
+    /* Signed with the issuer key, but naming another key identifier: still applies. */
+    n = ext(e, oid_aki, sizeof(oid_aki), 0, aki_other, sizeof(aki_other));
+    len = build_crl(0U, NULL, 0U, k_next, revoked40, 1U, NULL, 0U, e, n);
+    LB_CHECK_OK(parse_crl(0U, len));
+    LB_CHECK_EQ(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 0U, NULL), NOXTLS_RETURN_CERT_REVOKED);
+    free_crls();
+
+    /* Signed with another key and saying so (rollover): not applied, status unavailable. */
+    s_crl_signer = 3;
+    len = build_crl(0U, NULL, 0U, k_next, revoked40, 1U, NULL, 0U, e, n);
+    s_crl_signer = KEY_EC;
+    LB_CHECK_OK(parse_crl(0U, len));
+    LB_CHECK_OK(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 0U, &flags));
+    LB_CHECK((flags & NOXTLS_X509_VERIFY_FLAG_CRL_LEVEL_UNCOVERED) != 0U);
+    LB_CHECK_EQ(verify_ex(1U, NULL, 0U, anch, 1U, &s_crl[0], 1U, NULL), NOXTLS_RETURN_CRL_VERIFY_FAILED);
+    free_crls();
+    free_all();
+    return lb_expect_no_leak(base, "crl key id");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Issue 125: name constraint work limits                                    */
+/* ------------------------------------------------------------------------- */
+
+/** nameConstraints: @p count excluded dNSName subtrees of @p base_len octets. */
+static uint32_t nc_many(uint8_t *out, uint32_t count, uint32_t base_len)
+{
+    static uint8_t v[16000];
+    uint8_t one[260];
+    uint8_t name[200];
+    uint32_t n = 0U;
+    uint32_t i;
+    memset(name, 'x', sizeof(name));
+    for(i = 0U; i < count; i++) {
+        uint32_t m = tlv(one, 0x82U, name, base_len);
+        n += tlv(&v[n], 0x30U, one, m);
+    }
+    n = tlv(v, 0xA1U, v, n);
+    n = tlv(v, 0x30U, v, n);
+    return ext(out, k_oid_nc, sizeof(k_oid_nc), 1, v, n);
+}
+
+/** subjectAltName with @p count dNSName entries of @p len octets. */
+static uint32_t san_many(uint8_t *out, uint32_t count, uint32_t len)
+{
+    static uint8_t v[16000];
+    uint8_t name[200];
+    uint32_t n = 0U;
+    uint32_t i;
+    memset(name, 'y', sizeof(name));
+    name[1] = (uint8_t)'.';
+    for(i = 0U; i < count; i++) {
+        n += tlv(&v[n], 0x82U, name, len);
+    }
+    n = tlv(v, 0x30U, v, n);
+    return ext(out, k_oid_san, sizeof(k_oid_san), 0, v, n);
+}
+
+/** Sub CA @p slot with subject @p cn issued by @p issuer_cn, carrying @p nc. */
+static int make_nc_ca(uint32_t slot, const char *issuer_cn, int signer, const char *cn, int key,
+                      const uint8_t *nc, uint32_t nc_len)
+{
+    static uint8_t e[16000];
+    cspec_t c;
+    memset(&c, 0, sizeof(c));
+    c.issuer_cn = issuer_cn;
+    c.subject_cn = cn;
+    c.exts = e;
+    c.exts_len = ca_exts(e, nc, nc_len);
+    c.subj_key = key;
+    c.signer_key = signer;
+    c.serial = (uint8_t)(slot + 1U);
+    LB_CHECK_OK(make(slot, &c));
+    return 0;
+}
+
+static int t_nc_budget(void)
+{
+    static const uint32_t anch[] = { 0U };
+    static const uint32_t pres1[] = { 2U };
+    static const uint32_t pres2[] = { 3U, 2U };
+    static uint8_t nc[16000];
+    static uint8_t e[16000];
+    uint32_t ncl;
+    uint32_t n;
+
+    LB_RUN(make_root());
+    /* Subtree cap (default 128). */
+    ncl = nc_many(nc, 128U, 8U);
+    LB_RUN(make_nc_ca(2U, "Root", 1, "Sub", 2, nc, ncl));
+    n = san_dns(e, "ok.example");
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_OK(verify(1U, pres1, 1U, anch, 1U));
+    ncl = nc_many(nc, 129U, 8U);
+    LB_RUN(make_nc_ca(2U, "Root", 1, "Sub", 2, nc, ncl));
+    LB_CHECK_EQ(verify(1U, pres1, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+
+    /* SAN cap (default 256). */
+    ncl = nc_many(nc, 1U, 8U);
+    LB_RUN(make_nc_ca(2U, "Root", 1, "Sub", 2, nc, ncl));
+    n = san_many(e, 256U, 4U);
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_OK(verify(1U, pres1, 1U, anch, 1U));
+    n = san_many(e, 257U, 4U);
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_EQ(verify(1U, pres1, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+
+    /* The comparison budget is shared by every constrained CA of the path: 150 x 128 comparisons
+     * of 3 units fit once (57600 of 65536) but not twice. */
+    ncl = nc_many(nc, 128U, 66U);
+    LB_RUN(make_nc_ca(2U, "Root", 1, "Sub", 2, nc, ncl));
+    n = san_many(e, 150U, 66U);
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_OK(verify(1U, pres1, 1U, anch, 1U));
+    LB_RUN(make_nc_ca(3U, "Sub", 2, "Sub2", 3, nc, ncl));
+    LB_CHECK_OK(make_leaf(1U, "Sub2", 3, "leaf", e, n));
+    LB_CHECK_EQ(verify(1U, pres2, 2U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    free_all();
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Issue 128: name constraint edge cases                                     */
+/* ------------------------------------------------------------------------- */
+
+static int t_nc_malformed(void)
+{
+    static const uint32_t anch[] = { 0U };
+    static const uint32_t pres[] = { 2U };
+    static const struct { uint8_t tag; const char *base; } bad[] = {
+        { 0x82U, "bad.example." }, { 0x82U, "bad..example" }, { 0x82U, "*.example" }, { 0x82U, "." },
+        { 0x82U, "http://bad.example" }, { 0x82U, "bad example" },
+        { 0x81U, "example.com." }, { 0x81U, "@example.com" }, { 0x81U, "user@" }, { 0x81U, "a@b@c" },
+    };
+    static const char *good_email[] = { "user@example.com", "example.com", ".example.com" };
+    static const uint8_t ip_short[] = { 10, 0, 0, 0 };
+    static const uint8_t ip_holes[] = { 10, 0, 0, 0, 255, 0, 255, 0 };
+    static const uint8_t ip_ok[] = { 10, 0, 0, 0, 255, 255, 240, 0 };
+    uint8_t nc[300];
+    uint8_t e[300];
+    uint8_t ce[600];
+    uint32_t ncl;
+    uint32_t n;
+    uint32_t i;
+    cspec_t c;
+
+    LB_RUN(make_root());
+    memset(&c, 0, sizeof(c));
+    c.issuer_cn = "Root";
+    c.subject_cn = "Sub";
+    c.subj_key = 2;
+    c.signer_key = 1;
+    c.serial = 2;
+    c.exts = ce;
+    /* A base that can never match must reject the CA rather than lift the exclusion. */
+    for(i = 0U; i < (sizeof(bad) / sizeof(bad[0])); i++) {
+        ncl = nc_one(nc, 1, 1, bad[i].tag, (const uint8_t *)bad[i].base, (uint32_t)strlen(bad[i].base));
+        c.exts_len = ca_exts(ce, nc, ncl);
+        if(make(2U, &c) == NOXTLS_RETURN_SUCCESS) {
+            printf("accepted base '%s'\n", bad[i].base);
+            return 1;
+        }
+    }
+    for(i = 0U; i < 3U; i++) {
+        ncl = nc_one(nc, 1, 1, 0x81U, (const uint8_t *)good_email[i], (uint32_t)strlen(good_email[i]));
+        c.exts_len = ca_exts(ce, nc, ncl);
+        LB_CHECK_OK(make(2U, &c));
+    }
+    ncl = nc_one(nc, 1, 1, 0x87U, ip_short, sizeof(ip_short));
+    c.exts_len = ca_exts(ce, nc, ncl);
+    LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+    ncl = nc_one(nc, 1, 1, 0x87U, ip_holes, sizeof(ip_holes));
+    c.exts_len = ca_exts(ce, nc, ncl);
+    LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+    ncl = nc_one(nc, 1, 1, 0x87U, ip_ok, sizeof(ip_ok));
+    c.exts_len = ca_exts(ce, nc, ncl);
+    LB_CHECK_OK(make(2U, &c));
+
+    /* A trailing dot on the name does not escape an excluded subtree. */
+    ncl = nc_one(nc, 1, 1, 0x82U, (const uint8_t *)"bad.example", 11U);
+    LB_RUN(make_nc_sub(nc, ncl));
+    n = san_dns(e, "x.bad.example.");
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "leaf", e, n));
+    LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "x.bad.example.", NULL, 0U));
+    LB_CHECK_EQ(verify(1U, pres, 1U, anch, 1U), NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED);
+
+    /* A single-label CN is not a hostname to the matcher, so it cannot slip past constraints. */
+    LB_CHECK_OK(make_leaf(1U, "Sub", 2, "localhost", NULL, 0U));
+    LB_CHECK_EQ(noxtls_x509_certificate_matches_hostname(&s_certs[1], (const uint8_t *)"localhost", 9U),
+                NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH);
+    free_all();
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Issue 129: policyConstraints / inhibitAnyPolicy are refused when critical  */
+/* ------------------------------------------------------------------------- */
+
+static int t_policy_extensions(void)
+{
+    static const uint8_t oid_pc[] = { 0x55, 0x1D, 0x24 };
+    static const uint8_t oid_iap[] = { 0x55, 0x1D, 0x36 };
+    static const uint8_t oid_pm[] = { 0x55, 0x1D, 0x21 };
+    static const uint8_t pc_val[] = { 0x30, 0x03, 0x80, 0x01, 0x00 };
+    static const uint8_t iap_val[] = { 0x02, 0x01, 0x00 };
+    static const uint8_t pm_val[] = { 0x30, 0x00 };
+    uint8_t x[64];
+    uint8_t ce[256];
+    uint32_t n;
+    cspec_t c;
+
+    memset(&c, 0, sizeof(c));
+    c.issuer_cn = "Root";
+    c.subject_cn = "Sub";
+    c.subj_key = 2;
+    c.signer_key = 1;
+    c.serial = 2;
+    c.exts = ce;
+    n = ext(x, oid_pc, sizeof(oid_pc), 1, pc_val, sizeof(pc_val));
+    c.exts_len = ca_exts(ce, x, n);
+    LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+    n = ext(x, oid_iap, sizeof(oid_iap), 1, iap_val, sizeof(iap_val));
+    c.exts_len = ca_exts(ce, x, n);
+    LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+    n = ext(x, oid_pm, sizeof(oid_pm), 1, pm_val, sizeof(pm_val));
+    c.exts_len = ca_exts(ce, x, n);
+    LB_CHECK(make(2U, &c) != NOXTLS_RETURN_SUCCESS);
+    free_all();
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Issues 135 / 136: EncryptedPrivateKeyInfo                                 */
+/* ------------------------------------------------------------------------- */
+
+#if NOXTLS_FEATURE_AES_CBC
+/* openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA1|SHA224 -iter 1000, password "noxtls". */
+static const uint8_t k_p8_sha1[] = {
+    0x30, 0x81, 0xDE, 0x30, 0x49, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x0D,
+    0x30, 0x3C, 0x30, 0x1B, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x0C, 0x30,
+    0x0E, 0x04, 0x08, 0xC9, 0x18, 0x6E, 0x80, 0xD2, 0xB2, 0x06, 0xAF, 0x02, 0x02, 0x03, 0xE8, 0x30,
+    0x1D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2A, 0x04, 0x10, 0xFF, 0x51,
+    0xA7, 0xE0, 0x92, 0xF3, 0x5F, 0x55, 0x96, 0xBB, 0xBA, 0xC4, 0x71, 0x84, 0x7C, 0x66, 0x04, 0x81,
+    0x90, 0xC6, 0xE8, 0xF1, 0x8B, 0x92, 0x44, 0x73, 0x61, 0x95, 0x73, 0xA5, 0x96, 0xED, 0x60, 0x4E,
+    0x62, 0x97, 0xB8, 0xB3, 0x56, 0xA6, 0x1C, 0xC6, 0xB0, 0x9C, 0x62, 0xD5, 0x72, 0xF4, 0xF4, 0xA0,
+    0xA4, 0x20, 0xB6, 0xB7, 0xD8, 0x26, 0x80, 0x49, 0x83, 0x6B, 0xCB, 0xE9, 0xC0, 0x77, 0x8B, 0xC0,
+    0xBC, 0x3B, 0xD8, 0x0E, 0xE9, 0xE7, 0xA9, 0xF3, 0x5B, 0xF9, 0x5A, 0x0A, 0x81, 0x42, 0x01, 0xA4,
+    0x1F, 0x98, 0x27, 0x36, 0x35, 0xCE, 0xA0, 0xD4, 0x3E, 0x0A, 0xE1, 0xEB, 0x0E, 0xCD, 0xF6, 0xB1,
+    0xED, 0xFC, 0xBA, 0x8A, 0xD4, 0x1D, 0x12, 0x57, 0x9B, 0x47, 0x51, 0xFC, 0x7A, 0x05, 0xD5, 0x6B,
+    0x32, 0x39, 0xA6, 0x77, 0xCE, 0x40, 0x14, 0xF7, 0xB8, 0x84, 0xF7, 0x22, 0x54, 0xEA, 0xC8, 0xAF,
+    0x9F, 0xD2, 0x00, 0x65, 0x90, 0x35, 0x43, 0x6F, 0x83, 0xED, 0x11, 0x6C, 0xA8, 0x47, 0x0C, 0x92,
+    0xB0, 0x5D, 0x5D, 0x29, 0xBB, 0xC5, 0xFC, 0xF4, 0xBE, 0xD4, 0x87, 0x59, 0x3E, 0x4F, 0x1D, 0xD2,
+    0x0F,
+};
+static const uint8_t k_p8_sha224[] = {
+    0x30, 0x81, 0xEC, 0x30, 0x57, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x0D,
+    0x30, 0x4A, 0x30, 0x29, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x0C, 0x30,
+    0x1C, 0x04, 0x08, 0xC3, 0xB4, 0xAC, 0xDE, 0x44, 0xD5, 0xF2, 0xA3, 0x02, 0x02, 0x03, 0xE8, 0x30,
+    0x0C, 0x06, 0x08, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x02, 0x08, 0x05, 0x00, 0x30, 0x1D, 0x06,
+    0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2A, 0x04, 0x10, 0xDE, 0x9C, 0x5E, 0xE0,
+    0x42, 0x74, 0x36, 0x8B, 0x9F, 0xDC, 0xAB, 0x33, 0x99, 0xC4, 0x4D, 0x8E, 0x04, 0x81, 0x90, 0xDB,
+    0x12, 0x2D, 0x93, 0x7D, 0x74, 0x87, 0x91, 0x94, 0x22, 0xBA, 0x89, 0x3F, 0xD9, 0x64, 0xED, 0x40,
+    0x8C, 0x2F, 0x84, 0x73, 0xC3, 0xC3, 0xAD, 0x90, 0x3E, 0x8E, 0xE4, 0x66, 0xE1, 0xE8, 0xF8, 0x77,
+    0xF5, 0x42, 0x57, 0x18, 0xBD, 0xBE, 0x6C, 0x36, 0x34, 0xBB, 0xF4, 0x4A, 0x3D, 0x44, 0x0D, 0x0D,
+    0x81, 0xF2, 0x40, 0xD8, 0xD8, 0xCC, 0x68, 0x3F, 0x0F, 0x1F, 0xD3, 0x42, 0xE0, 0xFD, 0x1F, 0xBF,
+    0x1C, 0x5A, 0xD4, 0x47, 0x37, 0x34, 0xA3, 0x6A, 0xD0, 0x6B, 0xEA, 0x67, 0xDB, 0x2C, 0x71, 0xEB,
+    0x44, 0x6D, 0x02, 0x88, 0x5C, 0xF8, 0x7D, 0x48, 0x44, 0x60, 0x5E, 0x55, 0xFE, 0xC3, 0x18, 0xE2,
+    0x17, 0x97, 0xDE, 0x0B, 0x4D, 0xCC, 0xA0, 0x23, 0x94, 0x30, 0x51, 0xE4, 0x9F, 0xE1, 0xBE, 0xDF,
+    0x7F, 0x8A, 0x99, 0x56, 0xD5, 0xA2, 0xF8, 0xE6, 0x4D, 0x5F, 0xE5, 0x60, 0x1E, 0x6B, 0x60, 0x22,
+    0x5C, 0x4C, 0xB8, 0x17, 0xC7, 0x04, 0x80, 0x11, 0x67, 0x94, 0x56, 0x9E, 0xE8, 0x30, 0xF4,
+};
+
+static noxtls_return_t p8_parse(const uint8_t *der, uint32_t len)
+{
+    x509_private_key_t key;
+    noxtls_return_t rc;
+    (void)noxtls_x509_private_key_init(&key);
+    rc = noxtls_x509_private_key_parse_der_with_password(&key, der, len, (const uint8_t *)"noxtls", 6U);
+    if((rc == NOXTLS_RETURN_SUCCESS) && (key.key_type != X509_PRIVATE_KEY_ECC)) {
+        rc = NOXTLS_RETURN_FAILED;
+    }
+    (void)noxtls_x509_private_key_free(&key);
+    return rc;
+}
+
+/**
+ * Copy one TLV, appending a NULL element inside the node reached by following @p path (child
+ * indexes); depth 0 means the node itself.
+ */
+static uint32_t inject(uint8_t *out, const uint8_t *in, uint32_t *pos, const int *path, int depth)
+{
+    static const uint8_t extra[] = { 0x05, 0x00 };
+    uint8_t body[512];
+    uint8_t tag = in[*pos];
+    uint32_t clen = 0U;
+    uint32_t end;
+    uint32_t n = 0U;
+    int child = 0;
+
+    *pos += 1U;
+    if(in[*pos] < 0x80U) {
+        clen = in[(*pos)++];
+    } else {
+        uint32_t k = in[(*pos)++] & 0x7FU;
+        while(k-- > 0U) {
+            clen = (clen << 8U) | in[(*pos)++];
+        }
+    }
+    end = *pos + clen;
+    if(depth < 0) {
+        n = clen;
+        memcpy(body, &in[*pos], clen);
+        *pos = end;
+    } else {
+        while(*pos < end) {
+            int next = -1;
+            if((depth > 0) && (child == path[0])) {
+                next = depth - 1;
+            }
+            n += inject(&body[n], in, pos, (next >= 0) ? &path[1] : path, next);
+            child++;
+        }
+        if(depth == 0) {
+            memcpy(&body[n], extra, sizeof(extra));
+            n += (uint32_t)sizeof(extra);
+        }
+    }
+    return tlv(out, tag, body, n);
+}
+#endif
+
+static int t_encrypted_pkcs8(void)
+{
+#if NOXTLS_FEATURE_AES_CBC
+    /* { depth, child indexes }: EncryptedPrivateKeyInfo, AlgorithmIdentifier, PBES2-params,
+     * keyDerivationFunc, PBKDF2-params, encryptionScheme. */
+    static const struct { int depth; int path[4]; const char *what; } k_cases_p8[] = {
+        { 0, { 0 }, "EncryptedPrivateKeyInfo" },
+        { 1, { 0 }, "AlgorithmIdentifier" },
+        { 2, { 0, 1 }, "PBES2-params" },
+        { 3, { 0, 1, 0 }, "keyDerivationFunc" },
+        { 4, { 0, 1, 0, 1 }, "PBKDF2-params" },
+        { 3, { 0, 1, 1 }, "encryptionScheme" },
+    };
+    uint8_t buf[600];
+    uint32_t pos;
+    uint32_t n;
+    uint32_t i;
+
+    LB_CHECK_OK(p8_parse(k_p8_sha1, sizeof(k_p8_sha1)));
+    for(i = 0U; i < (sizeof(k_cases_p8) / sizeof(k_cases_p8[0])); i++) {
+        pos = 0U;
+        n = inject(buf, k_p8_sha1, &pos, k_cases_p8[i].path, k_cases_p8[i].depth);
+        LB_CHECK_EQ(n > sizeof(k_p8_sha1), 1);
+        if(p8_parse(buf, n) == NOXTLS_RETURN_SUCCESS) {
+            printf("trailing data accepted in %s\n", k_cases_p8[i].what);
+            return 1;
+        }
+    }
+    memcpy(buf, k_p8_sha1, sizeof(k_p8_sha1));
+    buf[sizeof(k_p8_sha1)] = 0U;
+    LB_CHECK(p8_parse(buf, (uint32_t)sizeof(k_p8_sha1) + 1U) != NOXTLS_RETURN_SUCCESS);
+#if NOXTLS_FEATURE_PBKDF2 && NOXTLS_FEATURE_SHA224
+    LB_CHECK_OK(p8_parse(k_p8_sha224, sizeof(k_p8_sha224)));
+#else
+    (void)k_p8_sha224;
+#endif
+    return 0;
+#else
+    return 77;
+#endif
+}
+
+/* ------------------------------------------------------------------------- */
+/* Issue 317: the current-clock mode and an installed clock                  */
+/* ------------------------------------------------------------------------- */
+
+static int64_t s_installed_now;
+
+static int64_t installed_clock(void)
+{
+    return s_installed_now;
+}
+
+static int t_installed_clock(void)
+{
+    static const int64_t k_2000 = 946684800LL;  /* before notBefore of the test certificates */
+    static const int64_t k_2060 = 2840140800LL; /* after their notAfter */
+    x509_certificate_chain_t anchors;
+    noxtls_x509_verify_policy_t policy;
+    noxtls_x509_verify_flags_t flags = 0U;
+    uint32_t len;
+    size_t base = lb_alloc_live_bytes();
+    uint8_t e[256];
+    cspec_t c;
+
+    /* EC root CN=CRoot (slot 0), the issuer build_crl() signs for, and a leaf (slot 1). */
+    memset(&c, 0, sizeof(c));
+    c.issuer_cn = "CRoot";
+    c.subject_cn = "CRoot";
+    c.exts = e;
+    c.exts_len = ca_exts(e, NULL, 0U);
+    c.subj_key = KEY_EC;
+    c.signer_key = KEY_EC;
+    c.serial = 1;
+    LB_CHECK_OK(make(0U, &c));
+    LB_CHECK_OK(make_leaf(1U, "CRoot", KEY_EC, "leaf", NULL, 0U));
+    (void)noxtls_x509_certificate_chain_init(&anchors);
+    LB_CHECK_OK(noxtls_x509_certificate_chain_add_der_nocopy(&anchors, s_cert_buf[0], s_cert_len[0]));
+    LB_CHECK_OK(noxtls_x509_trust_store_set(&anchors));
+    memset(&policy, 0, sizeof(policy));
+    policy.trust_anchors = &anchors; /* time_mode: NOXTLS_X509_TIME_SYSTEM */
+
+    /* An installed clock judges validity, whatever NOXTLS_HAVE_TIME says. */
+    noxtls_platform_set_time(installed_clock);
+    LB_CHECK_EQ(noxtls_time_source_configured(), 1);
+    s_installed_now = k_2060;
+    LB_CHECK_EQ(noxtls_x509_certificate_check_validity(&s_certs[1]), NOXTLS_RETURN_CERT_EXPIRED);
+    LB_CHECK_EQ(noxtls_x509_verify_server_cert_trust_ex(&s_certs[1], NULL, NULL, &flags),
+                NOXTLS_RETURN_CERT_EXPIRED);
+    LB_CHECK_EQ(flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED, 0U);
+    LB_CHECK_EQ(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, NULL), NOXTLS_RETURN_CERT_EXPIRED);
+    s_installed_now = k_2000;
+    LB_CHECK_EQ(noxtls_x509_verify_server_cert_trust(&s_certs[1], NULL), NOXTLS_RETURN_CERT_NOT_YET_VALID);
+    s_installed_now = T_VALID;
+    LB_CHECK_OK(noxtls_x509_verify_server_cert_trust_ex(&s_certs[1], NULL, NULL, &flags));
+    LB_CHECK_EQ(flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED, 0U);
+
+    /* CRL freshness as well: a current CRL covers the leaf, one that ran out in 2026 does not. */
+    policy.require_crl_coverage = 1U;
+    len = build_crl(1U, NULL, 0U, "491231235959Z", NULL, 0U, NULL, 0U, NULL, 0U);
+    LB_CHECK_OK(parse_crl(1U, len));
+    policy.crl = &s_crl[1];
+    LB_CHECK_OK(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, &flags));
+    len = build_crl(0U, NULL, 0U, "260101000000Z", NULL, 0U, NULL, 0U, NULL, 0U);
+    LB_CHECK_OK(parse_crl(0U, len));
+    policy.crl = &s_crl[0];
+    LB_CHECK_EQ(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, &flags),
+                NOXTLS_RETURN_CRL_EXPIRED);
+    LB_CHECK((flags & NOXTLS_X509_VERIFY_FLAG_CRL_EXPIRED) != 0U);
+
+    /* A configured clock that cannot tell the time fails, it does not skip. */
+    s_installed_now = -1;
+    LB_CHECK(noxtls_x509_certificate_check_validity(&s_certs[1]) != NOXTLS_RETURN_SUCCESS);
+    LB_CHECK(noxtls_x509_verify_server_cert_trust(&s_certs[1], NULL) != NOXTLS_RETURN_SUCCESS);
+
+    /* Without an installed clock: libc time(), or no clock at all and a visible skip. */
+    noxtls_platform_set_time(NULL);
+    LB_CHECK_OK(noxtls_x509_verify_server_cert_trust_ex(&s_certs[1], NULL, NULL, &flags));
+#if NOXTLS_HAVE_TIME
+    LB_CHECK_EQ(noxtls_time_source_configured(), 1);
+    LB_CHECK_EQ(flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED, 0U);
+#else
+    LB_CHECK_EQ(noxtls_time_source_configured(), 0);
+    LB_CHECK((flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED) != 0U);
+    LB_CHECK_OK(noxtls_x509_certificate_check_validity(&s_certs[1]));
+    /* The flag is there on a failure too, and the stale CRL is not judged. */
+    LB_CHECK_OK(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, &flags));
+    LB_CHECK((flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED) != 0U);
+    LB_CHECK_EQ(flags & NOXTLS_X509_VERIFY_FLAG_CRL_EXPIRED, 0U);
+    noxtls_x509_trust_store_clear();
+    LB_CHECK(noxtls_x509_verify_server_cert_trust_ex(&s_certs[1], NULL, NULL, &flags) !=
+             NOXTLS_RETURN_SUCCESS);
+    LB_CHECK((flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED) != 0U);
+    /* An explicit time does not report a skip. */
+    policy.crl = NULL;
+    policy.require_crl_coverage = 0U;
+    policy.time_mode = NOXTLS_X509_TIME_EXPLICIT;
+    policy.verify_time = T_VALID;
+    LB_CHECK_OK(noxtls_x509_verify_cert_with_policy(&s_certs[1], NULL, &policy, &flags));
+    LB_CHECK_EQ(flags & NOXTLS_X509_VERIFY_FLAG_TIME_NOT_CHECKED, 0U);
+#endif
+
+    noxtls_x509_trust_store_clear();
+    free_crls();
+    (void)noxtls_x509_certificate_chain_free(&anchors);
+    free_all();
+    return lb_expect_no_leak(base, "installed clock");
+}
+
 static const lb_test_case_t k_cases[] = {
+    { "x509_audit_installed_clock", t_installed_clock },
     { "x509_audit_eku_ku_presence", t_eku_ku_presence },
+    { "x509_audit_eku_unset", t_eku_unset },
     { "x509_audit_name_constraints", t_name_constraints },
     { "x509_audit_path_budget", t_path_budget },
     { "x509_audit_anchor_constraints", t_anchor_constraints },
@@ -2250,7 +2894,13 @@ static const lb_test_case_t k_cases[] = {
     { "x509_audit_validity_required", t_validity_required },
     { "x509_audit_ext_walker", t_ext_walker },
     { "x509_audit_ip_hostname", t_ip_hostname },
+    { "x509_audit_cn_fallback", t_cn_fallback },
     { "x509_audit_crl_semantics", t_crl_semantics },
+    { "x509_audit_crl_key_id", t_crl_key_id },
+    { "x509_audit_nc_budget", t_nc_budget },
+    { "x509_audit_nc_malformed", t_nc_malformed },
+    { "x509_audit_policy_extensions", t_policy_extensions },
+    { "x509_audit_encrypted_pkcs8", t_encrypted_pkcs8 },
 #if NOXTLS_FEATURE_ML_DSA && defined(NOXTLS_HAVE_CERT_WRITE) && NOXTLS_HAVE_CERT_WRITE
     { "x509_audit_mldsa_cert_signature", t_mldsa_cert_signature },
 #endif

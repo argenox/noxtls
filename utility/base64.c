@@ -86,8 +86,7 @@ int32_t noxtls_base64_encode_ex(const uint8_t * input, uint32_t len, uint8_t * o
     }
 
     remaining = len;
-    while (remaining >= BASE64_ENCODE_BLOCK_BYTES)
-    {
+    while (remaining >= BASE64_ENCODE_BLOCK_BYTES) {
         val = (((uint32_t)input[in_ix] << BASE64_OCTET_SHIFT_0)
              | ((uint32_t)input[in_ix + 1U] << BASE64_OCTET_SHIFT_1)
              | (uint32_t)input[in_ix + 2U]);
@@ -366,4 +365,104 @@ uint8_t noxtls_base64_decode_char(uint8_t c)
     }
 
     return 0U;
+}
+
+static uint8_t base64url_char(uint32_t v)
+{
+    uint8_t c = (uint8_t)'_';
+
+    if(v < 26U) {
+        c = (uint8_t)((uint32_t)'A' + v);
+    } else if(v < 52U) {
+        c = (uint8_t)((uint32_t)'a' + (v - 26U));
+    } else if(v < 62U) {
+        c = (uint8_t)((uint32_t)'0' + (v - 52U));
+    } else if(v == 62U) {
+        c = (uint8_t)'-';
+    } else {
+        /* MISRA 15.7: value 63 */
+    }
+    return c;
+}
+
+/** Sextet of a base64url character, or 64 when it is not one. */
+static uint32_t base64url_value(uint8_t c)
+{
+    uint32_t v = 64U;
+
+    if((c >= (uint8_t)'A') && (c <= (uint8_t)'Z')) {
+        v = (uint32_t)c - (uint32_t)'A';
+    } else if((c >= (uint8_t)'a') && (c <= (uint8_t)'z')) {
+        v = ((uint32_t)c - (uint32_t)'a') + 26U;
+    } else if((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) {
+        v = ((uint32_t)c - (uint32_t)'0') + 52U;
+    } else if(c == (uint8_t)'-') {
+        v = 62U;
+    } else if(c == (uint8_t)'_') {
+        v = 63U;
+    } else {
+        /* MISRA 15.7: not in the alphabet */
+    }
+    return v;
+}
+
+int32_t noxtls_base64url_encode(const uint8_t *input, uint32_t len, uint8_t *output, uint32_t out_max)
+{
+    uint32_t bits = 0U;
+    uint32_t have = 0U;
+    uint32_t pos = 0U;
+    uint32_t i = 0U;
+
+    if((input == NULL) || (output == NULL) || (len > BASE64_MAX_ENCODE_INPUT_LEN)) {
+        return -1;
+    }
+    if((((len / 3U) * 4U) + (((len % 3U) == 0U) ? 0U : ((len % 3U) + 1U))) > out_max) {
+        return -1;
+    }
+    for(i = 0U; i < len; i += 1U) {
+        bits = ((bits << 8U) | (uint32_t)input[i]) & 0x3FFFU;
+        have += 8U;
+        while(have >= 6U) {
+            have -= 6U;
+            output[pos] = base64url_char((bits >> have) & 0x3FU);
+            pos += 1U;
+        }
+    }
+    if(have != 0U) {
+        output[pos] = base64url_char((bits << (6U - have)) & 0x3FU);
+        pos += 1U;
+    }
+    return (int32_t)pos;
+}
+
+int32_t noxtls_base64url_decode(const uint8_t *input, uint32_t len, uint8_t *output, uint32_t out_max)
+{
+    uint32_t bits = 0U;
+    uint32_t have = 0U;
+    uint32_t pos = 0U;
+    uint32_t i = 0U;
+
+    if((input == NULL) || (output == NULL) || ((len % 4U) == 1U) || (len > (uint32_t)INT32_MAX)) {
+        return -1;
+    }
+    for(i = 0U; i < len; i += 1U) {
+        uint32_t v = base64url_value(input[i]);
+        if(v > 63U) {
+            return -1;
+        }
+        bits = ((bits << 6U) | v) & 0x3FFFU;
+        have += 6U;
+        if(have >= 8U) {
+            have -= 8U;
+            if(pos >= out_max) {
+                return -1;
+            }
+            output[pos] = (uint8_t)((bits >> have) & 0xFFU);
+            pos += 1U;
+        }
+    }
+    if((bits & ((1UL << have) - 1UL)) != 0U) {
+        return -1;
+    }
+    return (int32_t)pos;
 }

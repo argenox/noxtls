@@ -597,16 +597,14 @@ The full list is in [Security fixes in 0.3.0](../security-fixes-0.3.0.md) and [S
 uint32_t noxtls_parse_der(const uint8_t * data, uint32_t len);
 ```
 
-Walk a DER buffer and check that every TLV is well formed.
-
-Structural validation only: no value is decoded or returned. The pretty-printing of the decoded tree is compiled in only when NOXTLS_ASN1_DEBUG is enabled. Note that the return type is a plain integer status, not noxtls_return_t.
+Parse DER.
 
 **Parameters:**
 
-- `data` (in): DER bytes to check. Not modified and not retained.
-- `len` (in): Length of data in bytes.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** 0 when every tag, length and nested value is consistent and the buffer is consumed exactly. 1 when data is NULL, len is 0, or a TLV is malformed or truncated.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_length`
 
@@ -614,15 +612,15 @@ Structural validation only: no value is decoded or returned. The pretty-printing
 uint32_t noxtls_asn1_put_length(uint8_t *out, uint32_t out_max, uint32_t len);
 ```
 
-Encode a DER length field.
+Encode length in DER format into out. Returns bytes written (1 or 2-5), or 0 if length too large.
 
 **Parameters:**
 
-- `out` (out): Receives the length octets. Caller-allocated, out_max bytes; 5 bytes always suffice.
-- `out_max` (in): Capacity of out in bytes.
-- `len` (in): Length value to encode. Short form (1 byte) below 128, otherwise long form with 1 to 4 length octets.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** Number of bytes written (1 to 5), or 0 when out is NULL or out_max is too small.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_integer`
 
@@ -630,18 +628,16 @@ Encode a DER length field.
 uint32_t noxtls_asn1_put_integer(uint8_t *out, uint32_t out_max, const uint8_t *int_be, uint32_t int_be_len);
 ```
 
-Encode a DER INTEGER (tag 0x02) from an unsigned big-endian value.
-
-Leading zero bytes are removed and a single 0x00 is prepended when the top bit of the first remaining byte is set, so the value always encodes as a non-negative minimal INTEGER. Worst-case output is int_be_len + 6 bytes.
+Encode INTEGER from big-endian buffer. Skips leading zeros, adds 0x00 if high bit set. Returns bytes written, or 0 on error (buffer too small).
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `int_be` (in): Unsigned magnitude, big-endian, int_be_len bytes. Not retained.
-- `int_be_len` (in): Length of int_be in bytes. Must be 1 or more.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `int_be` (in): Int be.
+- `int_be_len` (in): Int be length.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_sequence`
 
@@ -649,18 +645,16 @@ Leading zero bytes are removed and a single 0x00 is prepended when the top bit o
 uint32_t noxtls_asn1_put_sequence(uint8_t *out, uint32_t out_max, const uint8_t *contents, uint32_t contents_len);
 ```
 
-Wrap already-encoded contents in a DER SEQUENCE (tag 0x30).
-
-Output size is 1 tag byte, 1 to 5 length bytes and contents_len bytes.
+Encode SEQUENCE: write 0x30 + length + contents. Returns total bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes. Must not overlap contents.
-- `out_max` (in): Capacity of out in bytes.
-- `contents` (in): Concatenated DER elements that form the SEQUENCE body. May be NULL only when contents_len is 0.
-- `contents_len` (in): Length of contents in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `contents` (in): Contents.
+- `contents_len` (in): Contents length.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_oid_raw`
 
@@ -668,16 +662,16 @@ Output size is 1 tag byte, 1 to 5 length bytes and contents_len bytes.
 uint32_t noxtls_asn1_put_oid_raw(uint8_t *out, uint32_t out_max, const uint8_t *oid_bytes, uint32_t oid_bytes_len);
 ```
 
-Encode a DER OBJECT IDENTIFIER (tag 0x06) from its content octets.
+Encode OBJECT IDENTIFIER from raw DER-encoded OID bytes. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `oid_bytes` (in): OID content octets (the base-128 encoded arcs, without tag and length), for example 2A 86 48 CE 3D 02 01 for id-ecPublicKey.
-- `oid_bytes_len` (in): Length of oid_bytes in bytes. Must be 1 or more.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `oid_bytes` (in): OID bytes.
+- `oid_bytes_len` (in): OID bytes length.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_bit_string`
 
@@ -685,18 +679,16 @@ Encode a DER OBJECT IDENTIFIER (tag 0x06) from its content octets.
 uint32_t noxtls_asn1_put_bit_string(uint8_t *out, uint32_t out_max, const uint8_t *data, uint32_t data_len);
 ```
 
-Encode a DER BIT STRING (tag 0x03) with zero unused bits.
-
-The encoder writes the unused-bits octet (0x00) followed by data. Output size is data_len + 1 plus the tag and length bytes.
+Encode BIT STRING: tag 0x03, unused bits 0, then data. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `data` (in): Bit string payload, a whole number of bytes. May be NULL only when data_len is 0.
-- `data_len` (in): Length of data in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `data` (in): Input data buffer.
+- `data_len` (in): Length of the input data in bytes.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_utc_time`
 
@@ -704,15 +696,15 @@ The encoder writes the unused-bits octet (0x00) followed by data. Output size is
 uint32_t noxtls_asn1_put_utc_time(uint8_t *out, uint32_t out_max, const uint8_t *time_str);
 ```
 
-Encode a DER UTCTime (tag 0x17) from a text string.
+Encode UTCTime (0x17): time_str must be "YYMMDDHHMMSSZ" (13 bytes). Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `time_str` (in): NUL-terminated time text in the form YYMMDDHHMMSSZ (13 characters). The text is copied as is and is not validated; strings of 1 to 32 characters are accepted.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `time_str` (in): Time str.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_explicit`
 
@@ -720,17 +712,17 @@ Encode a DER UTCTime (tag 0x17) from a text string.
 uint32_t noxtls_asn1_put_explicit(uint8_t *out, uint32_t out_max, uint8_t tag_no, const uint8_t *contents, uint32_t contents_len);
 ```
 
-Wrap contents in a context-specific constructed tag (EXPLICIT [tag_no]).
+Encode context-specific EXPLICIT tag [tag_no]: 0x80|0x20|tag_no, length, contents. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes. Must not overlap contents.
-- `out_max` (in): Capacity of out in bytes.
-- `tag_no` (in): Context tag number, 0 to 30. The identifier octet written is 0xA0 plus tag_no.
-- `contents` (in): Encoded inner element. May be NULL only when contents_len is 0.
-- `contents_len` (in): Length of contents in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `tag_no` (in): Tag no.
+- `contents` (in): Contents.
+- `contents_len` (in): Contents length.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_octet_string`
 
@@ -738,16 +730,16 @@ Wrap contents in a context-specific constructed tag (EXPLICIT [tag_no]).
 uint32_t noxtls_asn1_put_octet_string(uint8_t *out, uint32_t out_max, const uint8_t *data, uint32_t data_len);
 ```
 
-Encode a DER OCTET STRING (tag 0x04).
+Encode OCTET STRING (0x04): raw bytes. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `data` (in): Payload bytes. May be NULL only when data_len is 0.
-- `data_len` (in): Length of data in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `data` (in): Input data buffer.
+- `data_len` (in): Length of the input data in bytes.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_set`
 
@@ -755,16 +747,16 @@ Encode a DER OCTET STRING (tag 0x04).
 uint32_t noxtls_asn1_put_set(uint8_t *out, uint32_t out_max, const uint8_t *contents, uint32_t contents_len);
 ```
 
-Wrap already-encoded contents in a DER SET (tag 0x31).
+Encode SET (0x31): same as SEQUENCE but tag 0x31. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes. Must not overlap contents.
-- `out_max` (in): Capacity of out in bytes.
-- `contents` (in): Concatenated DER elements. The caller is responsible for DER SET ordering. May be NULL only when contents_len is 0.
-- `contents_len` (in): Length of contents in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `contents` (in): Contents.
+- `contents_len` (in): Contents length.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_printable_string`
 
@@ -772,15 +764,15 @@ Wrap already-encoded contents in a DER SET (tag 0x31).
 uint32_t noxtls_asn1_put_printable_string(uint8_t *out, uint32_t out_max, const uint8_t *str);
 ```
 
-Encode a DER PrintableString (tag 0x13) from a C string.
+Encode PrintableString (0x13): str is NUL-terminated. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `str` (in): NUL-terminated text, at most 65535 bytes. The character set is not checked: pass only PrintableString characters (letters, digits, space and ' ( ) + , - . / : = ?).
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `str` (in): Str.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_asn1_put_ia5_string`
 
@@ -788,15 +780,234 @@ Encode a DER PrintableString (tag 0x13) from a C string.
 uint32_t noxtls_asn1_put_ia5_string(uint8_t *out, uint32_t out_max, const uint8_t *str);
 ```
 
-Encode a DER IA5String (tag 0x16) from a C string.
+Encode IA5String (0x16): str is NUL-terminated. Returns bytes written, or 0 on error.
 
 **Parameters:**
 
-- `out` (out): Output buffer, caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out in bytes.
-- `str` (in): NUL-terminated 7-bit ASCII text, at most 65535 bytes. The character set is not checked.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `str` (in): Str.
 
-**Returns:** Number of bytes written to out, or 0 on error (NULL pointer, value too large or out_max too small). Nothing useful is in out when 0 is returned.
+**Returns:** Computed length or value, or 0 on error.
+
+### `noxtls_asn1_cursor_init`
+
+```c
+noxtls_return_t noxtls_asn1_cursor_init(noxtls_asn1_cursor_t *cursor, const uint8_t *der, uint32_t der_len);
+```
+
+Handle ASN.1 cursor Initialize.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_remaining`
+
+```c
+uint32_t noxtls_asn1_remaining(const noxtls_asn1_cursor_t *cursor);
+```
+
+Octets left at this level (0 when `cursor` is NULL or exhausted).
+
+**Parameters:**
+
+- `cursor` (in): ASN.1 DER cursor.
+
+**Returns:** Computed length or value, or 0 on error.
+
+### `noxtls_asn1_peek_tag`
+
+```c
+noxtls_return_t noxtls_asn1_peek_tag(const noxtls_asn1_cursor_t *cursor, uint8_t *tag);
+```
+
+Tag octet (class, constructed bit and number) of the next element, without consuming it.
+
+**Parameters:**
+
+- `cursor` (in): ASN.1 DER cursor.
+- `tag` (out): Tag.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_tlv`
+
+```c
+noxtls_return_t noxtls_asn1_get_tlv(noxtls_asn1_cursor_t *cursor, uint8_t *tag, const uint8_t **value, uint32_t *value_len);
+```
+
+Next element of any tag; `value` / `value_len` are its contents.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `tag` (out): Tag.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_expected`
+
+```c
+noxtls_return_t noxtls_asn1_get_expected(noxtls_asn1_cursor_t *cursor, uint8_t expected_tag, const uint8_t **value, uint32_t *value_len);
+```
+
+Next element, which must carry the tag octet `expected_tag` (e.g. 0xA0 for [0] EXPLICIT).
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `expected_tag` (in): Expected tag.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_sequence`
+
+```c
+noxtls_return_t noxtls_asn1_get_sequence(noxtls_asn1_cursor_t *cursor, noxtls_asn1_cursor_t *child);
+```
+
+Enter a SEQUENCE / SET: `child` covers its contents; iterate until noxtls_asn1_remaining() is 0.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `child` (in, out): Child ASN.1 DER cursor receiving nested contents.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_set`
+
+```c
+noxtls_return_t noxtls_asn1_get_set(noxtls_asn1_cursor_t *cursor, noxtls_asn1_cursor_t *child);
+```
+
+Retrieve ASN.1 set.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `child` (in, out): Child ASN.1 DER cursor receiving nested contents.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_integer`
+
+```c
+noxtls_return_t noxtls_asn1_get_integer(noxtls_asn1_cursor_t *cursor, const uint8_t **value, uint32_t *value_len);
+```
+
+INTEGER contents: big-endian two's complement, minimal (a positive value may start with 0x00).
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_uint32`
+
+```c
+noxtls_return_t noxtls_asn1_get_uint32(noxtls_asn1_cursor_t *cursor, uint32_t *value);
+```
+
+Non-negative INTEGER that fits 32 bits.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `value` (in, out): Value.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_boolean`
+
+```c
+noxtls_return_t noxtls_asn1_get_boolean(noxtls_asn1_cursor_t *cursor, int *value);
+```
+
+Retrieve ASN.1 boolean.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `value` (in, out): Value.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_oid`
+
+```c
+noxtls_return_t noxtls_asn1_get_oid(noxtls_asn1_cursor_t *cursor, const uint8_t **oid, uint32_t *oid_len);
+```
+
+OBJECT IDENTIFIER contents (1..32 octets).
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `oid` (out): OID.
+- `oid_len` (in, out): OID length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_bit_string`
+
+```c
+noxtls_return_t noxtls_asn1_get_bit_string(noxtls_asn1_cursor_t *cursor, const uint8_t **data, uint32_t *data_len, uint8_t *unused_bits);
+```
+
+BIT STRING: `data` excludes the unused-bits octet, whose value (0..7) goes to `unused_bits`.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `data` (in, out): Input data buffer.
+- `data_len` (in, out): Length of the buffer in bytes.
+- `unused_bits` (in, out): Unused bits.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_octet_string`
+
+```c
+noxtls_return_t noxtls_asn1_get_octet_string(noxtls_asn1_cursor_t *cursor, const uint8_t **data, uint32_t *data_len);
+```
+
+Retrieve ASN.1 octet string.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `data` (in, out): Input data buffer.
+- `data_len` (in, out): Length of the buffer in bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_asn1_get_time`
+
+```c
+noxtls_return_t noxtls_asn1_get_time(noxtls_asn1_cursor_t *cursor, int64_t *epoch_seconds);
+```
+
+UTCTime or GeneralizedTime as seconds since the Unix epoch.
+
+**Parameters:**
+
+- `cursor` (in, out): ASN.1 DER cursor.
+- `epoch_seconds` (in, out): Epoch seconds.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_certificate_pem_buffer_size`
 
@@ -804,15 +1015,13 @@ Encode a DER IA5String (tag 0x16) from a C string.
 uint32_t noxtls_certificate_pem_buffer_size(uint32_t length);
 ```
 
-Compute the buffer size that noxtls_certificate_der_to_pem_ex() needs.
-
-PEM is not a fixed multiple of the DER size: short inputs need more than twice their length because of the banner lines.
+Capacity (PEM text plus NUL) that noxtls_certificate_der_to_pem_ex() needs for `length` DER bytes; 0 when `length` is 0 or too large. PEM is not a fixed multiple of the DER size: short inputs need more than twice their length because of the banners.
 
 **Parameters:**
 
-- `length` (in): DER length in bytes.
+- `length` (in): Length of the input data in bytes.
 
-**Returns:** Required capacity in bytes (PEM text plus NUL terminator), or 0 when length is 0 or the size does not fit in 32 bits.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_certificate_der_to_pem_ex`
 
@@ -820,19 +1029,17 @@ PEM is not a fixed multiple of the DER size: short inputs need more than twice t
 noxtls_return_t noxtls_certificate_der_to_pem_ex(const uint8_t *data, uint32_t length, uint8_t *output, uint32_t out_max, uint32_t *out_len);
 ```
 
-Encode a DER certificate as PEM text with CERTIFICATE banners.
-
-The Base64 body is wrapped at 64 characters per line. The DER is not parsed, so any byte string is accepted.
+DER -&gt; PEM ("CERTIFICATE" banners). `out_max` is the capacity of `output` including the NUL terminator; when the PEM text plus NUL does not fit, NOXTLS_RETURN_FAILED is returned and `output` is not written. *out_len receives the PEM length without the NUL.
 
 **Parameters:**
 
-- `data` (in): DER bytes to encode. Not retained.
-- `length` (in): Length of data in bytes. Must be 1 or more.
-- `output` (out): Receives the PEM text followed by a NUL terminator. Caller-allocated. Must not overlap data.
-- `out_max` (in): Capacity of output in bytes, including the NUL terminator. Use noxtls_certificate_pem_buffer_size(length).
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `output` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is NULL or length is 0. NOXTLS_RETURN_FAILED when the PEM text plus NUL does not fit in out_max or the Base64 encoder fails; output is then not written.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_certificate_der_to_pem`
 
@@ -840,18 +1047,16 @@ The Base64 body is wrapped at 64 characters per line. The DER is not parsed, so 
 noxtls_return_t noxtls_certificate_der_to_pem(const uint8_t * data, uint32_t length, uint8_t * output, uint32_t * out_len);
 ```
 
-Encode a DER certificate as PEM without a capacity check (deprecated).
+Legacy unbounded forms (deprecated): `output` must hold the complete PEM text plus NUL (noxtls_certificate_pem_buffer_size(length) bytes for certificates). Prefer the _ex variants, which enforce the capacity.
 
 **Parameters:**
 
-- `data` (in): DER bytes to encode. Not retained.
-- `length` (in): Length of data in bytes. Must be 1 or more.
-- `output` (out): Receives the PEM text followed by a NUL terminator. Caller-allocated. Must not overlap data.
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `output` (out): Output buffer.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** Same codes as noxtls_certificate_der_to_pem_ex().
-
-**Warning:** The function cannot check the size of output. The buffer must hold noxtls_certificate_pem_buffer_size(length) bytes or the call writes past its end. Use noxtls_certificate_der_to_pem_ex() in new code.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_csr_der_to_pem_ex`
 
@@ -859,19 +1064,17 @@ Encode a DER certificate as PEM without a capacity check (deprecated).
 noxtls_return_t noxtls_csr_der_to_pem_ex(const uint8_t *data, uint32_t length, uint8_t *output, uint32_t out_max, uint32_t *out_len);
 ```
 
-Encode a DER PKCS#10 request as PEM text with CERTIFICATE REQUEST banners.
-
-Same contract as noxtls_certificate_der_to_pem_ex(). The request banners are longer than the certificate banners, so allow noxtls_certificate_pem_buffer_size(length) + 16 bytes.
+DER -&gt; PEM ("CERTIFICATE REQUEST" banners); same contract as noxtls_certificate_der_to_pem_ex().
 
 **Parameters:**
 
-- `data` (in): DER bytes to encode. Not retained.
-- `length` (in): Length of data in bytes. Must be 1 or more.
-- `output` (out): Receives the PEM text followed by a NUL terminator. Caller-allocated. Must not overlap data.
-- `out_max` (in): Capacity of output in bytes, including the NUL terminator.
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `output` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is NULL or length is 0. NOXTLS_RETURN_FAILED when the PEM text plus NUL does not fit in out_max; output is then not written.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_csr_der_to_pem`
 
@@ -879,18 +1082,16 @@ Same contract as noxtls_certificate_der_to_pem_ex(). The request banners are lon
 noxtls_return_t noxtls_csr_der_to_pem(const uint8_t *data, uint32_t length, uint8_t *output, uint32_t *out_len);
 ```
 
-Encode a DER PKCS#10 request as PEM without a capacity check (deprecated).
+Handle CSR DER to PEM.
 
 **Parameters:**
 
-- `data` (in): DER bytes to encode. Not retained.
-- `length` (in): Length of data in bytes. Must be 1 or more.
-- `output` (out): Receives the PEM text followed by a NUL terminator. Caller-allocated. Must not overlap data.
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `output` (out): Output buffer.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** Same codes as noxtls_csr_der_to_pem_ex().
-
-**Warning:** The function cannot check the size of output. Use noxtls_csr_der_to_pem_ex() in new code.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_certificate_pem_to_der`
 
@@ -898,18 +1099,668 @@ Encode a DER PKCS#10 request as PEM without a capacity check (deprecated).
 noxtls_return_t noxtls_certificate_pem_to_der(const uint8_t * data, uint32_t length, uint8_t * output, uint32_t * out_len);
 ```
 
-Decode one PEM certificate to DER.
-
-Only the first certificate is decoded: a bundle with several certificates is rejected because the text must end with a single end banner. The decoded bytes are not parsed as a certificate.
+PEM -&gt; DER. `output` must hold at least `length` bytes (decoded DER is always shorter).
 
 **Parameters:**
 
-- `data` (in): PEM text. Must start with the line -----BEGIN CERTIFICATE----- (no leading white space or other text) and end with -----END CERTIFICATE-----; trailing white space after the end banner is ignored. A NUL terminator is not required.
-- `length` (in): Length of data in bytes.
-- `output` (out): Receives the DER bytes. Caller-allocated; must hold at least length bytes (the decoded DER is always shorter than the PEM text). Must not overlap data.
-- `out_len` (out): Receives the DER length in bytes.
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `output` (out): Output buffer.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when a pointer is NULL or length is 0. NOXTLS_RETURN_BAD_DATA when a banner is missing or the Base64 body does not decode.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_pem_next`
+
+```c
+noxtls_return_t noxtls_pem_next(const uint8_t *data, uint32_t length, uint32_t *offset, noxtls_pem_block_t *block);
+```
+
+Find the next PEM block at or after *offset (text around blocks is ignored) and move *offset past it.
+
+**Parameters:**
+
+- `data` (in): Input data buffer.
+- `length` (in): Length of the input data in bytes.
+- `offset` (in, out): Offset.
+- `block` (in, out): Block.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_FAILED when no further block exists; NOXTLS_RETURN_BAD_DATA for a BEGIN line without a matching END line (*offset then moves past that BEGIN line); NOXTLS_RETURN_NULL.
+
+### `noxtls_pem_label_is`
+
+```c
+int noxtls_pem_label_is(const noxtls_pem_block_t *block, const uint8_t *label);
+```
+
+1 when the label of `block` equals the NUL-terminated `label`.
+
+**Parameters:**
+
+- `block` (in): Block.
+- `label` (in): Label.
+
+**Returns:** Non-zero / status value on success, or 0 / negative on failure.
+
+### `noxtls_pem_decode`
+
+```c
+noxtls_return_t noxtls_pem_decode(const noxtls_pem_block_t *block, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Base64-decode the body of `block`. Blocks with RFC 1421 headers (legacy encrypted PEM) are rejected with NOXTLS_RETURN_NOT_SUPPORTED. `out_max` of block-&gt;body_len always suffices.
+
+**Parameters:**
+
+- `block` (in): Block.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_pem_buffer_size`
+
+```c
+uint32_t noxtls_pem_buffer_size(uint32_t label_len, uint32_t der_len);
+```
+
+Capacity (including NUL) that noxtls_pem_encode() needs; 0 on invalid sizes.
+
+**Parameters:**
+
+- `label_len` (in): Label length.
+- `der_len` (in): Length in bytes.
+
+**Returns:** Computed length or value, or 0 on error.
+
+### `noxtls_pem_encode`
+
+```c
+noxtls_return_t noxtls_pem_encode(const uint8_t *label, const uint8_t *der, uint32_t der_len, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+DER -&gt; PEM with the NUL-terminated `label` (at most 40 characters), 64 characters per line, ending with a newline and a NUL. *out_len excludes the NUL. NOXTLS_RETURN_FAILED when `out_max` is too small (nothing is written).
+
+**Parameters:**
+
+- `label` (in): Label.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cms_sign`
+
+```c
+noxtls_return_t noxtls_cms_sign(const noxtls_cms_sign_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a DER ContentInfo holding a SignedData with one signer (RFC 5652). The signer info identifies the certificate by issuer and serial number and carries the content-type and message-digest signed attributes. The digest is the signature hash for RSA and ECDSA and SHA-512 for Ed25519 (RFC 8419) and ML-DSA (RFC 9882). Ed448 and SLH-DSA are not supported. The signature is checked against `params->signer_cert` before returning.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cms_verify`
+
+```c
+noxtls_return_t noxtls_cms_verify(const uint8_t *cms, uint32_t cms_len, const noxtls_cms_verify_params_t *params, noxtls_cms_result_t *result);
+```
+
+Verify a DER SignedData. Succeeds when one SignerInfo verifies and is trusted. SHA-256, SHA-384 and SHA-512 digests with RSA PKCS#1 v1.5, ECDSA, Ed25519 and ML-DSA signatures are accepted. BER indefinite lengths are not. Signed attributes are required unless `params->allow_missing_signed_attrs` is set. NOXTLS_RETURN_BAD_DATA is returned for inconsistent fields: SignedData or SignerInfo version, a signer digest missing from digestAlgorithms, Ed25519 without SHA-512 (RFC 8419), or data other than unsignedAttrs after a signature. NOXTLS_RETURN_CERT_VERIFY_FAILED when the content type is not the expected one. A signer certificate with a key usage extension must allow digitalSignature or nonRepudiation. On failure `result` is zero.
+
+**Parameters:**
+
+- `cms` (in): CMS.
+- `cms_len` (in): CMS length.
+- `params` (in): Params.
+- `result` (out): Result.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cms_encrypt`
+
+```c
+noxtls_return_t noxtls_cms_encrypt(const noxtls_cms_encrypt_params_t *params, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Build a DER CMS AuthEnvelopedData (RFC 5083) with AES-GCM content encryption (RFC 5084, 96-bit nonce, 128-bit tag). The receiver detects changes of the content, but not who sent it: anyone can encrypt to a certificate. Sign the content (noxtls_cms_sign()) when the origin matters. Needs NOXTLS_FEATURE_AES_GCM. `out` needs about content_len plus 700 octets per recipient.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_CERT_VERIFY_FAILED when a certificate's Key Usage does not allow the operation, NOXTLS_RETURN_BUFFER_TOO_SMALL or another error.
+
+### `noxtls_cms_encrypt_cbc`
+
+```c
+noxtls_return_t noxtls_cms_encrypt_cbc(const noxtls_cms_encrypt_params_t *params, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Build a DER CMS EnvelopedData (RFC 5652 section 6) with AES-CBC content encryption. The content is not authenticated: use it only for receivers that cannot read AuthEnvelopedData. Needs NOXTLS_FEATURE_AES_CBC. Parameters and return values as noxtls_cms_encrypt().
+
+**Parameters:**
+
+- `params` (in): Params.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cms_decrypt`
+
+```c
+noxtls_return_t noxtls_cms_decrypt(const uint8_t *cms, uint32_t cms_len, const x509_certificate_t *recipient, const uint8_t *key, uint32_t key_len, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Decrypt a DER CMS AuthEnvelopedData (AES-GCM) addressed to `recipient`. Accepts RSAES-OAEP key transport (PKCS#1 v1.5 is refused) and ECDH key agreement with the X9.63 KDF. GCM needs a 96-bit nonce and a 128-bit tag; authAttrs are authenticated with the content. A successful return does not authenticate the sender. EnvelopedData is refused. The inner content type must be id-data. unauthAttrs (unprotectedAttrs for CBC) must be a well-formed SET OF Attribute; it is not authenticated or interpreted, and nothing may follow it.
+
+**Parameters:**
+
+- `cms` (in): CMS.
+- `cms_len` (in): CMS length.
+- `recipient` (in): Recipient.
+- `key` (in): DER or PEM private key of `recipient`.
+- `key_len` (in): Key length.
+- `out` (out): Content; needs room for the whole ciphertext. Must not overlap `cms`.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_FAILED for every failure to recover the content key or to decrypt or authenticate the content; NOXTLS_RETURN_NOT_SUPPORTED for EnvelopedData or an unsupported algorithm; NOXTLS_RETURN_CERT_VERIFY_FAILED when no RecipientInfo names `recipient`; NOXTLS_RETURN_BAD_DATA or another error.
+
+### `noxtls_cms_decrypt_unauthenticated_cbc`
+
+```c
+noxtls_return_t noxtls_cms_decrypt_unauthenticated_cbc(const uint8_t *cms, uint32_t cms_len, const x509_certificate_t *recipient, const uint8_t *key, uint32_t key_len, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Decrypt a DER CMS EnvelopedData with AES-CBC content encryption. The content is not authenticated and this is unsafe against an active attacker, who can change the plaintext and, from any observable difference in how the application treats the result, recover it (padding oracle). Use it only for stored data or messages from a trusted channel. Every padding, content key or decryption failure returns NOXTLS_RETURN_FAILED after the same work; callers must not reveal to a peer why, or whether, decryption failed. Otherwise as noxtls_cms_decrypt(), which this function does not replace: AuthEnvelopedData is refused.
+
+**Parameters:**
+
+- `cms` (in): CMS.
+- `cms_len` (in): CMS length.
+- `recipient` (in): Recipient.
+- `key` (in): Key.
+- `key_len` (in): Key length.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cose_sign1_sign`
+
+```c
+noxtls_return_t noxtls_cose_sign1_sign(const noxtls_cose_sign1_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a COSE_Sign1 message (RFC 9052). The algorithm is in the protected header. ES256, ES384 and ES512 expect a P-256, P-384 or P-521 sized key.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cose_sign1_verify`
+
+```c
+noxtls_return_t noxtls_cose_sign1_verify(const uint8_t *msg, uint32_t msg_len, const noxtls_cose_verify_params_t *params, noxtls_cose_result_t *result);
+```
+
+Verify a COSE_Sign1 message. Messages with critical headers, indefinite-length items or trailing bytes are refused. On failure `result` is zero.
+
+**Parameters:**
+
+- `msg` (in): Input data buffer.
+- `msg_len` (in): Length of the input data in bytes.
+- `params` (in): Params.
+- `result` (out): Result.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_cose_sign1_get_kid`
+
+```c
+noxtls_return_t noxtls_cose_sign1_get_kid(const uint8_t *msg, uint32_t msg_len, const uint8_t **kid, uint32_t *kid_len);
+```
+
+Read the unprotected kid so the caller can select a key before verifying.
+
+**Parameters:**
+
+- `msg` (in): Input data buffer.
+- `msg_len` (in): Length of the input data in bytes.
+- `kid` (out): Kid.
+- `kid_len` (in, out): Kid length.
+
+**Returns:** NOXTLS_RETURN_FAILED when the message has no kid.
+
+### `noxtls_der_next`
+
+```c
+int noxtls_der_next(const uint8_t **ptr, const uint8_t *end, uint8_t *tag_out, const uint8_t **val_out, uint32_t *val_len_out, const uint8_t **tlv_start_out, uint32_t *tlv_len_out);
+```
+
+Read one strict DER TLV (single-octet tag, minimal definite length).
+
+**Parameters:**
+
+- `ptr` (in, out): Cursor; advanced past the element on success.
+- `end` (in): One past the last readable octet.
+- `tag_out` (out): Tag octet (may be NULL).
+- `val_out` (out): Contents (may be NULL).
+- `val_len_out` (out): Contents length (may be NULL).
+- `tlv_start_out` (out): Start of the element (may be NULL).
+- `tlv_len_out` (out): Length of the whole element (may be NULL).
+
+**Returns:** 1 on success, 0 on a truncated or non-DER element.
+
+### `noxtls_der_expect`
+
+```c
+int noxtls_der_expect(const uint8_t **ptr, const uint8_t *end, uint8_t tag, const uint8_t **val_out, uint32_t *val_len_out);
+```
+
+Read one element that must carry `tag`.
+
+**Parameters:**
+
+- `ptr` (in, out): Ptr.
+- `end` (in): Pointer one past the end of the input buffer.
+- `tag` (in): Tag.
+- `val_out` (out): Val out.
+- `val_len_out` (out): Val length out.
+
+**Returns:** 1 on success, 0 otherwise (the cursor may have advanced).
+
+### `noxtls_der_equal`
+
+```c
+int noxtls_der_equal(const uint8_t *a, uint32_t a_len, const uint8_t *b, uint32_t b_len);
+```
+
+1 when the two octet strings have the same length and contents.
+
+**Parameters:**
+
+- `a` (in): A.
+- `a_len` (in): A length.
+- `b` (in): B.
+- `b_len` (in): B length.
+
+**Returns:** Non-zero / status value on success, or 0 / negative on failure.
+
+### `noxtls_key_write_private_der`
+
+```c
+noxtls_return_t noxtls_key_write_private_der(const noxtls_key_material_t *material, noxtls_key_format_t format, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Writers. On success *out_len is the encoding length (PEM: without the terminating NUL, which is written). NOXTLS_RETURN_FAILED when `out_max` is too small (`out` is left zeroed), NOXTLS_RETURN_INVALID_PARAM for inconsistent material or a format that does not apply, NOXTLS_RETURN_NOT_SUPPORTED for a compiled-out algorithm.
+
+**Parameters:**
+
+- `material` (in): Material.
+- `format` (in): Format.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_write_public_der`
+
+```c
+noxtls_return_t noxtls_key_write_public_der(const noxtls_key_material_t *material, noxtls_key_format_t format, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Handle key write public DER.
+
+**Parameters:**
+
+- `material` (in): Material.
+- `format` (in): Format.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_write_private_pem`
+
+```c
+noxtls_return_t noxtls_key_write_private_pem(const noxtls_key_material_t *material, noxtls_key_format_t format, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Handle key write private PEM.
+
+**Parameters:**
+
+- `material` (in): Material.
+- `format` (in): Format.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_write_public_pem`
+
+```c
+noxtls_return_t noxtls_key_write_public_pem(const noxtls_key_material_t *material, noxtls_key_format_t format, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Handle key write public PEM.
+
+**Parameters:**
+
+- `material` (in): Material.
+- `format` (in): Format.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_write_encrypted_pkcs8_der`
+
+```c
+noxtls_return_t noxtls_key_write_encrypted_pkcs8_der(const noxtls_key_material_t *material, const uint8_t *password, uint32_t password_len, uint32_t iterations, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+EncryptedPrivateKeyInfo: PBES2 with PBKDF2-HMAC-SHA256, AES-256-CBC, random 16-octet salt and IV. `iterations` of 0 selects NOXTLS_KEY_WRITE_PBKDF2_ITERATIONS (or NOXTLS_CERT_KDF_MAX_WORK when that is lower); other values below NOXTLS_KEY_WRITE_PBKDF2_MIN_ITERATIONS or above NOXTLS_CERT_KDF_MAX_WORK (noxtls_cert_kdf.h) are rejected. Needs NOXTLS_FEATURE_PBKDF2 and NOXTLS_FEATURE_AES_CBC (NOXTLS_RETURN_NOT_SUPPORTED otherwise).
+
+**Parameters:**
+
+- `material` (in): Material.
+- `password` (in): Password.
+- `password_len` (in): Password length.
+- `iterations` (in): Iterations.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_write_encrypted_pkcs8_pem`
+
+```c
+noxtls_return_t noxtls_key_write_encrypted_pkcs8_pem(const noxtls_key_material_t *material, const uint8_t *password, uint32_t password_len, uint32_t iterations, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Handle key write encrypted PKCS#8 PEM.
+
+**Parameters:**
+
+- `material` (in): Material.
+- `password` (in): Password.
+- `password_len` (in): Password length.
+- `iterations` (in): Iterations.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_public_key_parse_der`
+
+```c
+noxtls_return_t noxtls_public_key_parse_der(noxtls_public_key_t *key, const uint8_t *der, uint32_t der_len);
+```
+
+Parse a SubjectPublicKeyInfo or a PKCS#1 RSAPublicKey (detected from the encoding). `key` is overwritten; it must be zeroed or already freed.
+
+**Parameters:**
+
+- `key` (in, out): Key.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NOT_SUPPORTED for an unknown or compiled-out algorithm or curve; NOXTLS_RETURN_BAD_DATA / NOXTLS_RETURN_CERT_PARSE_FAILED for malformed input (including an EC point that is not on its curve).
+
+### `noxtls_public_key_parse_pem`
+
+```c
+noxtls_return_t noxtls_public_key_parse_pem(noxtls_public_key_t *key, const uint8_t *pem, uint32_t pem_len);
+```
+
+As noxtls_public_key_parse_der() on the first "PUBLIC KEY", "RSA PUBLIC KEY" or "EC PUBLIC KEY" PEM block.
+
+**Parameters:**
+
+- `key` (in, out): Key.
+- `pem` (in): Input data buffer.
+- `pem_len` (in): Length of the input data in bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_public_key_free`
+
+```c
+void noxtls_public_key_free(noxtls_public_key_t *key);
+```
+
+Handle public key Release.
+
+**Parameters:**
+
+- `key` (in, out): Key.
+
+### `noxtls_public_key_to_rsa_key`
+
+```c
+noxtls_return_t noxtls_public_key_to_rsa_key(const noxtls_public_key_t *key, rsa_key_t *rsa);
+```
+
+Build a public-only rsa_key_t (NOXTLS_KEY_TYPE_RSA or _RSA_PSS); free with noxtls_rsa_key_free().
+
+**Parameters:**
+
+- `key` (in): Key.
+- `rsa` (in, out): RSA.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_public_key_to_ecc_key`
+
+```c
+noxtls_return_t noxtls_public_key_to_ecc_key(const noxtls_public_key_t *key, ecc_key_t *ecc);
+```
+
+Build an ecc_key_t holding the public point; free with noxtls_ecc_key_free().
+
+**Parameters:**
+
+- `key` (in): Key.
+- `ecc` (in, out): ECC.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_certificate_chain_add_pem`
+
+```c
+noxtls_return_t noxtls_x509_certificate_chain_add_pem(x509_certificate_chain_t *chain, const uint8_t *pem, uint32_t pem_len, uint32_t *added, uint32_t *failed);
+```
+
+Append every certificate of a PEM bundle ("CERTIFICATE" and "X509 CERTIFICATE" blocks; other blocks and surrounding text are skipped) to `chain`.
+
+**Parameters:**
+
+- `chain` (in, out): Initialized chain.
+- `pem` (in): Input data buffer.
+- `pem_len` (in): Length of the input data in bytes.
+- `added` (out): Certificates appended (may be NULL).
+- `failed` (out): Certificate blocks that could not be decoded or parsed (may be NULL).
+
+**Returns:** NOXTLS_RETURN_SUCCESS when at least one certificate was added and none failed; NOXTLS_RETURN_CERT_PARSE_FAILED when any failed (the others stay in `chain`) or the bundle holds no certificate; NOXTLS_RETURN_BAD_DATA for a block without END line; NOXTLS_RETURN_NOT_ENOUGH_MEMORY.
+
+### `noxtls_x509_trust_store_set_pem`
+
+```c
+noxtls_return_t noxtls_x509_trust_store_set_pem(const uint8_t *pem, uint32_t pem_len, uint32_t *added, uint32_t *failed);
+```
+
+Replace the global trust store with the certificates of a PEM CA bundle. Unparsable certificates are counted in `failed` and left out; the store is changed only when at least one certificate was loaded. Return values as noxtls_x509_certificate_chain_add_pem().
+
+**Parameters:**
+
+- `pem` (in): Input data buffer.
+- `pem_len` (in): Length of the input data in bytes.
+- `added` (out): Added.
+- `failed` (out): Failed.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_key_material_from_private_key`
+
+```c
+noxtls_return_t noxtls_key_material_from_private_key(const x509_private_key_t *key, rsa_key_t *rsa, noxtls_key_material_t *material);
+```
+
+Describe a parsed private key for writing. RSA components are converted into `rsa`, which the caller releases with noxtls_rsa_key_free() when material-&gt;rsa is non-NULL; the other pointers reference `key`, which must outlive `material`.
+
+**Parameters:**
+
+- `key` (in): Key.
+- `rsa` (in, out): RSA.
+- `material` (in, out): Material.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_ocsp_verify_response_find_issuer`
+
+```c
+noxtls_return_t noxtls_ocsp_verify_response_find_issuer(const uint8_t *ocsp_der, uint32_t ocsp_len, const x509_certificate_t *cert, const x509_certificate_t *issuer_hint, const noxtls_ocsp_verify_params_t *params, noxtls_ocsp_result_t *result);
+```
+
+Same checks, with the issuer optionally unknown (used by TLS stapling). When `issuer_hint` is NULL the issuer is a certificate from the response that signed `cert`, or `cert` itself when it is self-signed. A non-NULL `issuer_hint` is used as given, so it must come from a validated path.
+
+**Parameters:**
+
+- `ocsp_der` (in): OCSP DER.
+- `ocsp_len` (in): OCSP length.
+- `cert` (in): X.509 certificate structure.
+- `issuer_hint` (in): Issuer hint.
+- `params` (in): Params.
+- `result` (out): Result.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_ocsp_verify_response`
+
+```c
+noxtls_return_t noxtls_ocsp_verify_response(const uint8_t *ocsp_der, uint32_t ocsp_len, const x509_certificate_t *cert, const x509_certificate_t *issuer, const noxtls_ocsp_verify_params_t *params, noxtls_ocsp_result_t *result);
+```
+
+Verify a DER OCSPResponse (RFC 6960) for one certificate. Checks that `issuer` issued `cert`, that the response is successful and of type id-pkix-ocsp-basic, that it is signed by `issuer` or by a responder certificate issued by `issuer` with id-kp-OCSPSigning, that one SingleResponse matches the CertID of `cert`, that it is fresh (5 minutes of clock skew; 7 days maximum age without nextUpdate) and that the status is good. Freshness is not checked when NOXTLS_HAVE_TIME is 0 and no verify_time is given. Path validation of `cert` and `issuer` is the caller's job.
+
+**Parameters:**
+
+- `ocsp_der` (in): DER OCSPResponse.
+- `ocsp_len` (in): Length of `ocsp_der`.
+- `cert` (in): Parsed certificate whose status is asked.
+- `issuer` (in): Parsed certificate of its issuer.
+- `params` (in): Optional settings, or NULL.
+- `result` (out): Optional details, or NULL. status is set only from an authenticated response.
+
+**Returns:** NOXTLS_RETURN_SUCCESS only for a verified good status, NOXTLS_RETURN_CERT_REVOKED for a verified revoked status, otherwise an error.
+
+### `noxtls_ocsp_build_request`
+
+```c
+noxtls_return_t noxtls_ocsp_build_request(const x509_certificate_t *cert, const x509_certificate_t *issuer, noxtls_hash_algos_t hash_algo, const uint8_t *nonce, uint32_t nonce_len, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Build a DER OCSPRequest for one certificate.
+
+**Parameters:**
+
+- `cert` (in): Parsed certificate.
+- `issuer` (in): Parsed certificate of its issuer.
+- `hash_algo` (in): CertID hash: NOXTLS_HASH_SHA1 (the form every responder supports), SHA-256, SHA-384 or SHA-512.
+- `nonce` (in): Optional nonce (random bytes from a DRBG), or NULL.
+- `nonce_len` (in): 0, or 1 to NOXTLS_OCSP_NONCE_MAX.
+- `out` (out): Output buffer.
+- `out_max` (in): Capacity of `out`.
+- `out_len` (out): Length written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_certificate_get_aia_uri`
+
+```c
+noxtls_return_t noxtls_x509_certificate_get_aia_uri(const x509_certificate_t *cert, uint32_t method, uint32_t entry, const uint8_t **aia_uri, uint32_t *aia_uri_len);
+```
+
+The `entry-th` URI of an access method in the certificate's AIA extension.
+
+**Parameters:**
+
+- `cert` (in): Parsed certificate.
+- `method` (in): NOXTLS_X509_AIA_OCSP or NOXTLS_X509_AIA_CA_ISSUERS.
+- `entry` (in): 0-based.
+- `aia_uri` (out): Points into the certificate DER; not NUL terminated. The bytes come from the certificate and must be validated before use as a network address.
+- `aia_uri_len` (out): Length of `aia_uri`.
+
+**Returns:** NOXTLS_RETURN_FAILED when there is no such entry.
+
+### `noxtls_pkcs12_parse`
+
+```c
+noxtls_return_t noxtls_pkcs12_parse(const uint8_t *pfx, uint32_t pfx_len, const uint8_t *password, uint32_t password_len, uint8_t *out, uint32_t out_max, noxtls_pkcs12_contents_t *contents);
+```
+
+Import a DER PKCS#12 file in password integrity and privacy mode. The MAC is verified before anything is decrypted; a file without MacData is refused. Accepted protection: PBES2 (PBKDF2-HMAC-SHA1/SHA2 with AES-CBC) and, when NOXTLS_FEATURE_DES and NOXTLS_FEATURE_SHA1 are 1, the legacy pbeWithSHAAnd3-KeyTripleDES-CBC. RC2 is not supported. BER indefinite lengths are not accepted. One private key is allowed.
+
+**Parameters:**
+
+- `pfx` (in): Pfx.
+- `pfx_len` (in): Pfx length.
+- `password` (in): UTF-8 (Basic Multilingual Plane).
+- `password_len` (in): Password length.
+- `out` (out): Receives the key and certificates; pfx_len octets are always enough. It holds private key material: wipe it after use.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `contents` (in, out): Contents.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_AUTH_FAILED (wrong password or modified file), NOXTLS_RETURN_BAD_DATA, NOXTLS_RETURN_NOT_SUPPORTED, NOXTLS_RETURN_BUFFER_TOO_SMALL or another error.
+
+### `noxtls_pkcs12_create`
+
+```c
+noxtls_return_t noxtls_pkcs12_create(const noxtls_pkcs12_create_params_t *params, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Export a key and its certificate chain: PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC for the key and the certificates, HMAC-SHA256 integrity. `out` needs about the key and certificate sizes plus 600 octets.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_cert_verify_failure_clear`
 
@@ -917,7 +1768,7 @@ Only the first certificate is decoded: a bundle with several certificates is rej
 void noxtls_cert_verify_failure_clear(void);
 ```
 
-Clears the certificate verification failure information. This function clears the certificate verification failure information by setting the s_cert_fail_info structure to zero.
+Clear the last certificate failure detail (e.g. before a new verification).
 
 ### `noxtls_cert_verify_failure_get`
 
@@ -925,13 +1776,11 @@ Clears the certificate verification failure information. This function clears th
 void noxtls_cert_verify_failure_get(noxtls_cert_verify_failure_info_t *out);
 ```
 
-Copy the detail of the last certificate parse or verification failure.
-
-X.509 functions that fail with a CERT or CRL code record the code, the chain index and, when NOXTLS_X509_FAIL_INFO is 1, the subject, validity times and expected host name. With NOXTLS_X509_FAIL_INFO set to 0 only return_code, cert_index and populated are filled and the text fields are zero. The record is process-wide: read it on the thread that ran the verification, before another verification runs.
+Get the last certificate verification/parse failure detail. Copy the stored failure info into `out`; sets out-&gt;populated to 1 if a failure was ever stored, 0 otherwise. Safe to call after any X.509 API that returns a CERT_* or verification failure.
 
 **Parameters:**
 
-- `out` (out): Receives a copy of the stored record. Caller-allocated. NULL is ignored. out-&gt;populated is 1 when a failure was recorded since the last clear, else 0.
+- `out` (out): Output buffer.
 
 ### `noxtls_x509_set_unknown_extension_callback`
 
@@ -939,14 +1788,12 @@ X.509 functions that fail with a CERT or CRL code record the code, the chain ind
 void noxtls_x509_set_unknown_extension_callback(noxtls_x509_unknown_ext_cb_t cb, void *ext_user_ctx);
 ```
 
-Install a process-wide callback for certificate extensions the parser does not know.
-
-The callback runs during certificate parsing. For a critical unknown extension, returning NOXTLS_RETURN_SUCCESS accepts it and any other value makes the parse fail; with no callback installed every unknown critical extension fails the parse. For a non-critical extension the return value is ignored. The registration is a global variable without locking: install it before parsing starts on any thread. To read a private extension without a global callback use noxtls_x509_certificate_find_extension().
+Set global callback for unknown extension OIDs. Pass NULL to clear.
 
 **Parameters:**
 
-- `cb` (in): Callback, or NULL to remove it. It receives the extension OID content octets, the extnValue contents, the critical flag and ext_user_ctx. The pointers are valid only during the callback.
-- `ext_user_ctx` (in): Opaque pointer passed to every callback invocation. Not dereferenced by the library; it must stay valid while the callback is installed.
+- `cb` (in): Callback.
+- `ext_user_ctx` (in, out): Extension user context.
 
 ### `noxtls_x509_set_hostname_wildcard_matching`
 
@@ -954,13 +1801,11 @@ The callback runs during certificate parsing. For a critical unknown extension, 
 void noxtls_x509_set_hostname_wildcard_matching(int enabled);
 ```
 
-Enable or disable wildcard host name matching for the whole process.
-
-The start-up default is NOXTLS_X509_HOSTNAME_ALLOW_WILDCARD (1). The setting is a process-wide variable without locking: set it before any verification runs. It affects noxtls_x509_certificate_matches_hostname() and the TLS handshakes that use it.
+Enable or disable wildcard hostname matching at runtime.
 
 **Parameters:**
 
-- `enabled` (in): Non-zero allows a left-most wildcard label, so that a certificate name of the form *.example.com matches one label such as www.example.com. 0 requires exact DNS names.
+- `enabled` (in): 1 to allow "*.example.com" matching, 0 to require exact DNS names.
 
 ### `noxtls_x509_get_hostname_wildcard_matching`
 
@@ -968,9 +1813,31 @@ The start-up default is NOXTLS_X509_HOSTNAME_ALLOW_WILDCARD (1). The setting is 
 int noxtls_x509_get_hostname_wildcard_matching(void);
 ```
 
-Get the process-wide wildcard host name matching setting.
+Get current runtime wildcard hostname matching state.
 
-**Returns:** 1 when wildcard matching is enabled, 0 otherwise.
+**Returns:** 1 if wildcard DNS matching is enabled, 0 otherwise.
+
+### `noxtls_x509_set_hostname_cn_fallback`
+
+```c
+void noxtls_x509_set_hostname_cn_fallback(int enabled);
+```
+
+Enable or disable host name matching against the subject commonName (process-wide). A commonName is only ever compared for a certificate without a subjectAltName extension (RFC 6125 6.4.4). Disabling it leaves subjectAltName as the only source of names (RFC 9525). The default is NOXTLS_X509_HOSTNAME_CN_FALLBACK (1).
+
+**Parameters:**
+
+- `enabled` (in): 1 for the RFC 6125 behaviour, 0 to never compare the commonName.
+
+### `noxtls_x509_get_hostname_cn_fallback`
+
+```c
+int noxtls_x509_get_hostname_cn_fallback(void);
+```
+
+Get the current commonName matching state.
+
+**Returns:** 1 when certificates without a subjectAltName are matched by commonName, 0 otherwise.
 
 ### `noxtls_x509_set_crl_require_coverage`
 
@@ -978,13 +1845,11 @@ Get the process-wide wildcard host name matching setting.
 void noxtls_x509_set_crl_require_coverage(int enabled);
 ```
 
-Require a CRL for every certificate path level when a CRL list is supplied (process-wide).
-
-Applies to every verification that receives a CRL list, including the TLS 1.2 and TLS 1.3 handshakes. With coverage required, a path level whose issuer has no applicable, current CRL in the list fails with NOXTLS_RETURN_CRL_VERIFY_FAILED. Without it such a level is treated as not revoked and reported only through NOXTLS_X509_VERIFY_FLAG_CRL_LEVEL_UNCOVERED. The start-up default is NOXTLS_X509_CRL_REQUIRE_COVERAGE (0). No locking: set it at start-up.
+Require CRL coverage of every chain level when a CRL list is supplied (process-wide). Applies to every verification that receives a CRL list, including the TLS 1.2 / TLS 1.3 handshake paths. With coverage required, a chain level whose issuer has no applicable CRL in the list fails verification with NOXTLS_RETURN_CRL_VERIFY_FAILED instead of being treated as not revoked. The default is NOXTLS_X509_CRL_REQUIRE_COVERAGE (0, soft-fail).
 
 **Parameters:**
 
-- `enabled` (in): Non-zero requires coverage. 0 selects the soft-fail behavior.
+- `enabled` (in): 1 to require coverage, 0 for the soft-fail default.
 
 ### `noxtls_x509_get_crl_require_coverage`
 
@@ -994,7 +1859,7 @@ int noxtls_x509_get_crl_require_coverage(void);
 
 Get the process-wide CRL coverage requirement.
 
-**Returns:** 1 when every path level must be covered by a CRL, 0 otherwise.
+**Returns:** 1 when every chain level must be covered by a CRL, 0 otherwise.
 
 ### `noxtls_x509_parse_extensions`
 
@@ -1002,15 +1867,13 @@ Get the process-wide CRL coverage requirement.
 noxtls_return_t noxtls_x509_parse_extensions(x509_certificate_t *cert);
 ```
 
-Decode the standard extensions of a certificate from its raw Extensions DER.
-
-The certificate parsers call this function themselves. Applications do not need to call it after noxtls_x509_certificate_parse_der() and should treat it as internal.
+Parse certificate extensions (SAN, Key Usage, EKU, Basic Constraints, AKI, SKI, etc.) from cert-&gt;extensions.
 
 **Parameters:**
 
-- `cert` (in, out): Certificate whose extensions member points to the Extensions SEQUENCE. The Key Usage, Extended Key Usage, basicConstraints, key identifier and SAN count members are filled in.
+- `cert` (in, out): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success or when there are no extensions. NOXTLS_RETURN_BAD_DATA when the list is malformed, a standard extension is duplicated or undecodable, or a critical extension is unknown and not accepted by the unknown-extension callback.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_san_iter_init`
 
@@ -1018,16 +1881,14 @@ The certificate parsers call this function themselves. Applications do not need 
 noxtls_return_t noxtls_x509_san_iter_init(noxtls_x509_san_iter_t *iter, const x509_certificate_t *cert);
 ```
 
-Start iterating the Subject Alternative Name entries of a certificate.
-
-The iterator is valid while the certificate is. No cleanup call is needed.
+Start iterating the SAN entries of a parsed certificate (empty when there is no SAN).
 
 **Parameters:**
 
-- `iter` (out): Iterator state, caller-allocated. Holds pointers into the certificate DER and owns no memory.
-- `cert` (in): Parsed certificate.
+- `iter` (in, out): Iter.
+- `cert` (in): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success, including a certificate with no SAN (the iterator is then empty). NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_san_iter_next`
 
@@ -1035,19 +1896,17 @@ The iterator is valid while the certificate is. No cleanup call is needed.
 noxtls_return_t noxtls_x509_san_iter_next(noxtls_x509_san_iter_t *iter, uint8_t *type, const uint8_t **value, uint32_t *value_len, int *has_entry);
 ```
 
-Return the next Subject Alternative Name entry.
-
-A malformed entry ends the iteration (has_entry is 0). Loop until has_entry is 0.
+Return the next GeneralName: `type` is the context tag number (NOXTLS_X509_SAN_*), `value` / `value_len` the raw contents (not NUL-terminated, may contain any octet). *has_entry is 0 at the end; a malformed entry ends the iteration.
 
 **Parameters:**
 
-- `iter` (in, out): Iterator from noxtls_x509_san_iter_init().
-- `type` (out): Receives the GeneralName tag number: one of the NOXTLS_X509_SAN_* values.
-- `value` (out): Receives a pointer to the raw entry contents: ASCII text for DNS, email and URI names, 4 or 16 address bytes for IP. Not NUL-terminated and may contain any byte value, including NUL. Points into the certificate DER.
-- `value_len` (out): Receives the entry length in bytes.
-- `has_entry` (out): Receives 1 when an entry was returned, 0 at the end of the list.
+- `iter` (in, out): Iter.
+- `type` (in, out): Type.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
+- `has_entry` (in, out): Has entry.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, also at the end of the list. NOXTLS_RETURN_NULL when a pointer is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_san_count`
 
@@ -1055,34 +1914,32 @@ A malformed entry ends the iteration (has_entry is 0). Loop until has_entry is 0
 uint32_t noxtls_x509_certificate_san_count(const x509_certificate_t *cert, uint8_t type);
 ```
 
-Count the Subject Alternative Name entries of one type.
+Number of SAN entries of `type` (NOXTLS_X509_SAN_ANY counts all).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `type` (in): NOXTLS_X509_SAN_* value to count, or NOXTLS_X509_SAN_ANY for all entries.
+- `cert` (in): X.509 certificate structure.
+- `type` (in): Type.
 
-**Returns:** Number of matching entries. 0 when there are none, cert is NULL or the certificate is not parsed.
+**Returns:** Computed length or value, or 0 on error.
 
 ### `noxtls_x509_certificate_get_san`
 
 ```c
-noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, uint8_t type, uint32_t index, const uint8_t **value, uint32_t *value_len);
+noxtls_return_t noxtls_x509_certificate_get_san(const x509_certificate_t *cert, uint8_t type, uint32_t san_index, const uint8_t **value, uint32_t *value_len);
 ```
 
-Get one Subject Alternative Name entry by type and index.
-
-Each call walks the extension from the start. Use the iterator to visit every entry.
+The `index-th` (0-based) SAN entry of `type`; NOXTLS_RETURN_FAILED when out of range.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `type` (in): NOXTLS_X509_SAN_* value to select, or NOXTLS_X509_SAN_ANY.
-- `index` (in): Zero-based index among the entries of that type.
-- `value` (out): Receives a pointer to the raw entry contents (not NUL-terminated). Points into the certificate DER; do not free it.
-- `value_len` (out): Receives the entry length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `type` (in): Type.
+- `san_index` (in): Subject Alternative Name index.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or index is out of range; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_matches_hostname`
 
@@ -1090,17 +1947,15 @@ Each call walks the extension from the start. Use the iterator to visit every en
 noxtls_return_t noxtls_x509_certificate_matches_hostname(const x509_certificate_t *cert, const uint8_t *hostname, uint32_t hostname_len);
 ```
 
-Check that a certificate is valid for a host name or IP address.
-
-DNS names are compared without regard to case against the SAN dNSName entries. The subject commonName is used only when the certificate has no dNSName entry at all. An IPv4 or IPv6 literal (optionally in brackets) is compared in binary form with the SAN iPAddress entries only; it never matches a DNS name, a wildcard or the commonName. A dNSName that contains a NUL byte never matches. A single left-most wildcard label is honored when wildcard matching is enabled. This call does not establish trust: combine it with a path validation. On mismatch the expected host name is recorded for noxtls_cert_verify_failure_get().
+Check whether certificate is valid for hostname (SAN dNSName, or the subject CN when there is no subjectAltName extension and noxtls_x509_set_hostname_cn_fallback() allows it; case-insensitive). hostname_len may be 0 to use noxtls_u8_strlen(hostname).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `hostname` (in): Expected DNS name or IP address literal as ASCII text. A NUL terminator is needed only when hostname_len is 0. Not retained.
-- `hostname_len` (in): Length of hostname in bytes, or 0 to use the NUL-terminated length (at most 255).
+- `cert` (in): X.509 certificate structure.
+- `hostname` (in): Hostname.
+- `hostname_len` (in): Hostname length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a name matches. NOXTLS_RETURN_CERT_VERIFY_HOSTNAME_MISMATCH when none matches or the host name is empty. NOXTLS_RETURN_NULL when a pointer is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_init`
 
@@ -1108,15 +1963,29 @@ DNS names are compared without regard to case against the SAN dNSName entries. T
 noxtls_return_t noxtls_x509_certificate_init(x509_certificate_t *cert);
 ```
 
-Initialize a certificate object to the empty state.
-
-Call once before the first parse. Do not call on a certificate that already holds parsed data: that would lose its heap copy. Use noxtls_x509_certificate_free() instead.
+X.509 Certificate Functions
 
 **Parameters:**
 
-- `cert` (out): Certificate object, caller-allocated. Zeroed by this call.
+- `cert` (in, out): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when cert is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_certificate_parse_spki`
+
+```c
+noxtls_return_t noxtls_x509_certificate_parse_spki(x509_certificate_t *cert, const uint8_t *spki, uint32_t spki_len);
+```
+
+Fill the public key view of an initialized certificate object from a bare SubjectPublicKeyInfo DER (RFC 7250 raw public keys). The fields borrow `spki`, which must outlive the object; there is no name, validity or extension.
+
+**Parameters:**
+
+- `cert` (in, out): X.509 certificate structure.
+- `spki` (in): SubjectPublicKeyInfo.
+- `spki_len` (in): SubjectPublicKeyInfo length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_free`
 
@@ -1124,15 +1993,13 @@ Call once before the first parse. Do not call on a certificate that already hold
 noxtls_return_t noxtls_x509_certificate_free(x509_certificate_t *cert);
 ```
 
-Release a certificate object.
-
-Safe on an initialized but unparsed certificate and safe to call twice. Every pointer obtained from the accessors becomes invalid.
+Handle X.509 certificate Release.
 
 **Parameters:**
 
-- `cert` (in, out): Certificate to release. Its owned DER copy, if any, is freed and the structure is zeroed. Borrowed DER (nocopy parse) is left untouched. The structure itself belongs to the caller.
+- `cert` (in, out): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when cert is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_parse_der`
 
@@ -1140,17 +2007,15 @@ Safe on an initialized but unparsed certificate and safe to call twice. Every po
 noxtls_return_t noxtls_x509_certificate_parse_der(x509_certificate_t *cert, const uint8_t *data, uint32_t len);
 ```
 
-Parse a DER certificate and keep one heap copy of it.
-
-The only allocation is the DER copy: every field of the structure points into it. Parsing is strict. Trailing bytes, malformed or duplicate extensions, unknown critical extensions (unless accepted by the unknown-extension callback) and an invalid Validity are rejected. Parsing does not verify the signature, the validity period or trust. Release with noxtls_x509_certificate_free(). On failure the details are available from noxtls_cert_verify_failure_get().
+Handle X.509 certificate parse DER.
 
 **Parameters:**
 
-- `cert` (in, out): Initialized certificate object that receives the parsed view. Any earlier content is released first.
-- `data` (in): Certificate DER (the complete Certificate SEQUENCE). Copied; the caller may free or reuse the buffer after the call.
-- `len` (in): Length of data in bytes. At most NOXTLS_MAX_CERT_SIZE.
+- `cert` (in, out): X.509 certificate structure.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CERT_PARSE_FAILED when the input is larger than NOXTLS_MAX_CERT_SIZE or is not a well-formed certificate. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the copy cannot be allocated, or in static-memory builds when len exceeds NOXTLS_STATIC_CERT_DER_MAX. On any error cert is left empty.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_parse_der_nocopy`
 
@@ -1158,17 +2023,15 @@ The only allocation is the DER copy: every field of the structure points into it
 noxtls_return_t noxtls_x509_certificate_parse_der_nocopy(x509_certificate_t *cert, const uint8_t *data, uint32_t len);
 ```
 
-Parse a DER certificate in place, without copying it.
-
-Same checks as noxtls_x509_certificate_parse_der() but no heap is used. Intended for CA certificates stored in flash and for certificates inside a TLS handshake buffer.
+Parse a DER certificate without copying it (borrow mode). Same checks as noxtls_x509_certificate_parse_der(), but `data` is referenced instead of copied: it must stay valid and unchanged until noxtls_x509_certificate_free() (flash-resident CAs, TLS handshake buffers). No heap is used.
 
 **Parameters:**
 
-- `cert` (in, out): Initialized certificate object that receives the parsed view. Any earlier content is released first.
-- `data` (in): Certificate DER. Borrowed: the buffer must stay valid and unchanged until noxtls_x509_certificate_free().
-- `len` (in): Length of data in bytes. At most NOXTLS_MAX_CERT_SIZE.
+- `cert` (in, out): X.509 certificate structure.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CERT_PARSE_FAILED when the input is larger than NOXTLS_MAX_CERT_SIZE or is not a well-formed certificate. On any error cert is left empty.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_der`
 
@@ -1176,15 +2039,15 @@ Same checks as noxtls_x509_certificate_parse_der() but no heap is used. Intended
 noxtls_return_t noxtls_x509_certificate_get_der(const x509_certificate_t *cert, const uint8_t **der, uint32_t *der_len);
 ```
 
-Get the complete certificate DER.
+Complete certificate DER.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `der` (out): Receives a pointer to the Certificate SEQUENCE. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `der_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `der` (out): Input data buffer.
+- `der_len` (in, out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_tbs`
 
@@ -1192,15 +2055,15 @@ Get the complete certificate DER.
 noxtls_return_t noxtls_x509_certificate_get_tbs(const x509_certificate_t *cert, const uint8_t **tbs, uint32_t *tbs_len);
 ```
 
-Get the TBSCertificate, the bytes covered by the signature.
+TBSCertificate TLV (the signed bytes).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `tbs` (out): Receives a pointer to the TBSCertificate TLV (tag, length and contents). The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `tbs_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `tbs` (out): To-be-signed.
+- `tbs_len` (in, out): To-be-signed length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_serial`
 
@@ -1208,15 +2071,15 @@ Get the TBSCertificate, the bytes covered by the signature.
 noxtls_return_t noxtls_x509_certificate_get_serial(const x509_certificate_t *cert, const uint8_t **serial, uint32_t *serial_len);
 ```
 
-Get the certificate serial number.
+Serial number INTEGER contents.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `serial` (out): Receives a pointer to the serial INTEGER contents (big-endian, at most X509_MAX_SERIAL_SIZE bytes, may carry a leading 0x00). The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `serial_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `serial` (out): Serial.
+- `serial_len` (in, out): Serial length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_issuer_der`
 
@@ -1224,15 +2087,15 @@ Get the certificate serial number.
 noxtls_return_t noxtls_x509_certificate_get_issuer_der(const x509_certificate_t *cert, const uint8_t **name, uint32_t *name_len);
 ```
 
-Get the issuer Name in DER form.
+Issuer Name as DER RDNSequence contents (no outer SEQUENCE header).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `name` (out): Receives a pointer to the RDNSequence contents, without the outer SEQUENCE tag and length. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `name_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `name` (out): Name.
+- `name_len` (in, out): Name length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_subject_der`
 
@@ -1240,15 +2103,15 @@ Get the issuer Name in DER form.
 noxtls_return_t noxtls_x509_certificate_get_subject_der(const x509_certificate_t *cert, const uint8_t **name, uint32_t *name_len);
 ```
 
-Get the subject Name in DER form.
+Subject Name as DER RDNSequence contents (no outer SEQUENCE header).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `name` (out): Receives a pointer to the RDNSequence contents, without the outer SEQUENCE tag and length. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `name_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `name` (out): Name.
+- `name_len` (in, out): Name length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_issuer_dn`
 
@@ -1256,17 +2119,15 @@ Get the subject Name in DER form.
 noxtls_return_t noxtls_x509_certificate_get_issuer_dn(const x509_certificate_t *cert, uint8_t *out, uint32_t out_size);
 ```
 
-Render the issuer Name as text, for example CN=Example CA, O=Example.
-
-The text is for display and logging. Do not compare names through it: use the DER form or the verification functions.
+Render the issuer / subject Name as text ("CN=..., O=...") into `out` (NUL-terminated, truncated to `out_size`). Formerly the issuer_dn / subject_dn members (256 bytes each).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `out` (out): Receives the NUL-terminated text. Caller-allocated. The text is truncated to fit; 256 bytes hold typical names.
-- `out_size` (in): Capacity of out in bytes, including the NUL terminator. Must be 1 or more.
+- `cert` (in): X.509 certificate structure.
+- `out` (out): Output buffer.
+- `out_size` (in): Out size.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (an empty Name gives an empty string). NOXTLS_RETURN_NULL when a pointer is NULL or out_size is 0. NOXTLS_RETURN_FAILED when the certificate is not parsed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_subject_dn`
 
@@ -1274,17 +2135,15 @@ The text is for display and logging. Do not compare names through it: use the DE
 noxtls_return_t noxtls_x509_certificate_get_subject_dn(const x509_certificate_t *cert, uint8_t *out, uint32_t out_size);
 ```
 
-Render the subject Name as text, for example CN=device.example.com, O=Example.
-
-The text is for display and logging. Do not use it for host name checks: call noxtls_x509_certificate_matches_hostname().
+Handle X.509 certificate get subject Distinguished Name.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `out` (out): Receives the NUL-terminated text. Caller-allocated. The text is truncated to fit; 256 bytes hold typical names.
-- `out_size` (in): Capacity of out in bytes, including the NUL terminator. Must be 1 or more.
+- `cert` (in): X.509 certificate structure.
+- `out` (out): Output buffer.
+- `out_size` (in): Out size.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success (an empty Name gives an empty string). NOXTLS_RETURN_NULL when a pointer is NULL or out_size is 0. NOXTLS_RETURN_FAILED when the certificate is not parsed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_validity`
 
@@ -1292,15 +2151,15 @@ The text is for display and logging. Do not use it for host name checks: call no
 noxtls_return_t noxtls_x509_certificate_get_validity(const x509_certificate_t *cert, int64_t *not_before, int64_t *not_after);
 ```
 
-Get notBefore and notAfter as Unix time.
+notBefore / notAfter in seconds since the Unix epoch. Returns NOXTLS_RETURN_BAD_DATA when a time is present but malformed, NOXTLS_RETURN_FAILED when the certificate has no validity.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `not_before` (out): Receives notBefore in seconds since the Unix epoch (UTC).
-- `not_after` (out): Receives notAfter in seconds since the Unix epoch (UTC).
+- `cert` (in): X.509 certificate structure.
+- `not_before` (in, out): Not before.
+- `not_after` (in, out): Not after.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or has no validity. NOXTLS_RETURN_BAD_DATA when a time is present but malformed. On error both outputs are 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_validity_raw`
 
@@ -1308,19 +2167,17 @@ Get notBefore and notAfter as Unix time.
 noxtls_return_t noxtls_x509_certificate_get_validity_raw(const x509_certificate_t *cert, const uint8_t **not_before, uint32_t *not_before_len, const uint8_t **not_after, uint32_t *not_after_len);
 ```
 
-Get the raw ASN.1 notBefore and notAfter time strings.
-
-Pass the result to noxtls_x509_parse_time() to format it for display.
+notBefore / notAfter raw ASN.1 time contents (UTCTime / GeneralizedTime, not NUL-terminated), for noxtls_x509_parse_time(). Outputs may be NULL; an absent time yields NULL / 0.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `not_before` (out): Receives a pointer to the notBefore contents (UTCTime or GeneralizedTime text, not NUL-terminated), or NULL when absent. May be NULL together with not_before_len to skip. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `not_before_len` (out): Receives the notBefore length in bytes, or 0 when absent.
-- `not_after` (out): Receives a pointer to the notAfter contents, or NULL when absent. May be NULL together with not_after_len to skip.
-- `not_after_len` (out): Receives the notAfter length in bytes, or 0 when absent.
+- `cert` (in): X.509 certificate structure.
+- `not_before` (out): Not before.
+- `not_before_len` (in, out): Not before length.
+- `not_after` (out): Not after.
+- `not_after_len` (in, out): Not after length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when cert is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the Validity cannot be located.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_signature_algorithm`
 
@@ -1328,15 +2185,15 @@ Pass the result to noxtls_x509_parse_time() to format it for display.
 noxtls_return_t noxtls_x509_certificate_get_signature_algorithm(const x509_certificate_t *cert, const uint8_t **oid, uint32_t *oid_len);
 ```
 
-Get the outer signatureAlgorithm OID.
+Outer signatureAlgorithm OID contents.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `oid` (out): Receives a pointer to the OID content octets (no tag or length). The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `oid_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `oid` (out): OID.
+- `oid_len` (in, out): OID length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_signature`
 
@@ -1344,15 +2201,15 @@ Get the outer signatureAlgorithm OID.
 noxtls_return_t noxtls_x509_certificate_get_signature(const x509_certificate_t *cert, const uint8_t **sig, uint32_t *sig_len);
 ```
 
-Get the signature value.
+Signature value (BIT STRING contents after the unused-bits octet).
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `sig` (out): Receives a pointer to the signature BIT STRING contents after the unused-bits octet. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `sig_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `sig` (out): Signature.
+- `sig_len` (in, out): Signature length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_public_key_info`
 
@@ -1360,17 +2217,17 @@ Get the signature value.
 noxtls_return_t noxtls_x509_certificate_get_public_key_info(const x509_certificate_t *cert, const uint8_t **alg_oid, uint32_t *alg_oid_len, const uint8_t **key, uint32_t *key_len);
 ```
 
-Get the SubjectPublicKeyInfo algorithm OID and raw key bytes.
+SubjectPublicKeyInfo: algorithm OID contents and subjectPublicKey bytes (after the unused-bits octet). Either output pair may be NULL.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `alg_oid` (out): Receives a pointer to the algorithm OID content octets. May be NULL together with alg_oid_len to skip. The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `alg_oid_len` (out): Receives the OID length in bytes.
-- `key` (out): Receives a pointer to the subjectPublicKey BIT STRING contents after the unused-bits octet: an uncompressed point for EC, an RSAPublicKey SEQUENCE for RSA, the raw key for Ed25519, Ed448 and post-quantum algorithms. May be NULL together with key_len to skip.
-- `key_len` (out): Receives the key length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `alg_oid` (out): Algorithm OID.
+- `alg_oid_len` (in, out): Algorithm OID length.
+- `key` (out): Key.
+- `key_len` (in, out): Key length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when cert is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_authority_key_id`
 
@@ -1378,15 +2235,15 @@ Get the SubjectPublicKeyInfo algorithm OID and raw key bytes.
 noxtls_return_t noxtls_x509_certificate_get_authority_key_id(const x509_certificate_t *cert, const uint8_t **kid, uint32_t *kid_len);
 ```
 
-Get the Authority Key Identifier.
+Authority / Subject Key Identifier octets; NOXTLS_RETURN_FAILED when absent.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `kid` (out): Receives a pointer to the keyIdentifier octets (at most X509_KEY_ID_MAX_LEN bytes). The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `kid_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `kid` (out): Kid.
+- `kid_len` (in, out): Kid length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_subject_key_id`
 
@@ -1394,15 +2251,15 @@ Get the Authority Key Identifier.
 noxtls_return_t noxtls_x509_certificate_get_subject_key_id(const x509_certificate_t *cert, const uint8_t **kid, uint32_t *kid_len);
 ```
 
-Get the Subject Key Identifier.
+Handle X.509 certificate get subject key id.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `kid` (out): Receives a pointer to the keyIdentifier octets (at most X509_KEY_ID_MAX_LEN bytes). The pointer refers into the certificate DER: do not free it, and do not use it after noxtls_x509_certificate_free().
-- `kid_len` (out): Receives the length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `kid` (out): Kid.
+- `kid_len` (in, out): Kid length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the field is absent; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_der_get_spki_algorithm`
 
@@ -1410,18 +2267,16 @@ Get the Subject Key Identifier.
 noxtls_return_t noxtls_x509_der_get_spki_algorithm(const uint8_t *der, uint32_t der_len, const uint8_t **oid, uint32_t *oid_len);
 ```
 
-Read the public key algorithm OID straight from certificate DER.
-
-A small ASN.1 walk with no certificate object, no heap and under 100 bytes of stack. Use it to choose a key type before committing memory to a full parse. The certificate is not validated.
+Read the SubjectPublicKeyInfo algorithm OID straight from certificate DER with a small ASN.1 walk (no parse, no heap, &lt; 100 bytes of stack). `oid` points into `der`.
 
 **Parameters:**
 
-- `der` (in): Certificate DER. Not retained beyond the returned pointer.
-- `der_len` (in): Length of der in bytes.
-- `oid` (out): Receives a pointer to the algorithm OID content octets inside der. Valid while der is.
-- `oid_len` (out): Receives the OID length in bytes.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+- `oid` (out): OID.
+- `oid_len` (in, out): OID length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_CERT_PARSE_FAILED when the DER structure cannot be walked; the outputs are then NULL and 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_parse_pem`
 
@@ -1429,17 +2284,15 @@ A small ASN.1 walk with no certificate object, no heap and under 100 bytes of st
 noxtls_return_t noxtls_x509_certificate_parse_pem(x509_certificate_t *cert, const uint8_t *data, uint32_t len);
 ```
 
-Parse one PEM certificate.
-
-Decodes into a temporary heap buffer of len bytes, then behaves like noxtls_x509_certificate_parse_der(): the certificate keeps its own DER copy. Only a single certificate is accepted. For a bundle, split the text and add each certificate to a chain.
+Handle X.509 certificate parse PEM.
 
 **Parameters:**
 
-- `cert` (in, out): Initialized certificate object that receives the parsed view. Any earlier content is released first.
-- `data` (in): PEM text that starts with -----BEGIN CERTIFICATE----- and ends with -----END CERTIFICATE----- (trailing white space allowed). Not retained.
-- `len` (in): Length of data in bytes. At most twice NOXTLS_MAX_CERT_SIZE.
+- `cert` (in, out): X.509 certificate structure.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CERT_PARSE_FAILED when the text is too large or the DER is malformed. NOXTLS_RETURN_BAD_DATA when the banners or the Base64 body are invalid. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_load_file`
 
@@ -1447,16 +2300,14 @@ Decodes into a temporary heap buffer of len bytes, then behaves like noxtls_x509
 noxtls_return_t noxtls_x509_certificate_load_file(x509_certificate_t *cert, const uint8_t *filename);
 ```
 
-Read a certificate file (PEM or DER) and parse it.
-
-Requires NOXTLS_HAVE_FILE_IO. The content is tried as DER first, then as PEM. The file is read into a temporary heap buffer; the certificate keeps its own DER copy.
+Handle X.509 certificate load file.
 
 **Parameters:**
 
-- `cert` (in, out): Initialized certificate object that receives the parsed view. Any earlier content is released first.
-- `filename` (in): NUL-terminated path of the file.
+- `cert` (in, out): X.509 certificate structure.
+- `filename` (in): Filename.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the file cannot be opened or read, is empty or too large, or when NOXTLS_HAVE_FILE_IO is 0. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the file buffer cannot be allocated. NOXTLS_RETURN_BAD_DATA when the content parses neither as DER nor as PEM.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_get_channel_binding_hash_algo`
 
@@ -1464,16 +2315,14 @@ Requires NOXTLS_HAVE_FILE_IO. The content is tried as DER first, then as PEM. Th
 noxtls_return_t noxtls_x509_get_channel_binding_hash_algo(const x509_certificate_t *cert, noxtls_hash_algos_t *hash_algo);
 ```
 
-Select the hash for the tls-server-end-point channel binding of a certificate (RFC 5929).
-
-The hash is the one in the certificate signature algorithm, except that MD5 and SHA-1 are replaced by SHA-256, as RFC 5929 requires. Signature algorithms without a hash in their identifier also give SHA-256.
+RFC 5929 tls-server-end-point: get hash algorithm for hashing the server certificate. MD5/SHA-1 to SHA-256; else cert's signature hash.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `hash_algo` (out): Receives the hash algorithm to apply to the certificate DER.
+- `cert` (in): X.509 certificate structure.
+- `hash_algo` (in, out): Hash algorithm identifier.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_der_get_channel_binding_hash_algo`
 
@@ -1481,17 +2330,15 @@ The hash is the one in the certificate signature algorithm, except that MD5 and 
 noxtls_return_t noxtls_x509_der_get_channel_binding_hash_algo(const uint8_t *der, uint32_t der_len, noxtls_hash_algos_t *hash_algo);
 ```
 
-Select the tls-server-end-point channel binding hash straight from certificate DER.
-
-Same result as noxtls_x509_get_channel_binding_hash_algo() without a certificate object or heap.
+Same as noxtls_x509_get_channel_binding_hash_algo() but read from certificate DER (ASN.1 walk, no parse).
 
 **Parameters:**
 
-- `der` (in): Certificate DER. Not retained.
-- `der_len` (in): Length of der in bytes.
-- `hash_algo` (out): Receives the hash algorithm to apply to the certificate DER.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+- `hash_algo` (in, out): Hash algorithm identifier.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_CERT_PARSE_FAILED when the DER structure cannot be walked.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_verify_signature`
 
@@ -1499,16 +2346,14 @@ Same result as noxtls_x509_get_channel_binding_hash_algo() without a certificate
 noxtls_return_t noxtls_x509_certificate_verify_signature(const x509_certificate_t *cert, const x509_certificate_t *issuer);
 ```
 
-Verify the signature of a certificate with an issuer's public key.
-
-Checks the cryptographic signature over the TBSCertificate only. It does not compare issuer and subject names, check validity dates, CA constraints or trust. Use the noxtls_x509_verify_*_cert_trust functions for a full path validation. Supported signature algorithms depend on the build: RSA PKCS#1 v1.5 and RSA-PSS, ECDSA, Ed25519, Ed448, ML-DSA, SLH-DSA and Falcon. ECDSA signatures must be the strict DER encoding of two minimal INTEGERs. On failure the details are available from noxtls_cert_verify_failure_get().
+Handle X.509 certificate verify signature.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate whose signature is checked.
-- `issuer` (in): Parsed certificate that holds the issuer public key. Pass cert itself to check a self-signed certificate.
+- `cert` (in): X.509 certificate structure.
+- `issuer` (in): Issuer X.509 certificate.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when the signature is valid. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_CERT_VERIFY_SIGNATURE_FAILED when either certificate is not parsed or the signature does not verify. NOXTLS_RETURN_INVALID_ALGORITHM or NOXTLS_RETURN_NOT_SUPPORTED when the signature algorithm is unknown or its feature is not compiled in. NOXTLS_RETURN_BAD_DATA or NOXTLS_RETURN_INVALID_PARAM when the issuer key or the signature encoding is malformed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_check_validity`
 
@@ -1516,15 +2361,13 @@ Checks the cryptographic signature over the TBSCertificate only. It does not com
 noxtls_return_t noxtls_x509_certificate_check_validity(const x509_certificate_t *cert);
 ```
 
-Check that the current system time is inside the certificate validity period.
-
-Uses the library time source. When NOXTLS_HAVE_TIME is 0 the function performs no check and returns NOXTLS_RETURN_SUCCESS; use noxtls_x509_certificate_check_validity_at() on devices that get time from the application.
+Handle X.509 certificate check validity.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
+- `cert` (in): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when notBefore is not in the future and notAfter is not in the past. NOXTLS_RETURN_NULL when cert is NULL. NOXTLS_RETURN_CERT_NOT_YET_VALID or NOXTLS_RETURN_CERT_EXPIRED when outside the period. NOXTLS_RETURN_BAD_DATA when a bound is missing, malformed or notBefore is later than notAfter. NOXTLS_RETURN_FAILED when the certificate is not parsed or the clock cannot be read.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_check_validity_at`
 
@@ -1532,14 +2375,14 @@ Uses the library time source. When NOXTLS_HAVE_TIME is 0 the function performs n
 noxtls_return_t noxtls_x509_certificate_check_validity_at(const x509_certificate_t *cert, int64_t now);
 ```
 
-Check the certificate validity period against an explicit time.
+Check certificate validity at an explicit time (seconds since the Unix epoch). The caller supplies the time, so this works with NOXTLS_HAVE_TIME 0 too.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `now` (in): Reference time in seconds since the Unix epoch (UTC). Must not be negative.
+- `cert` (in): X.509 certificate structure.
+- `now` (in): Now.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when now is inside the period. NOXTLS_RETURN_NULL when cert is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed. NOXTLS_RETURN_INVALID_PARAM when now is negative. NOXTLS_RETURN_CERT_NOT_YET_VALID or NOXTLS_RETURN_CERT_EXPIRED when outside the period. NOXTLS_RETURN_BAD_DATA when a bound is missing or malformed. NOXTLS_RETURN_NOT_SUPPORTED when NOXTLS_HAVE_TIME is 0.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_get_public_key`
 
@@ -1547,17 +2390,15 @@ Check the certificate validity period against an explicit time.
 noxtls_return_t noxtls_x509_certificate_get_public_key(const x509_certificate_t *cert, void **key, uint32_t *key_type);
 ```
 
-Extract the EC subject public key of a certificate as an ecc_key_t.
-
-Only id-ecPublicKey keys are converted. For RSA, Ed25519, Ed448 and post-quantum keys read the raw key with noxtls_x509_certificate_get_public_key_info() or the matching structure members.
+Handle X.509 certificate get public key.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `key` (out): Receives a newly allocated ecc_key_t holding the public point, or NULL when the certificate has no EC key. The caller owns it: call noxtls_ecc_key_free() and then noxtls_free() on the pointer.
-- `key_type` (out): Receives 2 when an EC key was returned, 0 otherwise.
+- `cert` (in): X.509 certificate structure.
+- `key` (out): Key.
+- `key_type` (in, out): Key type.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success, including the case where the certificate has no EC key (key is then NULL and key_type 0). NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed or the curve is not supported. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the key cannot be allocated. NOXTLS_RETURN_INVALID_PARAM when the point is not an uncompressed point on the curve.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `x509_certificate_get_public_key`
 
@@ -1565,17 +2406,15 @@ Only id-ecPublicKey keys are converted. For RSA, Ed25519, Ed448 and post-quantum
 noxtls_return_t x509_certificate_get_public_key(const x509_certificate_t *cert, void **key, uint32_t *key_type);
 ```
 
-Legacy name of noxtls_x509_certificate_get_public_key().
-
-Kept for source compatibility. New code should call noxtls_x509_certificate_get_public_key().
+Handle X.509 certificate get public key.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `key` (out): Receives a newly allocated ecc_key_t holding the public point, or NULL when the certificate has no EC key. The caller owns it: call noxtls_ecc_key_free() and then noxtls_free() on the pointer.
-- `key_type` (out): Receives 2 when an EC key was returned, 0 otherwise.
+- `cert` (in): X.509 certificate structure.
+- `key` (out): Key.
+- `key_type` (in, out): Key type.
 
-**Returns:** Same codes as noxtls_x509_certificate_get_public_key().
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_parse_distinguished_name`
 
@@ -1583,18 +2422,16 @@ Kept for source compatibility. New code should call noxtls_x509_certificate_get_
 noxtls_return_t noxtls_x509_parse_distinguished_name(const uint8_t *dn_data, uint32_t dn_len, uint8_t *output, uint32_t output_size);
 ```
 
-Render a DER Name as text, for example CN=device, O=Example.
-
-Attributes are written in certificate order as short name, equals sign and value, separated by a comma and a space. Malformed input ends the rendering early without an error. The text is for display only.
+Helper Functions
 
 **Parameters:**
 
-- `dn_data` (in): RDNSequence contents (the Name without its outer SEQUENCE tag and length), as returned by noxtls_x509_certificate_get_subject_der().
-- `dn_len` (in): Length of dn_data in bytes.
-- `output` (out): Receives the NUL-terminated text. Caller-allocated. Text that does not fit is truncated.
-- `output_size` (in): Capacity of output in bytes, including the NUL terminator.
+- `dn_data` (in): Distinguished Name data.
+- `dn_len` (in): Distinguished Name length.
+- `output` (out): Output buffer.
+- `output_size` (in): Maximum capacity of the output buffer in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or a length is 0; output is then the empty string when it can be written.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_parse_time`
 
@@ -1602,18 +2439,16 @@ Attributes are written in certificate order as short name, equals sign and value
 noxtls_return_t noxtls_x509_parse_time(const uint8_t *time_data, uint32_t time_len, uint8_t *output, uint32_t output_size);
 ```
 
-Format an ASN.1 time value as YYYY-MM-DD HH:MM:SS.
-
-UTCTime years 00 to 49 map to 2000 to 2049 and 50 to 99 to 1950 to 1999. Input in any other form is copied as printable text, truncated to fit. The function formats only: it does not validate the calendar date.
+Format an ASN.1 UTCTime/GeneralizedTime as "YYYY-MM-DD HH:MM:SS" (unrecognised forms are copied raw). The output is NUL-terminated whenever output_size &gt; 0. Returns NOXTLS_RETURN_INVALID_PARAM when output_size is smaller than 20 bytes for a recognised time form, NOXTLS_RETURN_BAD_DATA for an unrepresentable year; output is then the empty string.
 
 **Parameters:**
 
-- `time_data` (in): UTCTime (13 characters, YYMMDDHHMMSSZ) or GeneralizedTime (15 characters, YYYYMMDDHHMMSSZ) contents, not NUL-terminated, as returned by noxtls_x509_certificate_get_validity_raw().
-- `time_len` (in): Length of time_data in bytes.
-- `output` (out): Receives the NUL-terminated text. Caller-allocated; 20 bytes hold the formatted time.
-- `output_size` (in): Capacity of output in bytes, including the NUL terminator.
+- `time_data` (in): Time data.
+- `time_len` (in): Time length.
+- `output` (out): Output buffer.
+- `output_size` (in): Maximum capacity of the output buffer in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or a length is 0. NOXTLS_RETURN_INVALID_PARAM when output_size is below 20 for a recognized time form. NOXTLS_RETURN_BAD_DATA for a year that cannot be represented. On error output is the empty string.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_init`
 
@@ -1621,15 +2456,13 @@ UTCTime years 00 to 49 map to 2000 to 2049 and 50 to 99 to 1950 to 1999. Input i
 noxtls_return_t noxtls_x509_certificate_chain_init(x509_certificate_chain_t *chain);
 ```
 
-Initialize an empty certificate chain.
-
-Allocates nothing: the slot array is allocated by the first add or by noxtls_x509_certificate_chain_reserve(). Do not call on a chain that already holds certificates; use noxtls_x509_certificate_chain_free().
+Initialize an empty chain. Allocates nothing: slots are allocated by the first add.
 
 **Parameters:**
 
-- `chain` (out): Chain object, caller-allocated. Zeroed by this call.
+- `chain` (in, out): X.509 certificate chain.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when chain is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_reserve`
 
@@ -1637,16 +2470,14 @@ Allocates nothing: the slot array is allocated by the first add or by noxtls_x50
 noxtls_return_t noxtls_x509_certificate_chain_reserve(x509_certificate_chain_t *chain, uint32_t capacity);
 ```
 
-Grow the slot array of a chain to a given capacity.
-
-Allocates exactly capacity slots of sizeof(x509_certificate_t) bytes in one block, so later adds up to that count allocate only the DER copies. The count of stored certificates does not change. The array may move.
+Grow the slot array to at least `capacity` slots (exact size; use before adding a known count).
 
 **Parameters:**
 
-- `chain` (in, out): Initialized chain.
-- `capacity` (in): Wanted total number of slots. A value not larger than the current capacity is a no-op.
+- `chain` (in, out): X.509 certificate chain.
+- `capacity` (in): Maximum capacity of the output buffer in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when chain is NULL. NOXTLS_RETURN_FAILED when the size overflows. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the array cannot be allocated, or in static-memory builds when capacity exceeds NOXTLS_STATIC_CHAIN_CAPACITY.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_free`
 
@@ -1654,15 +2485,13 @@ Allocates exactly capacity slots of sizeof(x509_certificate_t) bytes in one bloc
 noxtls_return_t noxtls_x509_certificate_chain_free(x509_certificate_chain_t *chain);
 ```
 
-Release every certificate of a chain and its slot array.
-
-DER that was added in borrow mode is not freed. Safe to call twice.
+Handle X.509 certificate chain Release.
 
 **Parameters:**
 
-- `chain` (in, out): Chain to release. Each slot is released as by noxtls_x509_certificate_free(), the slot array is freed and the structure is zeroed, so it can be reused without another init.
+- `chain` (in, out): X.509 certificate chain.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when chain is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_add`
 
@@ -1670,16 +2499,14 @@ DER that was added in borrow mode is not freed. Safe to call twice.
 noxtls_return_t noxtls_x509_certificate_chain_add(x509_certificate_chain_t *chain, const x509_certificate_t *cert);
 ```
 
-Append a deep copy of a parsed certificate to a chain.
-
-The certificate is parsed again from its DER into the new slot, which gets its own heap copy of the DER. When the slot array is full it grows by NOXTLS_X509_CHAIN_INITIAL_CAPACITY slots, which may move the array: do not keep pointers to chain-&gt;certs entries across an add. For a known number of certificates call noxtls_x509_certificate_chain_reserve() first.
+Append a deep copy of `cert` (re-parsed from its DER into one owned DER copy). The slot array grows linearly by NOXTLS_X509_CHAIN_INITIAL_CAPACITY slots; a capacity-0 (just initialized) chain is valid.
 
 **Parameters:**
 
-- `chain` (in, out): Initialized chain.
-- `cert` (in): Parsed certificate to copy. The caller keeps ownership and may free it after the call.
+- `chain` (in, out): X.509 certificate chain.
+- `cert` (in): X.509 certificate structure.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or the length is 0. NOXTLS_RETURN_FAILED when the slot array cannot grow. Otherwise the code of the certificate parser. On error the chain is unchanged.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_add_der`
 
@@ -1687,17 +2514,15 @@ The certificate is parsed again from its DER into the new slot, which gets its o
 noxtls_return_t noxtls_x509_certificate_chain_add_der(x509_certificate_chain_t *chain, const uint8_t *der, uint32_t der_len);
 ```
 
-Parse a DER certificate directly into a new chain slot.
-
-Cheaper than parsing into a temporary certificate and calling noxtls_x509_certificate_chain_add(): one DER copy, one parse.
+Parse DER straight into a new chain slot (one owned DER copy, no temporary certificate).
 
 **Parameters:**
 
-- `chain` (in, out): Initialized chain.
-- `der` (in): Certificate DER. Copied into the slot; the caller may free the buffer after the call.
-- `der_len` (in): Length of der in bytes. At most NOXTLS_MAX_CERT_SIZE.
+- `chain` (in, out): X.509 certificate chain.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or the length is 0. NOXTLS_RETURN_FAILED when the slot array cannot grow. Otherwise the code of the certificate parser. On error the chain is unchanged.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_add_der_nocopy`
 
@@ -1705,17 +2530,15 @@ Cheaper than parsing into a temporary certificate and calling noxtls_x509_certif
 noxtls_return_t noxtls_x509_certificate_chain_add_der_nocopy(x509_certificate_chain_t *chain, const uint8_t *der, uint32_t der_len);
 ```
 
-Parse a DER certificate into a new chain slot without copying it.
-
-Only the slot array uses heap. Intended for CA certificates in flash and for certificates inside a received TLS Certificate message.
+Parse DER into a new chain slot in borrow mode (no copy): `der` must outlive the chain (TLS Certificate message during verification, flash-resident CAs).
 
 **Parameters:**
 
-- `chain` (in, out): Initialized chain.
-- `der` (in): Certificate DER. Borrowed: it must stay valid and unchanged until the chain is freed.
-- `der_len` (in): Length of der in bytes. At most NOXTLS_MAX_CERT_SIZE.
+- `chain` (in, out): X.509 certificate chain.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or the length is 0. NOXTLS_RETURN_FAILED when the slot array cannot grow. Otherwise the code of the certificate parser. On error the chain is unchanged.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_add_presented_der_nocopy`
 
@@ -1723,17 +2546,15 @@ Only the slot array uses heap. Intended for CA certificates in flash and for cer
 noxtls_return_t noxtls_x509_certificate_chain_add_presented_der_nocopy(x509_certificate_chain_t *chain, const uint8_t *der, uint32_t der_len);
 ```
 
-Append a peer-presented intermediate certificate in borrow mode, with a count limit.
-
-Used by the TLS handshake for the certificates that follow the leaf. The limit is checked before the certificate is parsed, so an oversized peer chain costs no parsing work. Heap builds reserve NOXTLS_X509_MAX_PRESENTED_CERTS slots on the first call; static-memory builds keep their fixed capacity.
+Append a peer-presented intermediate (leaf excluded) in borrow mode. Reject certificates beyond NOXTLS_X509_MAX_PRESENTED_CERTS before parsing. Heap builds reserve that many slots on the first append. Static builds keep their fixed chain capacity.
 
 **Parameters:**
 
-- `chain` (in, out): Initialized chain.
-- `der` (in): Certificate DER. Borrowed: it must stay valid and unchanged until the chain is freed.
-- `der_len` (in): Length of der in bytes.
+- `chain` (in, out): X.509 certificate chain.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or der_len is 0. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the chain already holds NOXTLS_X509_MAX_PRESENTED_CERTS certificates. NOXTLS_RETURN_FAILED when the slot array cannot be allocated. Otherwise the code of the certificate parser.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_chain_verify`
 
@@ -1741,17 +2562,15 @@ Used by the TLS handshake for the certificates that follow the leaf. The limit i
 noxtls_return_t noxtls_x509_certificate_chain_verify(const x509_certificate_chain_t *chain);
 ```
 
-Check that a chain is internally consistent, from leaf to a self-signed root.
-
-For each link the function checks the issuer name, the signature, the validity period, the issuer's CA constraints and path length, and name constraints. A single-certificate chain must be self-signed. On failure the details are available from noxtls_cert_verify_failure_get().
+Check the internal consistency of an ordered chain [leaf, intermediate..., root]: name chaining, signatures, validity, BasicConstraints, KeyUsage and NameConstraints.
 
 **Parameters:**
 
-- `chain` (in): Chain ordered leaf first: certs[0] is the end entity, each certificate is issued by the next one, and the last one is self-signed.
+- `chain` (in): X.509 certificate chain.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when every link verifies. NOXTLS_RETURN_NULL when chain is NULL. NOXTLS_RETURN_FAILED when the chain is empty. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when a name, signature, CA constraint or name constraint check fails. NOXTLS_RETURN_CERT_EXPIRED, NOXTLS_RETURN_CERT_NOT_YET_VALID or NOXTLS_RETURN_BAD_DATA from the validity check.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
-**Warning:** This function does not consult the trust store: a chain that ends in any self-signed certificate passes. It does not establish trust. Use noxtls_x509_verify_server_cert_trust(), noxtls_x509_verify_client_cert_trust() or noxtls_x509_verify_cert_with_policy() to authenticate a peer.
+**Warning:** This does NOT establish trust. The last certificate is taken as the root without consulting the trust store, so a chain an attacker builds and signs with their own self-signed root passes. To decide whether a peer is trusted use noxtls_x509_verify_server_cert_trust_ex(), noxtls_x509_verify_client_cert_trust_ex() or noxtls_x509_verify_cert_with_policy() (the TLS stack uses these).
 
 ### `noxtls_x509_crl_init`
 
@@ -1759,15 +2578,13 @@ For each link the function checks the issuer name, the signature, the validity p
 noxtls_return_t noxtls_x509_crl_init(noxtls_x509_crl_t *crl);
 ```
 
-Initialize a CRL object to the empty state.
-
-Call once before the first parse. Do not call on a CRL that already holds parsed data: that would lose its heap copy. Use noxtls_x509_crl_free() instead.
+Handle X.509 CRL Initialize.
 
 **Parameters:**
 
-- `crl` (out): CRL object, caller-allocated. Zeroed by this call.
+- `crl` (in, out): X.509 Certificate Revocation List.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when crl is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_free`
 
@@ -1775,13 +2592,11 @@ Call once before the first parse. Do not call on a CRL that already holds parsed
 void noxtls_x509_crl_free(noxtls_x509_crl_t *crl);
 ```
 
-Release a CRL and every CRL linked through its next member.
-
-Safe to call on an initialized but unparsed CRL and safe to call twice.
+Free this CRL and any linked CRLs in `next`.
 
 **Parameters:**
 
-- `crl` (in, out): Head of the CRL list, or NULL (no effect). Each node's owned DER copy is freed and the node is zeroed. The node structures themselves belong to the caller and are not freed.
+- `crl` (in, out): X.509 Certificate Revocation List.
 
 ### `noxtls_x509_crl_parse_der`
 
@@ -1789,17 +2604,15 @@ Safe to call on an initialized but unparsed CRL and safe to call twice.
 noxtls_return_t noxtls_x509_crl_parse_der(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len);
 ```
 
-Parse a DER CertificateList and keep one heap copy of it.
-
-The only allocation is the DER copy. Revoked serial numbers are validated at parse time and scanned in place later. The signature is not checked here: it is checked against the issuer during path validation. Release with noxtls_x509_crl_free().
+Parse a DER CRL (one heap copy of the DER, at most X509_MAX_CRL_SIZE bytes; no other allocation).
 
 **Parameters:**
 
-- `crl` (in, out): Initialized CRL object that receives the parsed view. Any earlier content is released first.
-- `data` (in): CRL DER bytes. Copied; the caller may free or reuse the buffer after the call.
-- `len` (in): Length of data in bytes. At most X509_MAX_CRL_SIZE.
+- `crl` (in, out): X.509 Certificate Revocation List.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CRL_PARSE_FAILED when the CRL is too large, malformed, or carries an unsupported critical extension, a delta CRL indicator or an unsupported issuingDistributionPoint. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the copy cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_parse_der_nocopy`
 
@@ -1807,17 +2620,15 @@ The only allocation is the DER copy. Revoked serial numbers are validated at par
 noxtls_return_t noxtls_x509_crl_parse_der_nocopy(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len);
 ```
 
-Parse a DER CertificateList in place, without copying it.
-
-Uses no heap. Intended for CRLs stored in flash.
+Parse a DER CRL without copying it: `data` must outlive the CRL (no heap).
 
 **Parameters:**
 
-- `crl` (in, out): Initialized CRL object that receives the parsed view. Any earlier content is released first.
-- `data` (in): CRL DER bytes. Borrowed: the buffer must stay valid and unchanged until noxtls_x509_crl_free().
-- `len` (in): Length of data in bytes. At most X509_MAX_CRL_SIZE.
+- `crl` (in, out): X.509 Certificate Revocation List.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CRL_PARSE_FAILED when the CRL is too large or malformed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_parse_pem`
 
@@ -1825,17 +2636,15 @@ Uses no heap. Intended for CRLs stored in flash.
 noxtls_return_t noxtls_x509_crl_parse_pem(noxtls_x509_crl_t *crl, const uint8_t *data, uint32_t len);
 ```
 
-Parse a PEM CRL (X509 CRL banners).
-
-Decodes into a temporary heap buffer of len bytes, then behaves like noxtls_x509_crl_parse_der(): the CRL keeps its own DER copy.
+Handle X.509 CRL parse PEM.
 
 **Parameters:**
 
-- `crl` (in, out): Initialized CRL object that receives the parsed view. Any earlier content is released first.
-- `data` (in): PEM text with -----BEGIN X509 CRL----- and -----END X509 CRL----- banners. Not retained.
-- `len` (in): Length of data in bytes. At most twice X509_MAX_CRL_SIZE.
+- `crl` (in, out): X.509 Certificate Revocation List.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_CRL_PARSE_FAILED when the text is too large, the banners or Base64 are invalid, or the DER is malformed. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_load_file`
 
@@ -1843,35 +2652,31 @@ Decodes into a temporary heap buffer of len bytes, then behaves like noxtls_x509
 noxtls_return_t noxtls_x509_crl_load_file(noxtls_x509_crl_t *crl, const uint8_t *filename);
 ```
 
-Read a CRL file (PEM or DER) and parse it.
-
-Requires NOXTLS_HAVE_FILE_IO. The content is tried as DER first, then as PEM. The file is read into a temporary heap buffer; the CRL keeps its own DER copy.
+Handle X.509 CRL load file.
 
 **Parameters:**
 
-- `crl` (in, out): Initialized CRL object that receives the parsed view. Any earlier content is released first.
-- `filename` (in): NUL-terminated path of the file.
+- `crl` (in, out): X.509 Certificate Revocation List.
+- `filename` (in): Filename.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the file cannot be opened or read, is empty or too large, or when NOXTLS_HAVE_FILE_IO is 0. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the file buffer cannot be allocated. Otherwise the code of the PEM parser.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_get_revoked_serial`
 
 ```c
-noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl, uint32_t index, const uint8_t **serial, uint32_t *serial_len);
+noxtls_return_t noxtls_x509_crl_get_revoked_serial(const noxtls_x509_crl_t *crl, uint32_t entry_index, const uint8_t **serial, uint32_t *serial_len);
 ```
 
-Read one revoked serial number from a parsed CRL.
-
-Each call walks the list from the start, so reading all entries by index costs quadratic time. Use noxtls_x509_crl_serial_is_revoked() to test one certificate.
+The `index-th` revoked serial number (INTEGER contents, in CRL order).
 
 **Parameters:**
 
-- `crl` (in): Parsed CRL.
-- `index` (in): Zero-based entry index in CRL order, less than crl-&gt;revoked_count.
-- `serial` (out): Receives a pointer to the serial INTEGER contents (big-endian, may carry a leading 0x00). The pointer refers into the CRL DER; do not free it.
-- `serial_len` (out): Receives the serial length in bytes.
+- `crl` (in): X.509 Certificate Revocation List.
+- `entry_index` (in): Entry index.
+- `serial` (out): Serial.
+- `serial_len` (in, out): Serial length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the CRL is not parsed, has no entries or index is out of range.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_crl_serial_is_revoked`
 
@@ -1879,16 +2684,30 @@ Each call walks the list from the start, so reading all entries by index costs q
 int noxtls_x509_crl_serial_is_revoked(const noxtls_x509_crl_t *crl, const x509_certificate_t *cert);
 ```
 
-Test whether a certificate serial number is listed on a CRL.
-
-Compares serial numbers only, ignoring leading zero bytes. It does not check that the CRL was issued by the certificate's issuer, that its signature is valid or that it is current. Path validation with a CRL list does all of that.
+Returns 1 if `cert` serial appears on `crl` (requires parsed CRL).
 
 **Parameters:**
 
-- `crl` (in): Parsed CRL. Only this node is searched, not the nodes linked through next.
-- `cert` (in): Parsed certificate whose serial number is looked up.
+- `crl` (in): X.509 Certificate Revocation List.
+- `cert` (in): X.509 certificate structure.
 
-**Returns:** 1 when the serial is listed. 0 when it is not listed, or when a pointer is NULL, the CRL is not parsed or it has no entries.
+**Returns:** Non-zero / status value on success, or 0 / negative on failure.
+
+### `noxtls_x509_crl_verify_signature`
+
+```c
+noxtls_return_t noxtls_x509_crl_verify_signature(const noxtls_x509_crl_t *crl, const x509_certificate_t *issuer, noxtls_x509_verify_flags_t *flags_out);
+```
+
+Verify a CRL signature against the issuer certificate.
+
+**Parameters:**
+
+- `crl` (in): Parsed CRL.
+- `issuer` (in): Parsed issuer certificate (Key Usage, if present, must allow cRLSign).
+- `flags_out` (in, out): Optional verification flags; ORed with NOXTLS_X509_VERIFY_FLAG_CRL_BAD_SIGNATURE on signature failure.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on valid signature, NOXTLS_RETURN_CRL_VERIFY_FAILED or an algorithm/parameter error otherwise.
 
 ### `noxtls_x509_trust_store_clear`
 
@@ -1896,9 +2715,7 @@ Compares serial numbers only, ignoring leading zero bytes. It does not check tha
 void noxtls_x509_trust_store_clear(void);
 ```
 
-Empty the global trust store.
-
-Frees the anchors the store owns. A chain installed with noxtls_x509_trust_store_set_borrowed() is detached but not freed. After the call every verification against the global store fails closed. Not safe to call while another thread verifies against the store.
+Clear global trust store used by noxtls_x509_verify_server_cert_trust and free its snapshot (see noxtls_x509_trust_store_set()).
 
 ### `noxtls_x509_trust_store_has_anchors`
 
@@ -1906,9 +2723,9 @@ Frees the anchors the store owns. A chain installed with noxtls_x509_trust_store
 int noxtls_x509_trust_store_has_anchors(void);
 ```
 
-Report whether the global trust store holds at least one trust anchor.
+Return 1 when the global trust store has at least one configured trust anchor, 0 otherwise.
 
-**Returns:** 1 when at least one anchor is configured, 0 otherwise.
+**Returns:** Non-zero / status value on success, or 0 / negative on failure.
 
 ### `noxtls_x509_trust_store_set`
 
@@ -1916,17 +2733,15 @@ Report whether the global trust store holds at least one trust anchor.
 noxtls_return_t noxtls_x509_trust_store_set(const x509_certificate_chain_t *trust_anchors);
 ```
 
-Replace the global trust store with a deep copy of a chain of trust anchors.
-
-The copy uses one allocation of count slots plus one DER copy per anchor. The previous store content is freed first, so repeated calls do not grow the heap. To avoid the copy use noxtls_x509_trust_store_set_borrowed(), noxtls_x509_trust_store_set_move() or noxtls_x509_trust_store_set_der_nocopy(). The store is process-wide and is used by the noxtls_x509_verify_*_cert_trust functions and by TLS handshakes that verify against the global store.
+Replace global trust store with a deep copy of provided trust anchors. Pass NULL or empty chain to clear. The caller keeps ownership of `trust_anchors` and may free it right after the call. The copy has exactly trust_anchors-&gt;count slots (one allocation of count * sizeof(x509_certificate_t)) plus one owned DER copy per anchor. To avoid the copy see noxtls_x509_trust_store_set_borrowed(), noxtls_x509_trust_store_set_move() and noxtls_x509_trust_store_set_der_nocopy().
 
 **Parameters:**
 
-- `trust_anchors` (in): Trust anchors to install. NULL or an empty chain clears the store. The caller keeps ownership and may free the chain right after the call.
+- `trust_anchors` (in): Trust anchors.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_FAILED when the copy cannot be allocated or an anchor does not parse. NOXTLS_RETURN_INVALID_PARAM when trust_anchors is the store itself. NOXTLS_RETURN_NOT_ENOUGH_MEMORY in static-memory builds when the count exceeds NOXTLS_STATIC_TRUST_ANCHORS_MAX. On any error the store is left empty (fail closed).
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
-**Note:** The library has no internal locking. Verification reads the store only for the duration of the call, but set and clear free the copy that a concurrent verification may be reading. Configure the store at start-up or serialize updates with your own lock. Per-call anchors can instead be passed through noxtls_x509_verify_cert_with_policy().
+**Note:** Snapshot lifetime: the store owns exactly one copy of the anchors. Each call (and noxtls_x509_trust_store_clear()) frees the previous copy before installing the new one, so repeated calls do not grow the heap. Verification functions that use the global store read it only for the duration of the call (TLS contexts do not cache it); the library has no internal locking, so do not call set/clear while another thread is inside noxtls_x509_verify_server_cert_trust*() / noxtls_x509_verify_client_cert_trust*() or a TLS handshake that verifies against the global store. Per-call anchors can instead be passed through noxtls_x509_verify_cert_with_policy(), whose lifetime the caller controls. On allocation failure the store is left empty (fail closed).
 
 ### `noxtls_x509_trust_store_set_borrowed`
 
@@ -1934,15 +2749,13 @@ The copy uses one allocation of count slots plus one DER copy per anchor. The pr
 noxtls_return_t noxtls_x509_trust_store_set_borrowed(const x509_certificate_chain_t *trust_anchors);
 ```
 
-Use an application chain as the global trust store without copying it.
-
-Uses no heap. The previous store content is released first. Clearing or replacing the store later does not free the borrowed chain; the application frees it.
+Use `trust_anchors` as the global trust store without copying it (0 bytes of heap). The chain must stay valid and unchanged until the store is cleared or replaced. NULL or empty clears.
 
 **Parameters:**
 
-- `trust_anchors` (in): Trust anchors. Borrowed: the chain and its certificates must stay valid and unchanged until the store is cleared or replaced. NULL or an empty chain clears the store.
+- `trust_anchors` (in): Trust anchors.
 
-**Returns:** NOXTLS_RETURN_SUCCESS always.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_trust_store_set_move`
 
@@ -1950,15 +2763,13 @@ Uses no heap. The previous store content is released first. Clearing or replacin
 noxtls_return_t noxtls_x509_trust_store_set_move(x509_certificate_chain_t *trust_anchors);
 ```
 
-Move a chain of trust anchors into the global trust store.
-
-No copy and no allocation. The store frees the certificates when it is cleared or replaced. Certificates that were added to the chain in borrow mode stay borrowed: their DER must outlive the store.
+Move `trust_anchors` into the global trust store (no copy, no allocation). On return the caller's chain is empty; the store frees the certificates on clear/replace.
 
 **Parameters:**
 
-- `trust_anchors` (in, out): Chain to hand over. On return it is empty (as after init) and the store owns the certificates and the slot array. NULL or an empty chain clears the store.
+- `trust_anchors` (in, out): Trust anchors.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM when trust_anchors is the store itself. NOXTLS_RETURN_NOT_ENOUGH_MEMORY in static-memory builds when the count exceeds NOXTLS_STATIC_TRUST_ANCHORS_MAX; the chain is then freed and the store left empty.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_trust_store_set_der_nocopy`
 
@@ -1966,17 +2777,15 @@ No copy and no allocation. The store frees the certificates when it is cleared o
 noxtls_return_t noxtls_x509_trust_store_set_der_nocopy(const uint8_t *const *ders, const uint32_t *lens, uint32_t count);
 ```
 
-Build the global trust store from an array of DER certificates without copying them.
-
-Each certificate is parsed in borrow mode into one allocation of count slots. This is the lowest-memory way to install CA certificates that live in flash.
+Lightweight trust anchors over const DER (e.g. flash): parses `count` certificates in borrow mode into one allocation of count * sizeof(x509_certificate_t); the DER is not copied and must outlive the store.
 
 **Parameters:**
 
-- `ders` (in): Array of count pointers to certificate DER. Each DER is borrowed and must stay valid and unchanged until the store is cleared or replaced. The pointer array itself is not retained.
-- `lens` (in): Array of count DER lengths in bytes. Not retained.
-- `count` (in): Number of certificates. 0 clears the store.
+- `ders` (in, out): Ders.
+- `lens` (in): Lens.
+- `count` (in): Count.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when ders or lens is NULL and count is not 0. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the slot array cannot be allocated or count exceeds NOXTLS_STATIC_TRUST_ANCHORS_MAX in static-memory builds. Otherwise the code of the certificate parser. On any error the store is left empty.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_cnsa2_tls_auth_certificate_is_compliant`
 
@@ -1984,16 +2793,14 @@ Each certificate is parsed in borrow mode into one allocation of count slots. Th
 noxtls_return_t noxtls_x509_cnsa2_tls_auth_certificate_is_compliant(const x509_certificate_t *cert, uint32_t required_eku);
 ```
 
-Check a local TLS identity certificate against the CNSA 2.0 leaf profile.
-
-A configuration-time check for the certificate a device presents. It does not build a path or consult any trust anchors.
+Check the CNSA 2.0 TLS authentication leaf profile for a local identity certificate. The profile needs a purpose: required_eku is X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH, and 0 (unset elsewhere) is NOXTLS_RETURN_INVALID_PARAM.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate that the application intends to present.
-- `required_eku` (in): X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH.
+- `cert` (in): X.509 certificate structure.
+- `required_eku` (in): Required Extended Key Usage.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when compliant. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the certificate has no CRL distribution point or fails the profile. NOXTLS_RETURN_INVALID_PARAM for an invalid required_eku. NOXTLS_RETURN_NOT_SUPPORTED when ML-DSA is not compiled in.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_cnsa2_tls_auth_chain_is_compliant`
 
@@ -2001,17 +2808,15 @@ A configuration-time check for the certificate a device presents. It does not bu
 noxtls_return_t noxtls_x509_cnsa2_tls_auth_chain_is_compliant(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, uint32_t required_eku);
 ```
 
-Check a local TLS identity chain against the CNSA 2.0 profile.
-
-Checks the leaf as noxtls_x509_cnsa2_tls_auth_certificate_is_compliant() does, then each CA certificate and the signature links between them. Use it when you configure a server or client identity, before any handshake.
+Validate a configured local TLS authentication chain (intermediates ordered leaf issuer first). required_eku as for noxtls_x509_cnsa2_tls_auth_certificate_is_compliant().
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate.
-- `presented_chain` (in): Intermediates that will be sent with the leaf, ordered with the leaf's issuer first. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries.
-- `required_eku` (in): X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
+- `required_eku` (in): Required Extended Key Usage.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when compliant. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when a certificate fails the profile, a signature link fails or the chain is too long. NOXTLS_RETURN_INVALID_PARAM when the chain structure is inconsistent.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_verify_server_cert_trust`
 
@@ -2019,16 +2824,14 @@ Checks the leaf as noxtls_x509_cnsa2_tls_auth_certificate_is_compliant() does, t
 noxtls_return_t noxtls_x509_verify_server_cert_trust(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain);
 ```
 
-Verify a server certificate against the global trust store.
-
-Builds a path from the leaf through the presented intermediates to an anchor in the global trust store and validates it per RFC 5280: signatures, validity periods (when NOXTLS_HAVE_TIME is 1), basicConstraints and path length, Key Usage, name constraints and the leaf Extended Key Usage for server authentication (X509_EKU_SERVER_AUTH). A leaf that is byte-identical to an anchor (a pinned certificate) is accepted. At most NOXTLS_X509_MAX_PATH_SIGNATURE_CHECKS signatures are verified. The host name is not checked: call noxtls_x509_certificate_matches_hostname() as well. On failure the details are available from noxtls_cert_verify_failure_get().
+Verify a server certificate against the configured trust store. presented_chain contains intermediate issuers sent by peer (leaf not included); may be NULL.
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a path to a trust anchor validates. NOXTLS_RETURN_NULL when leaf is NULL. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when no anchor is configured, no valid path exists, a path limit is exceeded or the leaf does not allow the purpose. NOXTLS_RETURN_CERT_EXPIRED or NOXTLS_RETURN_CERT_NOT_YET_VALID when a certificate on the path is outside its validity period.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_verify_server_cert_trust_ex`
 
@@ -2036,18 +2839,16 @@ Builds a path from the leaf through the presented intermediates to an anchor in 
 noxtls_return_t noxtls_x509_verify_server_cert_trust_ex(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_crl_t *crl, noxtls_x509_verify_flags_t *flags_out);
 ```
 
-Verify a server certificate against the global trust store, with optional CRL checks.
-
-With crl NULL this is noxtls_x509_verify_server_cert_trust(). With a CRL list, every CRL whose issuer matches a certificate on the path is checked for signature and freshness and its revoked list is searched. A path level with no applicable CRL is treated as not revoked unless CRL coverage is required with noxtls_x509_set_crl_require_coverage().
+Verify a server certificate against the configured trust store with optional CRL list. When `crl` is NULL, behavior matches noxtls_x509_verify_server_cert_trust(). When `crl` is non-NULL, each CRL may be chained via `crl->next`; issuer DN must match a chain issuer for revocation and CRL signature/time checks to apply.
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
-- `crl` (in): Optional head of a CRL list linked through next, or NULL for no revocation check. Borrowed for the call.
-- `flags_out` (out): Optional, may be NULL. Cleared first, then ORed with NOXTLS_X509_VERIFY_FLAG_* bits on failure and on success.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
+- `crl` (in): X.509 Certificate Revocation List.
+- `flags_out` (out): optional; if non-NULL, cleared then ORed with NOXTLS_X509_VERIFY_FLAG_* bits.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a path to a trust anchor validates. NOXTLS_RETURN_NULL when leaf is NULL. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when no anchor is configured, no valid path exists, a path limit is exceeded or the leaf does not allow the purpose. NOXTLS_RETURN_CERT_EXPIRED or NOXTLS_RETURN_CERT_NOT_YET_VALID when a certificate on the path is outside its validity period. With a CRL list: NOXTLS_RETURN_CERT_REVOKED, NOXTLS_RETURN_CRL_EXPIRED or NOXTLS_RETURN_CRL_VERIFY_FAILED.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_verify_client_cert_trust`
 
@@ -2055,16 +2856,14 @@ With crl NULL this is noxtls_x509_verify_server_cert_trust(). With a CRL list, e
 noxtls_return_t noxtls_x509_verify_client_cert_trust(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain);
 ```
 
-Verify a client certificate (mutual TLS) against the global trust store.
-
-Builds a path from the leaf through the presented intermediates to an anchor in the global trust store and validates it per RFC 5280: signatures, validity periods (when NOXTLS_HAVE_TIME is 1), basicConstraints and path length, Key Usage, name constraints and the leaf Extended Key Usage for client authentication (X509_EKU_CLIENT_AUTH). A leaf that is byte-identical to an anchor (a pinned certificate) is accepted. At most NOXTLS_X509_MAX_PATH_SIGNATURE_CHECKS signatures are verified. The host name is not checked: call noxtls_x509_certificate_matches_hostname() as well. On failure the details are available from noxtls_cert_verify_failure_get().
+Verify a client certificate (mTLS) against the configured trust store.
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a path to a trust anchor validates. NOXTLS_RETURN_NULL when leaf is NULL. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when no anchor is configured, no valid path exists, a path limit is exceeded or the leaf does not allow the purpose. NOXTLS_RETURN_CERT_EXPIRED or NOXTLS_RETURN_CERT_NOT_YET_VALID when a certificate on the path is outside its validity period.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_verify_client_cert_trust_ex`
 
@@ -2072,18 +2871,16 @@ Builds a path from the leaf through the presented intermediates to an anchor in 
 noxtls_return_t noxtls_x509_verify_client_cert_trust_ex(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_crl_t *crl, noxtls_x509_verify_flags_t *flags_out);
 ```
 
-Verify a client certificate against the global trust store, with optional CRL checks.
-
-Client-authentication counterpart of noxtls_x509_verify_server_cert_trust_ex().
+Client certificate trust verification with optional CRL list (see noxtls_x509_verify_server_cert_trust_ex).
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
-- `crl` (in): Optional head of a CRL list linked through next, or NULL for no revocation check. Borrowed for the call.
-- `flags_out` (out): Optional, may be NULL. Cleared first, then ORed with NOXTLS_X509_VERIFY_FLAG_* bits on failure and on success.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
+- `crl` (in): X.509 Certificate Revocation List.
+- `flags_out` (out): Flags out.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a path to a trust anchor validates. NOXTLS_RETURN_NULL when leaf is NULL. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when no anchor is configured, no valid path exists, a path limit is exceeded or the leaf does not allow the purpose. NOXTLS_RETURN_CERT_EXPIRED or NOXTLS_RETURN_CERT_NOT_YET_VALID when a certificate on the path is outside its validity period. With a CRL list: NOXTLS_RETURN_CERT_REVOKED, NOXTLS_RETURN_CRL_EXPIRED or NOXTLS_RETURN_CRL_VERIFY_FAILED.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_verify_cert_with_policy`
 
@@ -2091,18 +2888,79 @@ Client-authentication counterpart of noxtls_x509_verify_server_cert_trust_ex().
 noxtls_return_t noxtls_x509_verify_cert_with_policy(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_verify_policy_t *policy, noxtls_x509_verify_flags_t *flags_out);
 ```
 
-Verify a certificate against caller-supplied trust anchors and leaf constraints.
-
-Same path building as the global-store functions, but the anchors come from policy-&gt;trust_anchors, so several trust domains can coexist and no global state is read. Fails closed with NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the policy has no anchors. With NOXTLS_X509_TIME_EXPLICIT, certificate and CRL times are compared with policy-&gt;verify_time. The host name is not checked.
+Verify a leaf (plus optional peer-presented intermediates, leaf excluded) against the trust anchors and leaf constraints in `policy`. Fails closed with NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the policy has no anchors.
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
-- `policy` (in): Verification policy: trust anchors (required, not empty), optional CRL list, required Extended Key Usage and Key Usage, time mode and time. Borrowed for the call; everything it points to must stay valid during the call.
-- `flags_out` (out): Optional, may be NULL. Cleared first, then ORed with NOXTLS_X509_VERIFY_FLAG_* bits on failure and on success.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
+- `policy` (in): X.509 certificate verification policy.
+- `flags_out` (out): optional; cleared then ORed with NOXTLS_X509_VERIFY_FLAG_* bits.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when a path to a trust anchor validates. NOXTLS_RETURN_NULL when leaf is NULL. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when no anchor is configured, no valid path exists, a path limit is exceeded or the leaf does not allow the purpose. NOXTLS_RETURN_CERT_EXPIRED or NOXTLS_RETURN_CERT_NOT_YET_VALID when a certificate on the path is outside its validity period. With a CRL list: NOXTLS_RETURN_CERT_REVOKED, NOXTLS_RETURN_CRL_EXPIRED or NOXTLS_RETURN_CRL_VERIFY_FAILED. NOXTLS_RETURN_NULL also when policy is NULL. NOXTLS_RETURN_INVALID_PARAM when time_mode is not a valid value or a CRL list is combined with NOXTLS_X509_TIME_DEFERRED.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_path_free`
+
+```c
+void noxtls_x509_path_free(noxtls_x509_path_t *path);
+```
+
+Release the anchors held by `path` and clear it. NULL is ignored.
+
+**Parameters:**
+
+- `path` (in, out): Path.
+
+### `noxtls_x509_verify_cert_path`
+
+```c
+noxtls_return_t noxtls_x509_verify_cert_path(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_verify_params_t *params, noxtls_x509_verify_flags_t *flags_out);
+```
+
+Path validation as noxtls_x509_verify_cert_with_policy() / *_trust_ex(), with on-demand trust anchors and the validated path returned to the caller.
+
+**Parameters:**
+
+- `leaf` (in): Parsed leaf certificate.
+- `presented_chain` (in): Peer-presented intermediates (leaf excluded), or NULL.
+- `params` (in): Inputs; params-&gt;path must be released with noxtls_x509_path_free().
+- `flags_out` (out): Optional NOXTLS_X509_VERIFY_FLAG_* bits.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM or a CERT_* / CRL verification failure. A leaf that may not be used for the purpose (basic constraints, extended key usage or key usage) is NOXTLS_RETURN_CERT_VERIFY_PURPOSE, here and in the other chain verification functions. A required_eku of 0 (params-&gt;required_eku, or the policy's) is unset: no EKU check, and the leaf may carry any Extended Key Usage or none.
+
+### `noxtls_x509_check_untrusted_chain`
+
+```c
+noxtls_return_t noxtls_x509_check_untrusted_chain(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_verify_params_t *params);
+```
+
+The checks that still apply when an application accepts a chain that did not validate (no trusted path), since path validation may have stopped before making them.
+
+**Parameters:**
+
+- `leaf` (in): Parsed leaf certificate.
+- `presented_chain` (in): Peer-presented intermediates (leaf excluded), or NULL.
+- `params` (in): Inputs as for noxtls_x509_verify_cert_path(); ca_lookup and path are not used. A required_eku of 0 is unset: no EKU check.
+
+**Returns:** NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_CERT_REVOKED when any of the certificates is listed by a configured CRL (params-&gt;crl or the policy's) of its issuer name; NOXTLS_RETURN_CERT_VERIFY_PURPOSE when the leaf may not be used for the purpose (basic constraints, extended key usage or key usage); NOXTLS_RETURN_NULL. When CRL coverage is required (the policy, or noxtls_x509_set_crl_require_coverage()), NOXTLS_RETURN_CRL_VERIFY_FAILED unless the leaf and each presented certificate other than a self-signed root is covered by an applicable CRL, checked with an issuer that is presented or among the trust anchors.
+
+### `noxtls_x509_verify_cert_path_issuer`
+
+```c
+noxtls_return_t noxtls_x509_verify_cert_path_issuer(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_verify_params_t *params, uint8_t **issuer_der, uint32_t *issuer_len);
+```
+
+Validate the path as noxtls_x509_verify_cert_path() and return a copy of the certificate that issued `leaf` on it (the trust anchor itself for a directly issued leaf). The copy is taken before the global trust store is unlocked, so a concurrent store update cannot invalidate it.
+
+**Parameters:**
+
+- `leaf` (in): Parsed leaf certificate.
+- `presented_chain` (in): Peer-presented intermediates (leaf excluded), or NULL.
+- `params` (in): Inputs as for noxtls_x509_verify_cert_path().
+- `issuer_der` (out): Receives an allocated DER copy; release it with noxtls_free().
+- `issuer_len` (out): Receives its length.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_NOT_ENOUGH_MEMORY, or the path validation failure. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the path has no issuer.
 
 ### `noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy`
 
@@ -2110,18 +2968,16 @@ Same path building as the global-store functions, but the anchors come from poli
 noxtls_return_t noxtls_x509_verify_cnsa2_tls_peer_cert_with_policy(const x509_certificate_t *leaf, const x509_certificate_chain_t *presented_chain, const noxtls_x509_verify_policy_t *policy, noxtls_x509_verify_flags_t *flags_out);
 ```
 
-Verify a TLS peer certificate under the CNSA 2.0 profile.
-
-A TLS-specific gate on top of the normal RFC 5280 path builder. It requires non-empty caller-supplied anchors, a Key Usage extension with digitalSignature on the leaf, and a current, applicable CRL for every non-anchor certificate. The selected path and the CRL signatures must use ML-DSA-87 with the CNSA 2.0 and RFC 9881 algorithm identifier rules. The path builder selects a signature-valid path first; if that path fails the profile or the CRL gate the call fails closed without trying alternate cross-signed paths.
+Verify a CNSA 2.0 TLS authentication peer certificate with the caller's explicit PKIX policy. This is a TLS-specific profile gate layered on the normal RFC 5280 path builder. The required EKU must be exactly X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH. It requires explicit time, non-empty caller-supplied trust anchors and a CRL list with current, applicable coverage for every non-anchor path certificate. The selected path and applicable CRL signatures must use ML-DSA-87 and conform to the CNSA 2.0 / RFC 9881 algorithm identifier rules. Generic PKIX verification remains unchanged and may process other supported subject public key algorithms. The existing path builder selects a signature-valid issuer path before these strict checks; if that selected path fails the profile or CRL gate, this API fails closed without exploring alternate cross-signed paths.
 
 **Parameters:**
 
-- `leaf` (in): Parsed end-entity certificate to verify. Borrowed for the call.
-- `presented_chain` (in): Intermediate certificates sent by the peer, leaf excluded, in any order. May be NULL or empty. At most NOXTLS_X509_MAX_PRESENTED_CERTS entries. Borrowed for the call.
-- `policy` (in): Verification policy. required_eku must be exactly X509_EKU_SERVER_AUTH or X509_EKU_CLIENT_AUTH, time_mode must be NOXTLS_X509_TIME_EXPLICIT and crl must not be NULL. Borrowed for the call.
-- `flags_out` (out): Optional, may be NULL. Cleared first, then ORed with NOXTLS_X509_VERIFY_FLAG_* bits on failure and on success.
+- `leaf` (in): Leaf X.509 certificate.
+- `presented_chain` (in): Presented chain.
+- `policy` (in): X.509 certificate verification policy.
+- `flags_out` (out): Flags out.
 
-**Returns:** NOXTLS_RETURN_SUCCESS when the path validates and meets the profile. NOXTLS_RETURN_NULL when leaf or policy is NULL. NOXTLS_RETURN_INVALID_PARAM when the policy does not meet the requirements above. NOXTLS_RETURN_NOT_SUPPORTED when ML-DSA is not compiled in. NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED, NOXTLS_RETURN_CRL_VERIFY_FAILED and the other path validation codes otherwise.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_init`
 
@@ -2129,15 +2985,13 @@ A TLS-specific gate on top of the normal RFC 5280 path builder. It requires non-
 noxtls_return_t noxtls_x509_private_key_init(x509_private_key_t *key);
 ```
 
-Initialize a private key object to the empty state.
-
-Call once before the first parse. Do not call on an object that already holds a key: use noxtls_x509_private_key_free(), which wipes the secret material.
+Private Key Functions
 
 **Parameters:**
 
-- `key` (out): Private key object, caller-allocated. Zeroed by this call.
+- `key` (in, out): Key.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when key is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_free`
 
@@ -2145,15 +2999,13 @@ Call once before the first parse. Do not call on an object that already holds a 
 noxtls_return_t noxtls_x509_private_key_free(x509_private_key_t *key);
 ```
 
-Wipe and release a private key object.
-
-Safe on an initialized but unparsed key and safe to call twice. Pointers returned by noxtls_x509_private_key_get_eddsa_seed() and noxtls_x509_private_key_get_pqc_secret() become invalid.
+Handle X.509 private key Release.
 
 **Parameters:**
 
-- `key` (in, out): Key to release. Every component buffer is zeroed and freed and the structure is zeroed. The structure itself belongs to the caller.
+- `key` (in, out): Key.
 
-**Returns:** NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_NULL when key is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_parse_der_with_password`
 
@@ -2161,19 +3013,17 @@ Safe on an initialized but unparsed key and safe to call twice. Pointers returne
 noxtls_return_t noxtls_x509_private_key_parse_der_with_password(x509_private_key_t *key, const uint8_t *data, uint32_t len, const uint8_t *password, uint32_t password_len);
 ```
 
-Parse a DER private key that may be an encrypted PKCS#8 key.
-
-Encrypted keys must use PBES2 with PBKDF2 (HMAC-SHA-1) and AES-128-CBC or AES-256-CBC, and need NOXTLS_FEATURE_AES_CBC. An unencrypted key is parsed as by noxtls_x509_private_key_parse_der() and the password is ignored. Key material is copied into heap buffers owned by the object. Call noxtls_x509_private_key_free() in every case, including after a failed parse, to wipe and release it.
+Handle X.509 private key parse DER with password.
 
 **Parameters:**
 
-- `key` (in, out): Initialized private key object that receives the parsed key.
-- `data` (in): Key DER, plain or PKCS#8 EncryptedPrivateKeyInfo. Copied.
-- `len` (in): Length of data in bytes. At most X509_MAX_PRIVATE_KEY_SIZE.
-- `password` (in): Password bytes, or NULL when the key is not encrypted. Not retained.
-- `password_len` (in): Length of password in bytes, without any NUL terminator.
+- `key` (in, out): Key.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
+- `password` (in): Password.
+- `password_len` (in): Password length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when key or data is NULL or len is 0. NOXTLS_RETURN_FAILED when the input is too large, the format is not supported, the password is wrong or missing, or the encryption scheme is not supported. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_parse_der`
 
@@ -2181,17 +3031,15 @@ Encrypted keys must use PBES2 with PBKDF2 (HMAC-SHA-1) and AES-128-CBC or AES-25
 noxtls_return_t noxtls_x509_private_key_parse_der(x509_private_key_t *key, const uint8_t *data, uint32_t len);
 ```
 
-Parse an unencrypted DER private key.
-
-The format is detected from the content. On success key-&gt;key_type and key-&gt;format describe what was found. Key material is copied into heap buffers owned by the object. Call noxtls_x509_private_key_free() in every case, including after a failed parse, to wipe and release it.
+Handle X.509 private key parse DER.
 
 **Parameters:**
 
-- `key` (in, out): Initialized private key object that receives the parsed key.
-- `data` (in): Key DER: PKCS#1 RSAPrivateKey, SEC1 ECPrivateKey, or PKCS#8 PrivateKeyInfo (RSA, EC, Ed25519, Ed448 and, when compiled in, ML-DSA, SLH-DSA and Falcon). Copied; the caller should wipe its buffer after the call.
-- `len` (in): Length of data in bytes. At most X509_MAX_PRIVATE_KEY_SIZE.
+- `key` (in, out): Key.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_FAILED when the input is too large, is not a supported key format, or is an encrypted PKCS#8 key (key-&gt;encrypted is then 1). NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_parse_pem`
 
@@ -2199,17 +3047,15 @@ The format is detected from the content. On success key-&gt;key_type and key-&gt
 noxtls_return_t noxtls_x509_private_key_parse_pem(x509_private_key_t *key, const uint8_t *data, uint32_t len);
 ```
 
-Parse an unencrypted PEM private key.
-
-The Base64 body is decoded into a temporary heap buffer that is wiped before it is freed, then parsed as by noxtls_x509_private_key_parse_der(). For ENCRYPTED PRIVATE KEY use noxtls_x509_private_key_parse_pem_with_password(). Key material is copied into heap buffers owned by the object. Call noxtls_x509_private_key_free() in every case, including after a failed parse, to wipe and release it.
+Handle X.509 private key parse PEM.
 
 **Parameters:**
 
-- `key` (in, out): Initialized private key object that receives the parsed key.
-- `data` (in): PEM text with RSA PRIVATE KEY, EC PRIVATE KEY or PRIVATE KEY banners. Text before the begin banner is ignored. Not retained.
-- `len` (in): Length of data in bytes. At most twice X509_MAX_PRIVATE_KEY_SIZE.
+- `key` (in, out): Key.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or len is 0. NOXTLS_RETURN_FAILED when no supported banner is found, the Base64 body is invalid, the key is encrypted or the DER is not a supported key. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_parse_pem_with_password`
 
@@ -2217,19 +3063,17 @@ The Base64 body is decoded into a temporary heap buffer that is wiped before it 
 noxtls_return_t noxtls_x509_private_key_parse_pem_with_password(x509_private_key_t *key, const uint8_t *data, uint32_t len, const uint8_t *password, uint32_t password_len);
 ```
 
-Parse a PEM private key that may be encrypted.
-
-See noxtls_x509_private_key_parse_der_with_password() for the supported encryption schemes. Key material is copied into heap buffers owned by the object. Call noxtls_x509_private_key_free() in every case, including after a failed parse, to wipe and release it.
+Handle X.509 private key parse PEM with password.
 
 **Parameters:**
 
-- `key` (in, out): Initialized private key object that receives the parsed key.
-- `data` (in): PEM text with ENCRYPTED PRIVATE KEY, RSA PRIVATE KEY, EC PRIVATE KEY or PRIVATE KEY banners. Not retained.
-- `len` (in): Length of data in bytes. At most twice X509_MAX_PRIVATE_KEY_SIZE.
-- `password` (in): Password bytes, or NULL when the key is not encrypted. Not retained.
-- `password_len` (in): Length of password in bytes, without any NUL terminator.
+- `key` (in, out): Key.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
+- `password` (in): Password.
+- `password_len` (in): Password length.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when key or data is NULL or len is 0. NOXTLS_RETURN_FAILED when no supported banner is found, the Base64 body is invalid, the password is wrong or missing, or the key format or encryption scheme is not supported. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when a buffer cannot be allocated.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_load_file`
 
@@ -2237,16 +3081,14 @@ See noxtls_x509_private_key_parse_der_with_password() for the supported encrypti
 noxtls_return_t noxtls_x509_private_key_load_file(x509_private_key_t *key, const uint8_t *filename);
 ```
 
-Read an unencrypted private key file (PEM or DER) and parse it.
-
-Requires NOXTLS_HAVE_FILE_IO. The file content is held in a temporary heap buffer that is wiped before it is freed. Encrypted keys are not supported by this function: read the file yourself and call noxtls_x509_private_key_parse_pem_with_password(). Key material is copied into heap buffers owned by the object. Call noxtls_x509_private_key_free() in every case, including after a failed parse, to wipe and release it.
+Handle X.509 private key load file.
 
 **Parameters:**
 
-- `key` (in, out): Initialized private key object that receives the parsed key.
-- `filename` (in): NUL-terminated path of the file.
+- `key` (in, out): Key.
+- `filename` (in): Filename.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the file cannot be opened or read, is empty or too large, or when NOXTLS_HAVE_FILE_IO is 0. NOXTLS_RETURN_NOT_ENOUGH_MEMORY when the file buffer cannot be allocated. NOXTLS_RETURN_BAD_DATA when the content parses neither as DER nor as PEM.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_to_rsa_key`
 
@@ -2254,16 +3096,14 @@ Requires NOXTLS_HAVE_FILE_IO. The file content is held in a temporary heap buffe
 noxtls_return_t noxtls_x509_private_key_to_rsa_key(const x509_private_key_t *key, void *rsa_key);
 ```
 
-Convert a parsed RSA private key to an rsa_key_t for the RSA functions.
-
-The key components are checked for consistency (n equals p times q, CRT exponents and coefficient) before success is returned. The rsa_key_t holds its own copy: the x509_private_key_t may be freed afterwards.
+Handle X.509 private key to RSA key.
 
 **Parameters:**
 
-- `key` (in): Parsed private key of type X509_PRIVATE_KEY_RSA.
-- `rsa_key` (out): Pointer to a caller-allocated rsa_key_t (declared void pointer so the header does not depend on the RSA header). The function initializes it for the key size and copies n, e, d and the CRT components. Release with noxtls_rsa_key_free().
+- `key` (in): Key.
+- `rsa_key` (in, out): RSA key.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the key is not a parsed RSA key, a component is missing, or the RSA key cannot be initialized. NOXTLS_RETURN_BAD_DATA when the modulus size is not 1024, 2048, 3072 or 4096 bits or the components are inconsistent. NOXTLS_RETURN_NOT_SUPPORTED when RSA is not compiled in.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_to_ecc_key`
 
@@ -2271,16 +3111,14 @@ The key components are checked for consistency (n equals p times q, CRT exponent
 noxtls_return_t noxtls_x509_private_key_to_ecc_key(const x509_private_key_t *key, ecc_key_t *ecc_key);
 ```
 
-Convert a parsed EC private key to an ecc_key_t for ECDSA and ECDH.
-
-The curve is taken from the key's curve OID. A key without a curve OID is rejected: the function never assumes P-256. The ecc_key_t holds its own copy: the x509_private_key_t may be freed afterwards.
+Handle X.509 private key to ECC key.
 
 **Parameters:**
 
-- `key` (in): Parsed private key of type X509_PRIVATE_KEY_ECC with a named curve.
-- `ecc_key` (out): Caller-allocated ecc_key_t. The function initializes it for the curve and copies the private scalar and, when available, the public point. Release with noxtls_ecc_key_free().
+- `key` (in): Key.
+- `ecc_key` (in, out): ECC key.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the key is not a parsed EC key or has no private scalar. NOXTLS_RETURN_BAD_DATA when the key carries no curve identifier or the scalar does not fit the curve. Otherwise the code of the curve lookup or key initialization.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_sign_data`
 
@@ -2288,22 +3126,20 @@ The curve is taken from the key's curve OID. A key without a curve OID is reject
 noxtls_return_t noxtls_x509_private_key_sign_data(const uint8_t *key, uint32_t key_len, const uint8_t *data, uint32_t data_len, noxtls_hash_algos_t hash_algo, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Sign data with a private key supplied as DER or PEM.
-
-The signature format follows X.509 usage: ECDSA gives a DER SEQUENCE of two INTEGERs, RSA gives a PKCS#1 v1.5 signature of modulus size, Ed25519 and Ed448 give the raw PureEdDSA signature, and post-quantum algorithms give their raw signature. This is the signer used by the certificate and CSR generators. ECDSA signing draws its nonce from the library DRBG, which must be seeded.
+High-level sign data with X.509 private key. Key may be DER or PEM. Supports ECC (ECDSA DER) and Ed25519/Ed448 (raw 64- or 114-byte signature). For Ed keys, hash_algo is ignored; the noxtls_message is signed with PureEdDSA (RFC 8032 / RFC 8410 certificates). Output is ECDSA signature in DER form (SEQUENCE of two INTEGERs r, s) for ECC, or raw R||S for Ed.
 
 **Parameters:**
 
-- `key` (in): Private key bytes, DER or PEM, unencrypted. Parsed for this call only and wiped afterwards. Not retained.
-- `key_len` (in): Length of key in bytes.
-- `data` (in): Message to sign. The function hashes it itself where the algorithm needs a hash: pass the message, not a digest.
-- `data_len` (in): Length of data in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures, for example NOXTLS_HASH_SHA_256. Ignored for Ed25519, Ed448, ML-DSA, SLH-DSA and Falcon.
-- `out_der` (out): Receives the signature. Caller-allocated, out_max bytes.
-- `out_max` (in): Capacity of out_der in bytes. Needs the full signature size: up to 2 times the curve size plus 9 for ECDSA, the modulus size for RSA, 64 for Ed25519, 114 for Ed448, and the parameter-set signature size for post-quantum keys.
-- `out_len` (out): Receives the signature length in bytes.
+- `key` (in): Private key bytes (DER or PEM)
+- `key_len` (in): Length of key buffer
+- `data` (in): Data to sign (e.g. hash or noxtls_message)
+- `data_len` (in): Length of data
+- `hash_algo` (in): Hash used for ECDSA (e.g. NOXTLS_HASH_SHA_256)
+- `out_der` (out): Output buffer for DER signature
+- `out_max` (in): Size of out_der
+- `out_len` (out): On success, set to signature length in bytes
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when out_max is too small or the key cannot be parsed or used. NOXTLS_RETURN_NOT_SUPPORTED when the key algorithm is not compiled in. Otherwise the code of the signing primitive.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_x509_private_key_get_eddsa_seed`
 
@@ -2311,16 +3147,14 @@ The signature format follows X.509 usage: ECDSA gives a DER SEQUENCE of two INTE
 const uint8_t *noxtls_x509_private_key_get_eddsa_seed(const x509_private_key_t *key, uint32_t *out_len);
 ```
 
-Get the raw seed of a parsed Ed25519 or Ed448 private key.
-
-The seed is the private key in the RFC 8032 sense and can be passed to noxtls_ed25519_sign() or noxtls_ed448_sign().
+When key_type is Ed25519 or Ed448, returns the raw PKCS#8 seed (32 or 57 bytes); otherwise NULL and *out_len is set to 0.
 
 **Parameters:**
 
-- `key` (in): Parsed private key.
-- `out_len` (out): Receives the seed length in bytes: 32 for Ed25519, 57 for Ed448, 0 when no seed is returned.
+- `key` (in): Key.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** Pointer to the seed inside the key object, or NULL when key or out_len is NULL, the key is not an EdDSA key, or the algorithm is not compiled in. The pointer is valid until noxtls_x509_private_key_free(); do not free it.
+**Returns:** Pointer to the result on success, or NULL on failure.
 
 ### `noxtls_x509_private_key_get_pqc_secret`
 
@@ -2328,15 +3162,15 @@ The seed is the private key in the RFC 8032 sense and can be passed to noxtls_ed
 const uint8_t *noxtls_x509_private_key_get_pqc_secret(const x509_private_key_t *key, uint32_t *out_len, uint32_t *out_param);
 ```
 
-Get the raw secret key of a parsed ML-DSA, SLH-DSA or Falcon private key.
+When key_type is ML-DSA or SLH-DSA, returns the raw PKCS#8 OCTET-STRING secret key bytes (full expanded form per FIPS 204 / FIPS 205) and writes the parameter set value into `out_param`. Returns NULL and sets both output lengths to 0 for non-PQC keys.
 
 **Parameters:**
 
-- `key` (in): Parsed private key.
-- `out_len` (out): Receives the secret key length in bytes, 0 when no key is returned.
-- `out_param` (out): Receives the parameter set value. Cast it to noxtls_mldsa_param_t, noxtls_slhdsa_param_t or noxtls_falcon_param_t according to key-&gt;key_type.
+- `key` (in): Key.
+- `out_len` (out): Receives the number of bytes written.
+- `out_param` (out): Out param.
 
-**Returns:** Pointer to the secret key bytes inside the key object (the expanded form defined by FIPS 204 or FIPS 205), or NULL when a pointer is NULL or the key is not a post-quantum key. The pointer is valid until noxtls_x509_private_key_free(); do not free it.
+**Returns:** Pointer to the result on success, or NULL on failure.
 
 ### `x509_private_key_to_ecc_key`
 
@@ -2344,16 +3178,14 @@ Get the raw secret key of a parsed ML-DSA, SLH-DSA or Falcon private key.
 noxtls_return_t x509_private_key_to_ecc_key(const x509_private_key_t *key, void *ecc_key);
 ```
 
-Legacy name of noxtls_x509_private_key_to_ecc_key() with an untyped output pointer.
-
-Kept for source compatibility. New code should call noxtls_x509_private_key_to_ecc_key().
+Handle X.509 private key to ECC key.
 
 **Parameters:**
 
-- `key` (in): Parsed private key of type X509_PRIVATE_KEY_ECC.
-- `ecc_key` (out): Pointer to a caller-allocated ecc_key_t.
+- `key` (in): Key.
+- `ecc_key` (in, out): ECC key.
 
-**Returns:** Same codes as noxtls_x509_private_key_to_ecc_key().
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_debug_print_oid`
 
@@ -2361,13 +3193,13 @@ Kept for source compatibility. New code should call noxtls_x509_private_key_to_e
 void noxtls_x509_debug_print_oid(const uint8_t *label, const uint8_t *oid_bytes, uint32_t oid_bytes_len);
 ```
 
-Print a labelled OID in dotted-decimal form through the library debug output.
+Handle X.509 debug print OID.
 
 **Parameters:**
 
-- `label` (in): NUL-terminated label printed before the OID, or NULL.
-- `oid_bytes` (in): OID content octets (no tag or length). NULL prints nothing.
-- `oid_bytes_len` (in): Length of oid_bytes in bytes.
+- `label` (in): Label.
+- `oid_bytes` (in): OID bytes.
+- `oid_bytes_len` (in): OID bytes length.
 
 ### `noxtls_x509_debug_print_hex`
 
@@ -2375,14 +3207,14 @@ Print a labelled OID in dotted-decimal form through the library debug output.
 void noxtls_x509_debug_print_hex(const uint8_t *label, const uint8_t *data, uint32_t len, uint8_t verbose);
 ```
 
-Print a labelled hex dump through the library debug output.
+Handle X.509 debug print hex.
 
 **Parameters:**
 
-- `label` (in): NUL-terminated label printed before the bytes, or NULL.
-- `data` (in): Bytes to print. NULL prints nothing.
-- `len` (in): Length of data in bytes.
-- `verbose` (in): Non-zero prints all bytes, 16 per line. 0 prints at most the first 32 bytes.
+- `label` (in): Label.
+- `data` (in): Input data buffer.
+- `len` (in): Length of the input data in bytes.
+- `verbose` (in): Verbose.
 
 ### `noxtls_x509_certificate_debug_print`
 
@@ -2390,16 +3222,14 @@ Print a labelled hex dump through the library debug output.
 noxtls_return_t noxtls_x509_certificate_debug_print(x509_certificate_t *cert, uint8_t verbose);
 ```
 
-Print the fields of a parsed certificate through the library debug output.
-
-Output goes through noxtls_debug_printf() and is empty in builds where debug printing is compiled out. Uses about 256 bytes of stack for name rendering.
+Debug Functions
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate. Not modified.
-- `verbose` (in): 0 for a summary, non-zero to also dump key, extension and signature bytes.
+- `cert` (in, out): X.509 certificate structure.
+- `verbose` (in): Verbose.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when cert is NULL. NOXTLS_RETURN_FAILED when the certificate is not parsed.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_private_key_debug_print`
 
@@ -2407,16 +3237,14 @@ Output goes through noxtls_debug_printf() and is empty in builds where debug pri
 noxtls_return_t noxtls_x509_private_key_debug_print(x509_private_key_t *key, uint8_t verbose);
 ```
 
-Print the type and sizes of a parsed private key through the library debug output.
+Handle X.509 private key debug print.
 
 **Parameters:**
 
-- `key` (in): Parsed private key. Not modified.
-- `verbose` (in): 0 for a summary, non-zero to also dump key component bytes.
+- `key` (in, out): Key.
+- `verbose` (in): Verbose.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when key is NULL. NOXTLS_RETURN_FAILED when the key is not parsed.
-
-**Warning:** With verbose set, secret key material is written to the debug output. Use only on a development bench.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_write_der`
 
@@ -2424,18 +3252,16 @@ Print the type and sizes of a parsed private key through the library debug outpu
 noxtls_return_t noxtls_x509_certificate_write_der(const x509_certificate_t *cert, uint8_t *out, uint32_t out_max, uint32_t *out_len);
 ```
 
-Copy the DER encoding of a parsed certificate to a buffer.
-
-The bytes are the ones that were parsed, so the output is identical to the input of the parser.
+Certificate writing and generation (optional; enabled when NOXTLS_HAVE_CERT_WRITE is nonzero). The generators encode straight into the caller's buffer (no heap workspace); out_max must cover the result plus 32 bytes of encoding slack.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `out` (out): Receives the certificate DER. Caller-allocated.
-- `out_max` (in): Capacity of out in bytes. Must be at least cert-&gt;raw_data_len.
-- `out_len` (out): Receives the DER length in bytes.
+- `cert` (in): X.509 certificate structure.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate holds no DER or out_max is too small.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_write_pem`
 
@@ -2443,16 +3269,16 @@ The bytes are the ones that were parsed, so the output is identical to the input
 noxtls_return_t noxtls_x509_certificate_write_pem(const x509_certificate_t *cert, uint8_t *out, uint32_t out_max, uint32_t *out_len);
 ```
 
-Encode a parsed certificate as PEM text.
+Handle X.509 certificate write PEM.
 
 **Parameters:**
 
-- `cert` (in): Parsed certificate.
-- `out` (out): Receives the PEM text followed by a NUL terminator. Caller-allocated.
-- `out_max` (in): Capacity of out in bytes, including the NUL terminator. Use noxtls_certificate_pem_buffer_size(cert-&gt;raw_data_len).
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `cert` (in): X.509 certificate structure.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL. NOXTLS_RETURN_FAILED when the certificate holds no DER or the PEM text plus NUL does not fit in out_max.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_dn_from_cn`
 
@@ -2460,18 +3286,16 @@ Encode a parsed certificate as PEM text.
 noxtls_return_t noxtls_x509_dn_from_cn(const uint8_t *cn, uint8_t *out, uint32_t out_max, uint32_t *out_len);
 ```
 
-Build a DER Name that contains a single commonName attribute.
-
-The result can be passed as issuer_der or subject_der to the certificate and CSR generators.
+Handle X.509 Distinguished Name from cn.
 
 **Parameters:**
 
-- `cn` (in): NUL-terminated common name. Encoded as a PrintableString without checking the character set.
-- `out` (out): Receives the complete DER Name (SEQUENCE included). Caller-allocated.
-- `out_max` (in): Capacity of out in bytes. The common name length plus 48 bytes is enough.
-- `out_len` (out): Receives the Name length in bytes.
+- `cn` (in): Cn.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or out_max is 0. NOXTLS_RETURN_FAILED when out_max is too small.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_generate_self_signed`
 
@@ -2479,34 +3303,32 @@ The result can be passed as issuer_der or subject_der to the certificate and CSR
 noxtls_return_t noxtls_x509_certificate_generate_self_signed( const uint8_t *serial, uint32_t serial_len, const uint8_t *issuer_der, uint32_t issuer_len, const uint8_t *subject_der, uint32_t subject_len, const uint8_t *not_before_utc, const uint8_t *not_after_utc, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Generate and sign an X.509 v3 certificate without extensions.
-
-Produces an X.509 v3 certificate with no heap workspace. The function signs with sign_key and does not check that it corresponds to subject_pk or that issuer and subject are equal: pass the same name twice and the subject's own key for a self-signed certificate, or a CA name and CA key to issue a certificate for another subject. Available when NOXTLS_HAVE_CERT_WRITE is 1. The SubjectPublicKeyInfo AlgorithmIdentifier is written without explicit parameters (PKCS#1 RSA identifiers get the required NULL). For an EC key use noxtls_x509_certificate_generate_self_signed_ex(), which takes the namedCurve parameter.
+Handle X.509 certificate generate self signed.
 
 **Parameters:**
 
-- `serial` (in): Serial number, unsigned big-endian. Must be positive and at most 20 bytes once DER-encoded.
-- `serial_len` (in): Length of serial in bytes.
-- `issuer_der` (in): Issuer Name as a complete DER Name (SEQUENCE included), for example from noxtls_x509_dn_from_cn().
-- `issuer_len` (in): Length of issuer_der in bytes.
-- `subject_der` (in): Subject Name as a complete DER Name.
-- `subject_len` (in): Length of subject_der in bytes.
-- `not_before_utc` (in): notBefore as NUL-terminated UTCTime text, YYMMDDHHMMSSZ.
-- `not_after_utc` (in): notAfter as NUL-terminated UTCTime text, YYMMDDHHMMSSZ. UTCTime covers years 1950 to 2049.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets (no tag or length).
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk` (in): Raw subject public key that becomes the subjectPublicKey BIT STRING contents: uncompressed point for EC, RSAPublicKey DER for RSA, raw key for Ed25519, Ed448 and post-quantum keys.
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256. Must agree with the type of sign_key and with hash_algo.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): Signing private key, DER or PEM, unencrypted. Parsed for this call only. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for Ed25519, Ed448 and post-quantum keys.
-- `out_der` (out): Receives the certificate DER. Caller-allocated. The certificate is built and signed in place in this buffer.
-- `out_max` (in): Capacity of out_der in bytes. Must cover the finished certificate plus 32 bytes of encoding slack.
-- `out_len` (out): Receives the certificate length in bytes.
+- `serial` (in): Serial.
+- `serial_len` (in): Serial length.
+- `issuer_der` (in): Issuer DER.
+- `issuer_len` (in): Issuer length.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `not_before_utc` (in): Not before utc.
+- `not_after_utc` (in): Not after utc.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `out_der` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a required pointer is NULL or a required length is 0. NOXTLS_RETURN_INVALID_PARAM when the serial number is zero or longer than 20 bytes. NOXTLS_RETURN_FAILED when out_max is too small or signing fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_generate_self_signed_ex`
 
@@ -2514,36 +3336,34 @@ Produces an X.509 v3 certificate with no heap workspace. The function signs with
 noxtls_return_t noxtls_x509_certificate_generate_self_signed_ex( const uint8_t *serial, uint32_t serial_len, const uint8_t *issuer_der, uint32_t issuer_len, const uint8_t *subject_der, uint32_t subject_len, const uint8_t *not_before_utc, const uint8_t *not_after_utc, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk_params, uint32_t subject_pk_params_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Generate and sign an X.509 v3 certificate with explicit public key algorithm parameters.
-
-Produces an X.509 v3 certificate with no heap workspace. The function signs with sign_key and does not check that it corresponds to subject_pk or that issuer and subject are equal: pass the same name twice and the subject's own key for a self-signed certificate, or a CA name and CA key to issue a certificate for another subject. Available when NOXTLS_HAVE_CERT_WRITE is 1. No extensions are written.
+Extended self-signed certificate generator that accepts optional AlgorithmIdentifier parameters for the subjectPublicKeyInfo. For EC keys (id-ecPublicKey), pass the DER-encoded namedCurve OID (e.g. `06 08 2A 86 48 CE 3D 03 01 07` for prime256v1) as `subject_pk_params`. For algorithms whose AlgorithmIdentifier has no parameters (Ed25519, Ed448, ML-DSA, SLH-DSA) or where NULL is the required parameter (RSA / PKCS#1), pass `NULL, 0` and the implementation will emit the correct value.
 
 **Parameters:**
 
-- `serial` (in): Serial number, unsigned big-endian. Must be positive and at most 20 bytes once DER-encoded.
-- `serial_len` (in): Length of serial in bytes.
-- `issuer_der` (in): Issuer Name as a complete DER Name (SEQUENCE included), for example from noxtls_x509_dn_from_cn().
-- `issuer_len` (in): Length of issuer_der in bytes.
-- `subject_der` (in): Subject Name as a complete DER Name.
-- `subject_len` (in): Length of subject_der in bytes.
-- `not_before_utc` (in): notBefore as NUL-terminated UTCTime text, YYMMDDHHMMSSZ.
-- `not_after_utc` (in): notAfter as NUL-terminated UTCTime text, YYMMDDHHMMSSZ. UTCTime covers years 1950 to 2049.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets (no tag or length).
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk_params` (in): DER-encoded AlgorithmIdentifier parameters for the subject key, or NULL. For EC keys pass the namedCurve OID TLV, for example 06 08 2A 86 48 CE 3D 03 01 07 for prime256v1. Pass NULL for Ed25519, Ed448, ML-DSA, SLH-DSA and RSA.
-- `subject_pk_params_len` (in): Length of subject_pk_params in bytes, 0 with NULL.
-- `subject_pk` (in): Raw subject public key that becomes the subjectPublicKey BIT STRING contents: uncompressed point for EC, RSAPublicKey DER for RSA, raw key for Ed25519, Ed448 and post-quantum keys.
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256. Must agree with the type of sign_key and with hash_algo.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): Signing private key, DER or PEM, unencrypted. Parsed for this call only. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for Ed25519, Ed448 and post-quantum keys.
-- `out_der` (out): Receives the certificate DER. Caller-allocated. The certificate is built and signed in place in this buffer.
-- `out_max` (in): Capacity of out_der in bytes. Must cover the finished certificate plus 32 bytes of encoding slack.
-- `out_len` (out): Receives the certificate length in bytes.
+- `serial` (in): Serial.
+- `serial_len` (in): Serial length.
+- `issuer_der` (in): Issuer DER.
+- `issuer_len` (in): Issuer length.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `not_before_utc` (in): Not before utc.
+- `not_after_utc` (in): Not after utc.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk_params` (in): Subject pk params.
+- `subject_pk_params_len` (in): Subject pk params length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `out_der` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a required pointer is NULL or a required length is 0. NOXTLS_RETURN_INVALID_PARAM when the serial number is zero or longer than 20 bytes. NOXTLS_RETURN_FAILED when out_max is too small or signing fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_generate_self_signed_with_extensions`
 
@@ -2551,37 +3371,35 @@ Produces an X.509 v3 certificate with no heap workspace. The function signs with
 noxtls_return_t noxtls_x509_certificate_generate_self_signed_with_extensions( const uint8_t *serial, uint32_t serial_len, const uint8_t *issuer_der, uint32_t issuer_len, const uint8_t *subject_der, uint32_t subject_len, const uint8_t *not_before_utc, const uint8_t *not_after_utc, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, const uint8_t * const *san_dns, uint32_t san_dns_count, uint16_t key_usage_bits, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Generate and sign an X.509 v3 certificate with SAN and Key Usage extensions.
-
-Produces an X.509 v3 certificate with no heap workspace. The function signs with sign_key and does not check that it corresponds to subject_pk or that issuer and subject are equal: pass the same name twice and the subject's own key for a self-signed certificate, or a CA name and CA key to issue a certificate for another subject. Available when NOXTLS_HAVE_CERT_WRITE is 1. For an EC subject key the namedCurve parameter is taken from sign_key, so sign_key must then be an EC key on the same curve as the subject key. No basicConstraints or Extended Key Usage is written; use the _ex variant for those.
+Generate self-signed certificate with optional extensions (SAN dNSName, Key Usage). san_dns may be NULL if san_dns_count is 0. key_usage_bits uses X509_KEY_USAGE_*; 0 = omit extension.
 
 **Parameters:**
 
-- `serial` (in): Serial number, unsigned big-endian. Must be positive and at most 20 bytes once DER-encoded.
-- `serial_len` (in): Length of serial in bytes.
-- `issuer_der` (in): Issuer Name as a complete DER Name (SEQUENCE included), for example from noxtls_x509_dn_from_cn().
-- `issuer_len` (in): Length of issuer_der in bytes.
-- `subject_der` (in): Subject Name as a complete DER Name.
-- `subject_len` (in): Length of subject_der in bytes.
-- `not_before_utc` (in): notBefore as NUL-terminated UTCTime text, YYMMDDHHMMSSZ.
-- `not_after_utc` (in): notAfter as NUL-terminated UTCTime text, YYMMDDHHMMSSZ. UTCTime covers years 1950 to 2049.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets (no tag or length).
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk` (in): Raw subject public key that becomes the subjectPublicKey BIT STRING contents: uncompressed point for EC, RSAPublicKey DER for RSA, raw key for Ed25519, Ed448 and post-quantum keys.
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256. Must agree with the type of sign_key and with hash_algo.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): Signing private key, DER or PEM, unencrypted. Parsed for this call only. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for Ed25519, Ed448 and post-quantum keys.
-- `san_dns` (in): Array of san_dns_count NUL-terminated DNS names for the subjectAltName extension. May be NULL when san_dns_count is 0.
-- `san_dns_count` (in): Number of DNS names, at most X509_SAN_DNS_MAX (8). 0 omits the extension.
-- `key_usage_bits` (in): X509_KEY_USAGE_* mask for the Key Usage extension. 0 omits the extension.
-- `out_der` (out): Receives the certificate DER. Caller-allocated. The certificate is built and signed in place in this buffer.
-- `out_max` (in): Capacity of out_der in bytes. Must cover the finished certificate plus 32 bytes of encoding slack.
-- `out_len` (out): Receives the certificate length in bytes.
+- `serial` (in): Serial.
+- `serial_len` (in): Serial length.
+- `issuer_der` (in): Issuer DER.
+- `issuer_len` (in): Issuer length.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `not_before_utc` (in): Not before utc.
+- `not_after_utc` (in): Not after utc.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `san_dns` (in, out): Subject Alternative Name dns.
+- `san_dns_count` (in): Subject Alternative Name dns count.
+- `key_usage_bits` (in): Key usage bits.
+- `out_der` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a required pointer is NULL or a required length is 0. NOXTLS_RETURN_INVALID_PARAM when the serial number is zero or longer than 20 bytes. NOXTLS_RETURN_FAILED when out_max is too small or signing fails. NOXTLS_RETURN_INVALID_PARAM also when san_dns_count exceeds X509_SAN_DNS_MAX or san_dns is NULL with a non-zero count, or the curve of an EC subject key cannot be determined from sign_key.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_certificate_generate_self_signed_with_extensions_ex`
 
@@ -2589,42 +3407,40 @@ Produces an X.509 v3 certificate with no heap workspace. The function signs with
 noxtls_return_t noxtls_x509_certificate_generate_self_signed_with_extensions_ex( const uint8_t *serial, uint32_t serial_len, const uint8_t *issuer_der, uint32_t issuer_len, const uint8_t *subject_der, uint32_t subject_len, const uint8_t *not_before_utc, const uint8_t *not_after_utc, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, const uint8_t * const *san_dns, uint32_t san_dns_count, uint16_t key_usage_bits, int basic_constraints_ca, int basic_constraints_path_len, uint32_t ext_key_usage_bits, const noxtls_x509_custom_ext_t *custom_exts, uint32_t custom_ext_count, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Generate and sign an X.509 v3 certificate with SAN, Key Usage, basicConstraints, Extended Key Usage and custom extensions.
-
-Produces an X.509 v3 certificate with no heap workspace. The function signs with sign_key and does not check that it corresponds to subject_pk or that issuer and subject are equal: pass the same name twice and the subject's own key for a self-signed certificate, or a CA name and CA key to issue a certificate for another subject. Available when NOXTLS_HAVE_CERT_WRITE is 1. For an EC subject key the namedCurve parameter is taken from sign_key, so sign_key must then be an EC key on the same curve as the subject key.
+Generate self-signed certificate with full extensions (SAN, Key Usage, Basic Constraints, EKU, custom). basic_constraints_ca: 0 = not CA, 1 = CA, negative = omit. basic_constraints_path_len: pathLenConstraint or X509_BC_PATH_LEN_ABSENT to omit. ext_key_usage_bits: X509_EKU_* mask; 0 = omit. custom_exts may be NULL if custom_ext_count is 0.
 
 **Parameters:**
 
-- `serial` (in): Serial number, unsigned big-endian. Must be positive and at most 20 bytes once DER-encoded.
-- `serial_len` (in): Length of serial in bytes.
-- `issuer_der` (in): Issuer Name as a complete DER Name (SEQUENCE included), for example from noxtls_x509_dn_from_cn().
-- `issuer_len` (in): Length of issuer_der in bytes.
-- `subject_der` (in): Subject Name as a complete DER Name.
-- `subject_len` (in): Length of subject_der in bytes.
-- `not_before_utc` (in): notBefore as NUL-terminated UTCTime text, YYMMDDHHMMSSZ.
-- `not_after_utc` (in): notAfter as NUL-terminated UTCTime text, YYMMDDHHMMSSZ. UTCTime covers years 1950 to 2049.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets (no tag or length).
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk` (in): Raw subject public key that becomes the subjectPublicKey BIT STRING contents: uncompressed point for EC, RSAPublicKey DER for RSA, raw key for Ed25519, Ed448 and post-quantum keys.
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256. Must agree with the type of sign_key and with hash_algo.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): Signing private key, DER or PEM, unencrypted. Parsed for this call only. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for Ed25519, Ed448 and post-quantum keys.
-- `san_dns` (in): Array of san_dns_count NUL-terminated DNS names for the subjectAltName extension. May be NULL when san_dns_count is 0.
-- `san_dns_count` (in): Number of DNS names, at most X509_SAN_DNS_MAX (8). 0 omits the extension.
-- `key_usage_bits` (in): X509_KEY_USAGE_* mask for the Key Usage extension. 0 omits the extension.
-- `basic_constraints_ca` (in): 1 writes basicConstraints with cA TRUE, 0 writes cA FALSE, a negative value omits the extension.
-- `basic_constraints_path_len` (in): pathLenConstraint value, or X509_BC_PATH_LEN_ABSENT to omit it. Used only with cA TRUE.
-- `ext_key_usage_bits` (in): X509_EKU_* mask for the Extended Key Usage extension. 0 omits the extension.
-- `custom_exts` (in): Array of custom_ext_count extensions, each with OID content octets, the DER value that goes inside the extnValue OCTET STRING, and a critical flag. May be NULL when custom_ext_count is 0. Borrowed for the call.
-- `custom_ext_count` (in): Number of custom extensions.
-- `out_der` (out): Receives the certificate DER. Caller-allocated. The certificate is built and signed in place in this buffer.
-- `out_max` (in): Capacity of out_der in bytes. Must cover the finished certificate plus 32 bytes of encoding slack.
-- `out_len` (out): Receives the certificate length in bytes.
+- `serial` (in): Serial.
+- `serial_len` (in): Serial length.
+- `issuer_der` (in): Issuer DER.
+- `issuer_len` (in): Issuer length.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `not_before_utc` (in): Not before utc.
+- `not_after_utc` (in): Not after utc.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `san_dns` (in, out): Subject Alternative Name dns.
+- `san_dns_count` (in): Subject Alternative Name dns count.
+- `key_usage_bits` (in): Key usage bits.
+- `basic_constraints_ca` (in): Basic constraints ca.
+- `basic_constraints_path_len` (in): Basic constraints path length.
+- `ext_key_usage_bits` (in): Extension key usage bits.
+- `custom_exts` (in): Custom extensions.
+- `custom_ext_count` (in): Custom extension count.
+- `out_der` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a required pointer is NULL or a required length is 0. NOXTLS_RETURN_INVALID_PARAM when the serial number is zero or longer than 20 bytes. NOXTLS_RETURN_FAILED when out_max is too small or signing fails. NOXTLS_RETURN_INVALID_PARAM also when san_dns_count exceeds X509_SAN_DNS_MAX or san_dns is NULL with a non-zero count, custom_exts is NULL with a non-zero count, or the curve of an EC subject key cannot be determined from sign_key.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_csr_create_der`
 
@@ -2632,28 +3448,26 @@ Produces an X.509 v3 certificate with no heap workspace. The function signs with
 noxtls_return_t noxtls_x509_csr_create_der( const uint8_t *subject_der, uint32_t subject_len, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, uint8_t *out_der, uint32_t out_max, uint32_t *out_len);
 ```
 
-Create a PKCS#10 certificate signing request in DER form.
-
-The request has version 0 and an empty attribute set (no extension request). It is signed with the subject key as proof of possession. Available when NOXTLS_HAVE_CERT_WRITE is 1.
+Create a PKCS#10 Certificate Signing Request (CSR) in DER form. subject_der: DER-encoded Name (e.g. from noxtls_x509_dn_from_cn). subject_pk_oid / subject_pk: SubjectPublicKeyInfo algorithm OID and raw public key (e.g. ECC point). sig_oid: signature algorithm OID (e.g. ecdsa-with-SHA256). sign_key: private key (DER or PEM) of any type noxtls_x509_private_key_sign_data() accepts (ECC, RSA, Ed25519, Ed448, ML-DSA, SLH-DSA). The request has no attributes; use noxtls_x509_write_csr() for requested extensions, challengePassword or a key held in a secure element.
 
 **Parameters:**
 
-- `subject_der` (in): Subject Name as a complete DER Name, for example from noxtls_x509_dn_from_cn().
-- `subject_len` (in): Length of subject_der in bytes.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets.
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk` (in): Raw subject public key (uncompressed point for EC).
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): The subject's private key, DER or PEM, unencrypted. For an EC subject key it must be an EC key with a named curve, which supplies the curve parameter. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for EdDSA and post-quantum keys.
-- `out_der` (out): Receives the request DER. Caller-allocated. Built and signed in place.
-- `out_max` (in): Capacity of out_der in bytes. Must cover the finished request plus 32 bytes of encoding slack.
-- `out_len` (out): Receives the request length in bytes.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `out_der` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when a pointer is NULL or a length is 0. NOXTLS_RETURN_FAILED when the EC curve cannot be read from sign_key, out_max is too small or signing fails.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_csr_create_pem`
 
@@ -2661,28 +3475,290 @@ The request has version 0 and an empty attribute set (no extension request). It 
 noxtls_return_t noxtls_x509_csr_create_pem( const uint8_t *subject_der, uint32_t subject_len, const uint8_t *subject_pk_oid, uint32_t subject_pk_oid_len, const uint8_t *subject_pk, uint32_t subject_pk_len, const uint8_t *sig_oid, uint32_t sig_oid_len, const uint8_t *sign_key, uint32_t sign_key_len, noxtls_hash_algos_t hash_algo, uint8_t *out_pem, uint32_t out_max, uint32_t *out_len);
 ```
 
-Create a PKCS#10 certificate signing request as PEM text.
-
-The DER request is built in out_pem, moved to the end of the buffer and encoded forward in place, so no second buffer is needed.
+Create a PKCS#10 CSR and encode as PEM.
 
 **Parameters:**
 
-- `subject_der` (in): Subject Name as a complete DER Name, for example from noxtls_x509_dn_from_cn().
-- `subject_len` (in): Length of subject_der in bytes.
-- `subject_pk_oid` (in): Subject public key algorithm OID content octets.
-- `subject_pk_oid_len` (in): Length of subject_pk_oid in bytes.
-- `subject_pk` (in): Raw subject public key (uncompressed point for EC).
-- `subject_pk_len` (in): Length of subject_pk in bytes.
-- `sig_oid` (in): Signature algorithm OID content octets, for example ecdsa-with-SHA256.
-- `sig_oid_len` (in): Length of sig_oid in bytes.
-- `sign_key` (in): The subject's private key, DER or PEM, unencrypted. For an EC subject key it must be an EC key with a named curve, which supplies the curve parameter. Not retained.
-- `sign_key_len` (in): Length of sign_key in bytes.
-- `hash_algo` (in): Hash for ECDSA and RSA signatures. Ignored for EdDSA and post-quantum keys.
-- `out_pem` (out): Receives the PEM text (CERTIFICATE REQUEST banners) followed by a NUL terminator. Caller-allocated. Also used as the DER workspace.
-- `out_max` (in): Capacity of out_pem in bytes. Must cover the PEM text plus NUL and at least the DER request plus 32 bytes.
-- `out_len` (out): Receives the PEM text length in bytes, not counting the NUL terminator.
+- `subject_der` (in): Subject DER.
+- `subject_len` (in): Subject length.
+- `subject_pk_oid` (in): Subject pk OID.
+- `subject_pk_oid_len` (in): Subject pk OID length.
+- `subject_pk` (in): Subject pk.
+- `subject_pk_len` (in): Subject pk length.
+- `sig_oid` (in): Signature OID.
+- `sig_oid_len` (in): Signature OID length.
+- `sign_key` (in): Sign key.
+- `sign_key_len` (in): Sign key length.
+- `hash_algo` (in): Hash algorithm identifier.
+- `out_pem` (out): Out PEM.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL when out_pem or out_len is NULL. NOXTLS_RETURN_FAILED when the DER request cannot be created or the PEM text does not fit.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_dn_write`
+
+```c
+noxtls_return_t noxtls_x509_dn_write(const noxtls_x509_dn_attr_t *attrs, uint32_t count, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Encode a DER Name, one single-valued RDN per attribute, in the given order. PrintableString is used when the value allows it and UTF8String otherwise. countryName and serialNumber must be printable; emailAddress and domainComponent are IA5String. Lengths are limited to the RFC 5280 upper bounds and control characters are rejected.
+
+**Parameters:**
+
+- `attrs` (in): Attrs.
+- `count` (in): Count.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_dn_from_string`
+
+```c
+noxtls_return_t noxtls_x509_dn_from_string(const uint8_t *text, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Encode a DER Name from "/C=US/O=Example/CN=device 1" text. Keys: C, ST, L, O, OU, CN, serialNumber, emailAddress, DC. A backslash escapes the next character. At most 16 attributes.
+
+**Parameters:**
+
+- `text` (in): Text.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_write_spki`
+
+```c
+noxtls_return_t noxtls_x509_write_spki(const uint8_t *alg_oid, uint32_t alg_oid_len, const uint8_t *params, uint32_t params_len, const uint8_t *public_key, uint32_t public_key_len, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Encode a SubjectPublicKeyInfo. `params` is the DER AlgorithmIdentifier parameter (the namedCurve OID for EC keys), or NULL. rsaEncryption gets the mandatory NULL.
+
+**Parameters:**
+
+- `alg_oid` (in): Algorithm OID.
+- `alg_oid_len` (in): Algorithm OID length.
+- `params` (in): Params.
+- `params_len` (in): Params length.
+- `public_key` (in): Public key.
+- `public_key_len` (in): Public key length.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_key_id`
+
+```c
+noxtls_return_t noxtls_x509_key_id(const uint8_t *spki, uint32_t spki_len, uint8_t key_id[20]);
+```
+
+Key identifier of a SubjectPublicKeyInfo: SHA-1 of the subjectPublicKey bits (RFC 5280 4.2.1.2), or the leftmost 160 bits of SHA-256 without SHA-1 (RFC 7093).
+
+**Parameters:**
+
+- `spki` (in): SubjectPublicKeyInfo.
+- `spki_len` (in): SubjectPublicKeyInfo length.
+- `key_id` (out): 20 octets.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_key_id_from_public_key`
+
+```c
+noxtls_return_t noxtls_x509_key_id_from_public_key(const uint8_t *public_key, uint32_t public_key_len, uint8_t key_id[20]);
+```
+
+Same identifier from the subjectPublicKey bits (as kept by a parsed certificate).
+
+**Parameters:**
+
+- `public_key` (in): Public key.
+- `public_key_len` (in): Public key length.
+- `key_id` (out): Key id.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_write_certificate`
+
+```c
+noxtls_return_t noxtls_x509_write_certificate(const noxtls_x509_cert_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a signed v3 certificate. `out_max` needs 32 bytes of slack. For a CA-issued certificate, check the result against the issuer certificate with noxtls_x509_certificate_verify_signature(); noxtls_x509_issue_certificate() does this.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_write_csr`
+
+```c
+noxtls_return_t noxtls_x509_write_csr(const noxtls_x509_csr_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a signed PKCS#10 request (DER). `out_max` needs 32 bytes of slack.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_write_csr_pem`
+
+```c
+noxtls_return_t noxtls_x509_write_csr_pem(const noxtls_x509_csr_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a signed PKCS#10 request (PEM, NUL terminated).
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_write_crl`
+
+```c
+noxtls_return_t noxtls_x509_write_crl(const noxtls_x509_crl_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Write a signed v2 CRL with cRLNumber and authorityKeyIdentifier. Fails when the issuer is not a CA, its key usage forbids CRL signing, or the signature does not verify with the issuer key. `out_max` needs 32 bytes of slack.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_csr_parse_der`
+
+```c
+noxtls_return_t noxtls_x509_csr_parse_der(noxtls_x509_csr_t *csr, const uint8_t *der, uint32_t der_len);
+```
+
+Parse a DER PKCS#10 request without copying it. `der` must outlive `csr`. Parsing does not authenticate anything: call noxtls_x509_csr_verify_signature().
+
+**Parameters:**
+
+- `csr` (in, out): CSR.
+- `der` (in): Input data buffer.
+- `der_len` (in): Length in bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_csr_parse_pem`
+
+```c
+noxtls_return_t noxtls_x509_csr_parse_pem(noxtls_x509_csr_t *csr, const uint8_t *pem, uint32_t pem_len, uint8_t *der, uint32_t der_max);
+```
+
+Decode a PEM request ("CERTIFICATE REQUEST" or "NEW CERTIFICATE REQUEST") into `der` and parse it there.
+
+**Parameters:**
+
+- `csr` (in, out): CSR.
+- `pem` (in): Input data buffer.
+- `pem_len` (in): Length of the input data in bytes.
+- `der` (out): Input data buffer.
+- `der_max` (in): DER max.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_csr_verify_signature`
+
+```c
+noxtls_return_t noxtls_x509_csr_verify_signature(const noxtls_x509_csr_t *csr);
+```
+
+Verify the proof-of-possession signature with the request's own public key.
+
+**Parameters:**
+
+- `csr` (in): CSR.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_csr_get_extension`
+
+```c
+noxtls_return_t noxtls_x509_csr_get_extension(const noxtls_x509_csr_t *csr, const uint8_t *oid, uint32_t oid_len, int *critical, const uint8_t **value, uint32_t *value_len);
+```
+
+Find a requested extension by OID.
+
+**Parameters:**
+
+- `csr` (in): CSR.
+- `oid` (in): OID.
+- `oid_len` (in): OID length.
+- `critical` (in, out): Critical.
+- `value` (out): Value.
+- `value_len` (in, out): Value length.
+
+**Returns:** NOXTLS_RETURN_FAILED when it was not requested.
+
+### `noxtls_x509_csr_get_san`
+
+```c
+noxtls_return_t noxtls_x509_csr_get_san(const noxtls_x509_csr_t *csr, uint32_t entry, uint8_t *san_type, const uint8_t **san_value, uint32_t *san_value_len);
+```
+
+The `entry-th` requested subjectAltName entry (NOXTLS_X509_SAN_*, raw contents).
+
+**Parameters:**
+
+- `csr` (in): CSR.
+- `entry` (in): Entry.
+- `san_type` (in, out): Subject Alternative Name type.
+- `san_value` (out): Subject Alternative Name value.
+- `san_value_len` (in, out): Subject Alternative Name value length.
+
+**Returns:** NOXTLS_RETURN_FAILED when out of range.
+
+### `noxtls_x509_issue_certificate`
+
+```c
+noxtls_return_t noxtls_x509_issue_certificate(const noxtls_x509_issue_params_t *params, const noxtls_x509_signer_t *signer, uint8_t *out, uint32_t out_max, uint32_t *out_len);
+```
+
+Issue a certificate for a request. Verifies the request signature, checks that the issuer is a CA allowed to sign certificates, applies the policy, signs and verifies the result against the issuer. The caller remains responsible for authorising the requested subject name and alternative names. `out_max` needs 32 bytes of slack. With NOXTLS_X509_COPY_KEY_USAGE or NOXTLS_X509_COPY_EXT_KEY_USAGE set, a non-empty allowed set and no CA value for that extension in the policy, at least one requested usage must be allowed. NOXTLS_RETURN_INVALID_PARAM is returned when none is (also when the request asks for none), because a certificate without the extension is valid for every purpose. An empty allowed set grants nothing from the request and the extension is left out: set a CA value to restrict it. Names are checked on the finished certificate, NOXTLS_RETURN_INVALID_PARAM on failure: - no dNSName with a wildcard the policy does not permit (see refuse_wildcard_names); - an end-entity certificate needs a subjectAltName (the request's, copied with NOXTLS_X509_COPY_SAN, or the CA's); - when it can authenticate a TLS server (no extended key usage, serverAuth or anyExtendedKeyUsage) and has no dNSName, its subject commonName must not read as a DNS name, because verifiers that predate RFC 6125 6.4.4 would fall back to it. The issuer's own restrictions are applied to the result: - notAfter is capped at the issuer's notAfter; NOXTLS_RETURN_CERT_EXPIRED when notBefore is already past it. - pathLenConstraint n: NOXTLS_RETURN_CERT_VERIFY_FAILED for a CA certificate when n is 0 or the requested path length exceeds n - 1; an omitted path length is set to n - 1. - nameConstraints: NOXTLS_RETURN_CERT_VERIFY_CHAIN_FAILED when the certificate's names are not permitted. Constraints of CAs above the issuer are not known here.
+
+**Parameters:**
+
+- `params` (in): Params.
+- `signer` (in): Cryptographic signer handle.
+- `out` (out): Output buffer.
+- `out_max` (in): Maximum capacity of the output buffer in bytes.
+- `out_len` (out): Receives the number of bytes written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
 
 ### `noxtls_x509_extension_iter_init_der`
 
@@ -2695,8 +3771,8 @@ Start iterating a raw Extensions DER value (SEQUENCE OF Extension).
 **Parameters:**
 
 - `iter` (out): Iterator to initialize.
-- `extensions_der` (in): Extensions SEQUENCE TLV, or NULL when extensions_len is 0.
-- `extensions_len` (in): Length of extensions_der; 0 yields an empty iterator.
+- `extensions_der` (in): Extensions SEQUENCE TLV, or NULL when `extensions_len` is 0.
+- `extensions_len` (in): Length of `extensions_der`; 0 yields an empty iterator.
 
 **Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA when the outer SEQUENCE is malformed or has trailing bytes.
 
@@ -2726,8 +3802,8 @@ Decode the next extension with strict DER checks.
 **Parameters:**
 
 - `iter` (in, out): Iterator state; left at the end after an error.
-- `ext` (out): Decoded extension (valid only when has_ext is 1).
-- `has_ext` (out): Set to 1 when ext was filled, 0 at the end of the list.
+- `ext` (out): Decoded extension (valid only when `has_ext` is 1).
+- `has_ext` (out): Set to 1 when `ext` was filled, 0 at the end of the list.
 
 **Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_BAD_DATA.
 
@@ -2741,11 +3817,11 @@ Find one extension by exact OID in a raw Extensions DER value. The whole list is
 
 **Parameters:**
 
-- `extensions_der` (in): Extensions SEQUENCE TLV, or NULL when extensions_len is 0.
-- `extensions_len` (in): Length of extensions_der.
+- `extensions_der` (in): Extensions SEQUENCE TLV, or NULL when `extensions_len` is 0.
+- `extensions_len` (in): Length of `extensions_der`.
 - `oid` (in): OID content octets to match.
-- `oid_len` (in): Length of oid (must be non-zero).
-- `ext` (out): Matching extension (valid only when found is 1).
+- `oid_len` (in): Length of `oid` (must be non-zero).
+- `ext` (out): Matching extension (valid only when `found` is 1).
 - `found` (out): Set to 1 when the extension is present, 0 otherwise.
 
 **Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, NOXTLS_RETURN_INVALID_PARAM, or NOXTLS_RETURN_BAD_DATA for malformed DER or duplicates.
@@ -2762,8 +3838,8 @@ Find one extension by exact OID in a parsed certificate.
 
 - `cert` (in): Parsed certificate.
 - `oid` (in): OID content octets to match.
-- `oid_len` (in): Length of oid (must be non-zero).
-- `ext` (out): Matching extension; pointers alias cert storage.
+- `oid_len` (in): Length of `oid` (must be non-zero).
+- `ext` (out): Matching extension; pointers alias `cert` storage.
 - `found` (out): Set to 1 when the extension is present, 0 otherwise.
 
 **Returns:** As noxtls_x509_extensions_find_der(), plus NOXTLS_RETURN_FAILED for an unparsed certificate.
@@ -2779,9 +3855,213 @@ Test whether an OID lies strictly below an arc. Both values are OID content octe
 **Parameters:**
 
 - `oid` (in): OID content octets.
-- `oid_len` (in): Length of oid.
+- `oid_len` (in): Length of `oid`.
 - `arc` (in): Arc content octets.
-- `arc_len` (in): Length of arc.
+- `arc_len` (in): Length of `arc`.
 
-**Returns:** 1 when oid has arc as a proper prefix, else 0.
+**Returns:** 1 when `oid` has `arc` as a proper prefix, else 0.
+
+### `noxtls_x509_der_get_spki`
+
+```c
+noxtls_return_t noxtls_x509_der_get_spki(const uint8_t *cert_der, uint32_t cert_der_len, const uint8_t **spki, uint32_t *spki_len);
+```
+
+Locate the SubjectPublicKeyInfo TLV inside certificate DER, without parsing the certificate.
+
+**Parameters:**
+
+- `cert_der` (in): Certificate DER.
+- `cert_der_len` (in): Length of `cert_der`.
+- `spki` (out): First octet of the SubjectPublicKeyInfo SEQUENCE (points into `cert_der`).
+- `spki_len` (out): Length of the whole TLV.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL or NOXTLS_RETURN_CERT_PARSE_FAILED.
+
+### `noxtls_x509_spki_sha256`
+
+```c
+noxtls_return_t noxtls_x509_spki_sha256(const uint8_t *cert_der, uint32_t cert_der_len, uint8_t *digest);
+```
+
+SHA-256 of the SubjectPublicKeyInfo of a DER certificate.
+
+**Parameters:**
+
+- `cert_der` (in): Certificate DER.
+- `cert_der_len` (in): Length of `cert_der`.
+- `digest` (out): NOXTLS_X509_SPKI_PIN_LEN bytes.
+
+**Returns:** NOXTLS_RETURN_SUCCESS or an error.
+
+### `noxtls_x509_spki_pin_check`
+
+```c
+noxtls_return_t noxtls_x509_spki_pin_check(const uint8_t *cert_der, uint32_t cert_der_len, const noxtls_x509_spki_pin_set_t *set);
+```
+
+Check one certificate against a pin set.
+
+**Parameters:**
+
+- `cert_der` (in): Certificate DER.
+- `cert_der_len` (in): Length of `cert_der`.
+- `set` (in): Pins; an empty set matches nothing.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on a match, NOXTLS_RETURN_CERT_VERIFY_FAILED on a mismatch, or NULL / parse errors.
+
+### `noxtls_x509_spki_pin_check_path`
+
+```c
+noxtls_return_t noxtls_x509_spki_pin_check_path(const x509_certificate_t *const *certs, uint32_t count, const noxtls_x509_spki_pin_set_t *set);
+```
+
+Check a certification path against a pin set. Pass only certificates that were validated (for example noxtls_x509_path_t::certs): matching a certificate the peer merely sent along proves nothing.
+
+**Parameters:**
+
+- `certs` (in): certs[0] is the leaf.
+- `count` (in): Number of certificates.
+- `set` (in): Pins; with leaf_only set only certs[0] is considered.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on a match, NOXTLS_RETURN_CERT_VERIFY_FAILED otherwise.
+
+### `noxtls_x509_signer_init`
+
+```c
+noxtls_return_t noxtls_x509_signer_init(noxtls_x509_signer_t *signer, noxtls_x509_sig_alg_t alg, noxtls_x509_sign_cb_t sign_cb, void *sign_ctx);
+```
+
+Signer backed by an application callback.
+
+**Parameters:**
+
+- `signer` (in, out): Cryptographic signer handle.
+- `alg` (in): Algorithm.
+- `sign_cb` (in): Sign callback.
+- `sign_ctx` (in, out): Sign context.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_signer_init_key`
+
+```c
+noxtls_return_t noxtls_x509_signer_init_key(noxtls_x509_signer_t *signer, const uint8_t *key, uint32_t key_len, noxtls_hash_algos_t hash_algo);
+```
+
+Signer backed by a software private key (DER or PEM). The algorithm follows the key type. `hash_algo` selects SHA-256, SHA-384 or SHA-512 for RSA and ECDSA keys and is ignored otherwise.
+
+**Parameters:**
+
+- `signer` (in, out): Cryptographic signer handle.
+- `key` (in): Key.
+- `key_len` (in): Key length.
+- `hash_algo` (in): Hash algorithm identifier.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_signer_init_key_alg`
+
+```c
+noxtls_return_t noxtls_x509_signer_init_key_alg(noxtls_x509_signer_t *signer, const uint8_t *key, uint32_t key_len, noxtls_x509_sig_alg_t alg);
+```
+
+Signer backed by a software private key with an explicit algorithm, for example RSASSA-PSS with an rsaEncryption key. The algorithm must fit the key type; an id-RSASSA-PSS key accepts only NOXTLS_X509_SIG_RSA_PSS_* within its parameters.
+
+**Parameters:**
+
+- `signer` (in, out): Cryptographic signer handle.
+- `key` (in): Key.
+- `key_len` (in): Key length.
+- `alg` (in): Algorithm.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_signer_init_provider`
+
+```c
+noxtls_return_t noxtls_x509_signer_init_provider(noxtls_x509_signer_t *signer, noxtls_x509_sig_alg_t alg, const noxtls_crypto_provider_t *provider, noxtls_crypto_key_handle_t handle);
+```
+
+Signer backed by a crypto provider key (secure element, PKCS#11, TPM). Uses the provider's rsa_sign, ecdsa_sign, ed25519_sign or mldsa_sign operation according to `alg`. There is no software fallback.
+
+**Parameters:**
+
+- `signer` (in, out): Cryptographic signer handle.
+- `alg` (in): Algorithm.
+- `provider` (in): Provider.
+- `handle` (in): Handle.
+
+**Returns:** NOXTLS_RETURN_NOT_SUPPORTED when the provider lacks the operation for `alg`.
+
+### `noxtls_x509_signer_init_ecc`
+
+```c
+noxtls_return_t noxtls_x509_signer_init_ecc(noxtls_x509_signer_t *signer, const ecc_key_t *key, noxtls_hash_algos_t hash_algo);
+```
+
+ECDSA signer backed by an ecc_key_t, including opaque keys bound with noxtls_ecc_opaque_bind().
+
+**Parameters:**
+
+- `signer` (in, out): Cryptographic signer handle.
+- `key` (in): Key.
+- `hash_algo` (in): Hash algorithm identifier.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_signer_sign`
+
+```c
+noxtls_return_t noxtls_x509_signer_sign(const noxtls_x509_signer_t *signer, const uint8_t *data, uint32_t data_len, uint8_t *sig, uint32_t sig_max, uint32_t *sig_len);
+```
+
+Sign `data` with `signer`.
+
+**Parameters:**
+
+- `signer` (in): Initialised signer.
+- `data` (in): Message.
+- `data_len` (in): Length of `data`.
+- `sig` (out): Signature (X.509 form).
+- `sig_max` (in): Capacity of `sig`.
+- `sig_len` (out): Length written.
+
+**Returns:** NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+
+### `noxtls_x509_public_key_view`
+
+```c
+noxtls_return_t noxtls_x509_public_key_view(const uint8_t *spki, uint32_t spki_len, x509_certificate_t *view);
+```
+
+Fill a verification-only key view from a DER SubjectPublicKeyInfo. Supports RSA, EC, Ed25519, Ed448, ML-DSA and SLH-DSA (as enabled). The view borrows `spki`, owns no memory and must not be passed to noxtls_x509_certificate_free().
+
+**Parameters:**
+
+- `spki` (in): DER SubjectPublicKeyInfo SEQUENCE.
+- `spki_len` (in): Length of `spki`.
+- `view` (out): Zeroed and filled with the public key fields.
+
+**Returns:** NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_BAD_DATA or NOXTLS_RETURN_NOT_SUPPORTED.
+
+### `noxtls_x509_verify_data`
+
+```c
+noxtls_return_t noxtls_x509_verify_data(const x509_certificate_t *signer, const uint8_t *alg_oid, uint32_t alg_oid_len, const uint8_t *data, uint32_t data_len, const uint8_t *sig, uint32_t sig_len);
+```
+
+Verify a signature over `data` with the public key of `signer`. The signature algorithm is given by its OID and is interpreted as in certificate verification: ECDSA signatures are DER, RSA PKCS#1 v1.5 and EdDSA/PQ signatures are raw. This checks the signature only. The caller decides whether `signer` is trusted.
+
+**Parameters:**
+
+- `signer` (in): Parsed certificate or a view from noxtls_x509_public_key_view().
+- `alg_oid` (in): Signature algorithm OID contents.
+- `alg_oid_len` (in): Length of `alg_oid` (at most 255).
+- `data` (in): Signed bytes.
+- `data_len` (in): Length of `data`.
+- `sig` (in): Signature value.
+- `sig_len` (in): Length of `sig`.
+
+**Returns:** NOXTLS_RETURN_SUCCESS only when the signature is valid.
 

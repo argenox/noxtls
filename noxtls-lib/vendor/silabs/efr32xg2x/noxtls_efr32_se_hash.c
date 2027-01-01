@@ -78,6 +78,14 @@ static noxtls_return_t noxtls_efr32_hash_cmd(uint32_t option, uint32_t state_len
     return noxtls_efr32_se_run(&cmd, (timeout > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)timeout);
 }
 
+/**
+ * @brief Efr32 se hash blocks.
+ * @param alg Parameter alg.
+ * @param state Parameter state.
+ * @param data Parameter data.
+ * @param block_count Parameter block_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_se_hash_blocks(uint32_t alg, uint8_t *state, const uint8_t *data, uint32_t block_count)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;

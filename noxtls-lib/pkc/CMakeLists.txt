@@ -57,6 +57,14 @@ if(NOT ESP_PLATFORM AND (NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL OR NOXTLS_NRF54_CRACE
         set(_noxtls_pkc_nrf54_link ON)
         list(APPEND PKC_SOURCES ${NOXTLS_NRF54_PORT_ED25519_SOURCES})
     endif()
+    if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL AND NOXTLS_CFG_FEATURE_X25519)
+        set(_noxtls_pkc_nrf54_link ON)
+        list(APPEND PKC_SOURCES ${NOXTLS_NRF54_PORT_X25519_SOURCES})
+    endif()
+    if(NOXTLS_CFG_FEATURE_NRF54_HW_ACCEL AND NOXTLS_CFG_FEATURE_BIGNUM)
+        set(_noxtls_pkc_nrf54_link ON)
+        list(APPEND PKC_SOURCES ${NOXTLS_NRF54_PORT_BN_SOURCES})
+    endif()
 endif()
 
 # EFR32xG2x Secure Engine: P-256 / P-384 point multiply, ECDSA sign / verify and ECDH ports.
@@ -104,6 +112,9 @@ if(NOT NOXTLS_CFG_FEATURE_BIGNUM AND
 endif()
 if(NOXTLS_CFG_FEATURE_RSA)
     list(APPEND PKC_SOURCES rsa/noxtls_rsa.c)
+endif()
+if(NOXTLS_CFG_FEATURE_KEYGEN_PCT)
+    list(APPEND PKC_SOURCES ../selftest/noxtls_pct.c)
 endif()
 if(ESP_PLATFORM AND NOXTLS_CFG_FEATURE_PKC)
     set(_noxtls_esp32_bignum "${NOXTLS_ESP_IDF_DIR}/target/esp32/noxtls_esp32_bignum_mpi.c")
@@ -180,24 +191,34 @@ if(NOXTLS_CFG_FEATURE_ED25519)
         ed25519/noxtls_ed25519_ge.c
         ed25519/noxtls_ed25519_sc.c
     )
-    # Public-domain packed mul/sqr for ARMv7E-M/ARMv8-M Mainline.  Do not use
-    # a generic ARM prefix here: for example, "arm64" is an Apple AArch64
-    # target and cannot assemble Cortex-M Thumb source.
-    set(_noxtls_ed25519_armv7em_asm OFF)
-    if(NOT APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND
-       CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        if(CMAKE_C_COMPILER MATCHES "(arm-none-eabi|arm-zephyr-eabi)" OR
-           CMAKE_C_COMPILER_TARGET MATCHES "^arm.*-(none|zephyr)-eabi" OR
-           CMAKE_SYSTEM_PROCESSOR MATCHES
-               "^(armv7e-m|armv8-m[.]main|cortex-m4|cortex-m7|cortex-m33|cortex-m35p|cortex-m55|cortex-m85)$")
-            set(_noxtls_ed25519_armv7em_asm ON)
+endif()
+if(NOXTLS_CFG_FEATURE_ED25519 OR NOXTLS_CFG_FEATURE_X25519)
+    # Public-domain packed mul/sqr for ARMv7E-M/ARMv8-M Mainline. Shared by
+    # both Ed25519 and X25519 packed uint32_t[8] field backends. Do not use a
+    # generic ARM prefix here: for example, "arm64" is an Apple AArch64 target
+    # and cannot assemble Cortex-M Thumb source.
+    set(_noxtls_fe25519_armv7em_asm OFF)
+    if(NOT APPLE)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            if(CMAKE_C_COMPILER MATCHES "(arm-none-eabi|arm-zephyr-eabi)" OR
+               CMAKE_C_COMPILER_TARGET MATCHES "^arm.*-(none|zephyr)-eabi" OR
+               CMAKE_SYSTEM_PROCESSOR MATCHES
+                   "^(armv7e-m|armv8-m[.]main|cortex-m4|cortex-m7|cortex-m33|cortex-m35p|cortex-m55|cortex-m85)$")
+                set(_noxtls_fe25519_armv7em_asm ON)
+            endif()
+        elseif(DEFINED ZEPHYR_BASE AND DEFINED CONFIG_ARM AND CONFIG_ARM AND
+               NOT (DEFINED CONFIG_ARM64 AND CONFIG_ARM64))
+            # Zephyr evaluates module CMakeLists.txt inside find_package(Zephyr)
+            # before project() sets CMAKE_SIZEOF_VOID_P and CMAKE_C_COMPILER_ID.
+            # noxtls_fe25519_armv7em.c guards its inline assembly on ARMv7E-M /
+            # ARMv8-M Mainline + DSP + Thumb-2 + GNU and provides a non-empty
+            # fallback translation unit otherwise.
+            set(_noxtls_fe25519_armv7em_asm ON)
         endif()
     endif()
-    if(_noxtls_ed25519_armv7em_asm)
-        enable_language(ASM)
+    if(_noxtls_fe25519_armv7em_asm)
         list(APPEND PKC_SOURCES
-            ed25519/asm/noxtls_fe25519_mul_armv7em.S
-            ed25519/asm/noxtls_fe25519_sqr_armv7em.S
+            ed25519/noxtls_fe25519_armv7em.c
         )
     endif()
 endif()
@@ -262,6 +283,13 @@ if(USE_REF_ECC_POINT_MUL)
 endif()
 
 list(APPEND PKC_SOURCES noxtls_pkc_api_refs.c noxtls_pkc_rng.c)
+if(NOXTLS_CFG_FEATURE_HPKE)
+    list(APPEND PKC_SOURCES hpke/noxtls_hpke.c)
+endif()
+if(NOXTLS_CFG_FEATURE_ECIES)
+    list(APPEND PKC_SOURCES ecies/noxtls_ecies.c)
+endif()
+
 add_library(noxtls_pkc STATIC ${PKC_SOURCES})
 nox_noxtls_enable_sections("noxtls_pkc")
 
@@ -310,6 +338,14 @@ target_link_libraries(noxtls_pkc PRIVATE
     noxtls_common
     noxtls_drbg
 )
+if(NOXTLS_CFG_FEATURE_ECIES)
+    target_include_directories(noxtls_pkc PUBLIC ${NOXTLS_LIB_ROOT}/pkc/ecies)
+    target_link_libraries(noxtls_pkc PUBLIC noxtls_kdf noxtls_mac noxtls_encryption)
+endif()
+if(NOXTLS_CFG_FEATURE_HPKE)
+    target_include_directories(noxtls_pkc PUBLIC ${NOXTLS_LIB_ROOT}/pkc/hpke)
+    target_link_libraries(noxtls_pkc PUBLIC noxtls_kdf noxtls_mac noxtls_encryption)
+endif()
 if(_noxtls_pkc_nrf54_link)
     target_link_libraries(noxtls_pkc PUBLIC noxtls_nrf54)
 endif()
@@ -318,6 +354,9 @@ if(_noxtls_pkc_efr32)
 endif()
 if(_noxtls_pkc_stm32wb)
     target_link_libraries(noxtls_pkc PUBLIC noxtls_stm32wb)
+endif()
+if(NOXTLS_CFG_FEATURE_CC31X_DMA_ACCEL AND NOT ESP_PLATFORM)
+    target_link_libraries(noxtls_pkc PUBLIC noxtls_cc31x)
 endif()
 if(_noxtls_pkc_esp32s31)
     target_include_directories(noxtls_pkc PRIVATE ${NOXTLS_ESP32S31_DRIVER_INCLUDES})

@@ -92,17 +92,20 @@ static void *app_workspace_alloc(size_t n)
 }
 
 /**
+ * @internal
  * @brief Free the workspace (no-op; arena is reset in bulk).
  *
  * @param[in] p The pointer to the workspace to free
- * @return void
  */
-static void app_workspace_free(void *p) { (void)p; }
+static void app_workspace_free(void *p)
+{
+    (void)p;
+}
 
 /**
+ * @internal
  * @brief Reset the workspace and wipe allocated bytes.
  *
- * @return void
  */
 static void app_workspace_reset(void)
 {
@@ -141,7 +144,6 @@ command_list_t commands[]  = {
  * @brief Print usage information and supported commands.
  *
  * @param[in] name Program name (argv[0])
- * @return void
  */
 void print_usage(const uint8_t * name)
 {
@@ -149,8 +151,7 @@ void print_usage(const uint8_t * name)
     printf("\nSupported Commands\n\n");
 
     int i;
-    for(i = 0; i < NUM_COMMANDS; i++)
-    {
+    for(i = 0; i < NUM_COMMANDS; i++) {
         printf("%s  \t\t\t%s\n", commands[i].cmd, commands[i].description);
     }
 
@@ -165,7 +166,6 @@ void print_usage(const uint8_t * name)
 /**
  * @brief Print version and build information.
  *
- * @return void
  */
 void print_version(void)
 {
@@ -179,7 +179,7 @@ void print_version(void)
  *
  * @param[in] argc Argument count (currently unused)
  * @param[in] argv Command-line arguments (currently unused)
- * @return 0 on success, -1 on allocation failure
+ * @return 0 on success, -1 on allocation or file write failure
  */
 int main(int argc, char **argv)
 {
@@ -218,8 +218,13 @@ int main(int argc, char **argv)
 
     noxtls_certificate_der_to_pem(buffer, res, cert_output, &pem_cert_length);
 
-    noxtls_write_text_file("2048b-rsa-example-cert.pem", cert_output, pem_cert_length);
+    res = noxtls_write_text_file("2048b-rsa-example-cert.pem", cert_output, pem_cert_length);
     noxtls_free(buffer);
+    if(res != (int)pem_cert_length) {
+        printf("Failed to write 2048b-rsa-example-cert.pem\n");
+        free(cert_output);
+        return -1;
+    }
 
     printf("Loading PEM\n");
     res = noxtls_load_text_file("2048b-rsa-example-cert.pem", &buffer);
@@ -230,8 +235,13 @@ int main(int argc, char **argv)
     noxtls_certificate_pem_to_der(buffer, res, cert_output, &der_cert_length);
 
     printf("DER LEngth: %u\n", (unsigned int)der_cert_length);
-    noxtls_write_file("2048b-rsa-example-cert.der", cert_output, der_cert_length);
+    res = noxtls_write_file("2048b-rsa-example-cert.der", cert_output, der_cert_length);
     noxtls_free(buffer);
+    free(cert_output);
+    if(res != (int)der_cert_length) {
+        printf("Failed to write 2048b-rsa-example-cert.der\n");
+        return -1;
+    }
 
     return 0;    
 }

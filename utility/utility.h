@@ -39,11 +39,15 @@ extern "C" {
 extern int noxtls_load_file(const uint8_t * filename, uint8_t ** buffer);
 /** @note On success, *buffer is allocated with noxtls_malloc; free with noxtls_free. */
 extern int noxtls_load_text_file(const uint8_t * filename, uint8_t ** buffer);
+/** @note The write functions return the number of bytes written, or -1 when the file
+ *  cannot be opened or a write, flush or close fails; the file may then be incomplete. */
 extern int noxtls_write_text_file(const uint8_t * filename, const uint8_t * buffer, uint32_t len);
 extern int noxtls_write_file(const uint8_t * filename, const uint8_t * buffer, uint32_t len);
 
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif

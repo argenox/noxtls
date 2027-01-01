@@ -165,11 +165,18 @@ typedef struct {
     uint8_t chain[NOXTLS_EFR32_AES_BLOCK]; /**< Chaining value / next counter block. */
 } noxtls_efr32_aes_req_t;
 
+/**
+ * @brief Efr32 aes caps.
+ * @return Operation result or status value.
+ */
 const noxtls_efr32_aes_caps_t *noxtls_efr32_aes_caps(void)
 {
     return &s_noxtls_efr32_aes_caps;
 }
 
+/**
+ * @brief Efr32 aes reset.
+ */
 void noxtls_efr32_aes_reset(void)
 {
     noxtls_efr32_wipe(&s_noxtls_efr32_aes_caps, (uint32_t)sizeof(s_noxtls_efr32_aes_caps));
@@ -180,11 +187,19 @@ void noxtls_efr32_aes_reset(void)
     s_noxtls_efr32_aes_cbc_native = (uint8_t)NOXTLS_EFR32_CONFIG_AES_CBC_NATIVE;
 }
 
+/**
+ * @brief Efr32 aes set cbc native.
+ * @param native Parameter native.
+ */
 void noxtls_efr32_aes_set_cbc_native(uint8_t native)
 {
     s_noxtls_efr32_aes_cbc_native = (native != 0U) ? 1U : 0U;
 }
 
+/**
+ * @brief Efr32 aes set modes disabled.
+ * @param mode_bits Parameter mode_bits.
+ */
 void noxtls_efr32_aes_set_modes_disabled(uint32_t mode_bits)
 {
     s_noxtls_efr32_aes_off = mode_bits;
@@ -827,6 +842,18 @@ static noxtls_return_t noxtls_efr32_aes_execute(noxtls_efr32_aes_req_t *req, uin
     return rc;
 }
 
+/**
+ * @brief Efr32 aes crypt.
+ * @param mode Parameter mode.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param iv Parameter iv.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_aes_crypt(noxtls_efr32_aes_mode_t mode, uint8_t decrypt, const uint8_t *key,
                                        uint32_t key_len, uint8_t *iv, const uint8_t *in, uint8_t *out, uint32_t len)
 {
@@ -1009,6 +1036,13 @@ typedef struct {
  * @param[in]     len    Bytes.
  */
 /* cppcheck-suppress constParameterPointer ; dst is written by the pusher DMA. */
+/**
+ * @brief Efr32 ccm push.
+ * @internal
+ * @param ch Parameter ch.
+ * @param dst Parameter dst.
+ * @param len Parameter len.
+ */
 static void noxtls_efr32_ccm_push(noxtls_efr32_ccm_chain_t *ch, uint8_t *dst, uint32_t len)
 {
     noxtls_efr32_desc_set(&s_noxtls_efr32_aes.push[ch->np], dst, (dst == NULL) ? (len | NOXTLS_EFR32_DESC_DISCARD) : len, 0U);
@@ -1186,6 +1220,22 @@ static noxtls_return_t noxtls_efr32_ccm_empty(uint8_t decrypt, const uint8_t *ke
     return rc;
 }
 
+/**
+ * @brief Efr32 aes ccm.
+ * @param decrypt Parameter decrypt.
+ * @param key Parameter key.
+ * @param key_len Parameter key_len.
+ * @param nonce Parameter nonce.
+ * @param nonce_len Parameter nonce_len.
+ * @param aad Parameter aad.
+ * @param aad_len Parameter aad_len.
+ * @param in Parameter in.
+ * @param out Parameter out.
+ * @param len Parameter len.
+ * @param tag Parameter tag.
+ * @param tag_len Parameter tag_len.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_aes_ccm(uint8_t decrypt, const uint8_t *key, uint32_t key_len, const uint8_t *nonce,
                                      uint32_t nonce_len, const uint8_t *aad, uint32_t aad_len, const uint8_t *in,
                                      uint8_t *out, uint32_t len, uint8_t *tag, uint32_t tag_len)

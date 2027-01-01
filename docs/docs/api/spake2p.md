@@ -13,6 +13,10 @@ keywords:
 
 # SPAKE2+ and Matter PASE API
 
+:::warning NSA CNSA 2.0 - Built on Quantum-Vulnerable P-256 & SHA-256
+SPAKE2+ and Matter PASE rely on **NIST P-256** and **SHA-256**, which **NSA CNSA 2.0** classifies as quantum-vulnerable / below post-quantum thresholds. Use only where required for Matter/RFC 9383 commissioning interoperability; system designers should move away from P-256 toward **[ML-KEM](/docs/api/mlkem)** and **AES-256 / SHA-384+** for long-lived or CNSA 2.0-aligned operational links. See [Post Quantum Crypto (PQC)](/docs/quantum-crypto).
+:::
+
 Headers: `pake/noxtls_spake2p.h` and `pake/noxtls_matter_pase.h`. Library: `noxtls_pake`. New in 0.3.0. All of it is **off by default**.
 
 For the protocol overview, the differences between the two profiles, configuration knobs, message flow, and test vectors, see the guide [SPAKE2+, Matter PASE and PBKDF2](../spake2p.md). This page lists the public declarations.

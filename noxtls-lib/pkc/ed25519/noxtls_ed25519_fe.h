@@ -38,11 +38,36 @@
 extern "C" {
 #endif
 
+#if NOXTLS_ED25519_FE_USE_PACKED_ASM
+/** Native field element: eight packed little-endian 32-bit limbs (ARMv7E-M UMAAL). */
+typedef struct
+{
+    uint32_t v[8U];
+} fe25519_native_t;
+#elif NOXTLS_ED25519_USE_FE51
+/** Native field element: five 51-bit unsigned limbs (64-bit __uint128_t). */
+typedef struct
+{
+    uint64_t v[5U];
+} fe25519_native_t;
+#else
 /** Native field element: ten signed 26/25-bit limbs (ref10 layout). */
 typedef struct
 {
     int32_t v[NOXTLS_ED25519_FE_LIMBS];
 } fe25519_native_t;
+#endif
+
+#if !NOXTLS_ED25519_FE_IS_REF10
+/**
+ * @brief Unpack a signed 10-limb ref10 constant (from read-only tables) into native limbs.
+ *
+ * @param[out] out Native field element.
+ * @param[in]  in  Ten signed 26/25-bit ref10 limbs.
+ */
+void fe25519_native_from_ref10(fe25519_native_t *out,
+                               const int32_t in[NOXTLS_ED25519_FE_LIMBS]);
+#endif
 
 /**
  * @brief Copy a native field element.

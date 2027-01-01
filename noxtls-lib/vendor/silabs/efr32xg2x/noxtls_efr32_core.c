@@ -115,6 +115,12 @@ static volatile uint32_t *noxtls_efr32_flag_of(uint32_t unit)
     return (unit == NOXTLS_EFR32_UNIT_AES) ? &s_noxtls_efr32_flag_aes : &s_noxtls_efr32_flag_se;
 }
 
+/**
+ * @brief Efr32 flag op.
+ * @param unit Parameter unit.
+ * @param take Parameter take.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_flag_op(uint32_t unit, uint8_t take)
 {
     volatile uint32_t *flag = noxtls_efr32_flag_of(unit);
@@ -158,6 +164,11 @@ static uint8_t noxtls_efr32_any_owned(void)
 #endif
 }
 
+/**
+ * @brief Efr32 io set.
+ * @param io Parameter io.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_io_set(const noxtls_efr32_io_t *io)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -174,6 +185,11 @@ noxtls_return_t noxtls_efr32_io_set(const noxtls_efr32_io_t *io)
     return rc;
 }
 
+/**
+ * @brief Efr32 hw set.
+ * @param hw Parameter hw.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_efr32_hw_set(const noxtls_efr32_hw_t *hw)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -186,6 +202,11 @@ noxtls_return_t noxtls_efr32_hw_set(const noxtls_efr32_hw_t *hw)
     return rc;
 }
 
+/**
+ * @brief Efr32 set enabled.
+ * @param units Parameter units.
+ * @param enabled Parameter enabled.
+ */
 void noxtls_efr32_set_enabled(uint32_t units, uint8_t enabled)
 {
     if (enabled != 0U) {
@@ -195,6 +216,11 @@ void noxtls_efr32_set_enabled(uint32_t units, uint8_t enabled)
     }
 }
 
+/**
+ * @brief Efr32 is enabled.
+ * @param unit Parameter unit.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_is_enabled(uint32_t unit)
 {
     return ((s_noxtls_efr32_enabled & unit) != 0U) ? 1U : 0U;
@@ -203,56 +229,104 @@ uint8_t noxtls_efr32_is_enabled(uint32_t unit)
 /** Operations refused at run time. */
 static uint32_t s_noxtls_efr32_ops_off;
 
+/**
+ * @brief Efr32 set ops disabled.
+ * @param ops Parameter ops.
+ */
 void noxtls_efr32_set_ops_disabled(uint32_t ops)
 {
     s_noxtls_efr32_ops_off = ops;
 }
 
+/**
+ * @brief Efr32 op allowed.
+ * @param op Parameter op.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_op_allowed(uint32_t op)
 {
     return ((s_noxtls_efr32_ops_off & op) == 0U) ? 1U : 0U;
 }
 
+/**
+ * @brief Efr32 stats.
+ * @return Operation result or status value.
+ */
 const noxtls_efr32_stats_t *noxtls_efr32_stats(void)
 {
     return &s_noxtls_efr32_stats;
 }
 
+/**
+ * @brief Efr32 stats rw.
+ * @return Operation result or status value.
+ */
 noxtls_efr32_stats_t *noxtls_efr32_stats_rw(void)
 {
     return &s_noxtls_efr32_stats;
 }
 
+/**
+ * @brief Efr32 reset stats.
+ */
 void noxtls_efr32_reset_stats(void)
 {
     noxtls_efr32_wipe(&s_noxtls_efr32_stats, (uint32_t)sizeof(s_noxtls_efr32_stats));
 }
 
+/**
+ * @brief Efr32 aes rd.
+ * @param off Parameter off.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_efr32_aes_rd(uint32_t off)
 {
     return s_noxtls_efr32_io.read32(s_noxtls_efr32_hw.aes + (uintptr_t)off);
 }
 
+/**
+ * @brief Efr32 aes wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_efr32_aes_wr(uint32_t off, uint32_t value)
 {
     s_noxtls_efr32_io.write32(s_noxtls_efr32_hw.aes + (uintptr_t)off, value);
 }
 
+/**
+ * @brief Efr32 sem rd.
+ * @param off Parameter off.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_efr32_sem_rd(uint32_t off)
 {
     return s_noxtls_efr32_io.read32(s_noxtls_efr32_hw.sem + (uintptr_t)off);
 }
 
+/**
+ * @brief Efr32 sem wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_efr32_sem_wr(uint32_t off, uint32_t value)
 {
     s_noxtls_efr32_io.write32(s_noxtls_efr32_hw.sem + (uintptr_t)off, value);
 }
 
+/**
+ * @brief Efr32 cmu wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_efr32_cmu_wr(uint32_t off, uint32_t value)
 {
     s_noxtls_efr32_io.write32(s_noxtls_efr32_hw.cmu + (uintptr_t)off, value);
 }
 
+/**
+ * @brief Efr32 barrier.
+ */
 void noxtls_efr32_barrier(void)
 {
 #if defined(__ARM_ARCH)
@@ -263,6 +337,11 @@ void noxtls_efr32_barrier(void)
 #endif
 }
 
+/**
+ * @brief Efr32 wipe.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ */
 void noxtls_efr32_wipe(void *buf, uint32_t len)
 {
     volatile uint8_t *p = (volatile uint8_t *)buf;
@@ -283,6 +362,12 @@ void noxtls_efr32_wipe(void *buf, uint32_t len)
     }
 }
 
+/**
+ * @brief Efr32 is zero.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_is_zero(const uint8_t *buf, uint32_t len)
 {
     uint8_t acc = 0U;
@@ -294,6 +379,11 @@ uint8_t noxtls_efr32_is_zero(const uint8_t *buf, uint32_t len)
     return (acc == 0U) ? 1U : 0U;
 }
 
+/**
+ * @brief Efr32 us to spins.
+ * @param timeout_us Parameter timeout_us.
+ * @return Operation result or status value.
+ */
 uint64_t noxtls_efr32_us_to_spins(uint32_t timeout_us)
 {
     uint64_t spins = (uint64_t)timeout_us * (uint64_t)NOXTLS_EFR32_CONFIG_SPINS_PER_US;
@@ -324,6 +414,12 @@ static uint8_t noxtls_efr32_in_window(const void *buf, uint32_t len, uintptr_t s
     return ok;
 }
 
+/**
+ * @brief Efr32 dma in ok.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_dma_in_ok(const void *buf, uint32_t len)
 {
     uintptr_t start = (s_noxtls_efr32_in_size != 0U) ? s_noxtls_efr32_in_start : (uintptr_t)NOXTLS_EFR32_CONFIG_DMA_IN_START;
@@ -332,6 +428,12 @@ uint8_t noxtls_efr32_dma_in_ok(const void *buf, uint32_t len)
     return noxtls_efr32_in_window(buf, len, start, size);
 }
 
+/**
+ * @brief Efr32 dma out ok.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_efr32_dma_out_ok(const void *buf, uint32_t len)
 {
     uintptr_t start = (s_noxtls_efr32_in_size != 0U) ? s_noxtls_efr32_out_start :
@@ -341,6 +443,14 @@ uint8_t noxtls_efr32_dma_out_ok(const void *buf, uint32_t len)
     return noxtls_efr32_in_window(buf, len, start, size);
 }
 
+/**
+ * @brief Efr32 set dma window.
+ * @param in_start Parameter in_start.
+ * @param in_size Parameter in_size.
+ * @param out_start Parameter out_start.
+ * @param out_size Parameter out_size.
+ * @param align Parameter align.
+ */
 void noxtls_efr32_set_dma_window(uintptr_t in_start, uintptr_t in_size, uintptr_t out_start, uintptr_t out_size,
                                  uint32_t align)
 {

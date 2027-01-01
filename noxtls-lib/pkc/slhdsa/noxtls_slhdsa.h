@@ -63,22 +63,79 @@ typedef struct
 } slhdsa_sizes_t;
 
 #if NOXTLS_FEATURE_SLH_DSA
+/**
+ * @brief SLH-DSA public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_slhdsa_public_key_len(noxtls_slhdsa_param_t param);
+/**
+ * @brief SLH-DSA secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_slhdsa_secret_key_len(noxtls_slhdsa_param_t param);
+/**
+ * @brief SLH-DSA signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_slhdsa_signature_len(noxtls_slhdsa_param_t param);
+/**
+ * @brief SLH-DSA security category.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_slhdsa_security_category(noxtls_slhdsa_param_t param);
+/**
+ * @brief SLH-DSA is sha2.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint8_t noxtls_slhdsa_is_sha2(noxtls_slhdsa_param_t param);
+/**
+ * @brief SLH-DSA is small.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint8_t noxtls_slhdsa_is_small(noxtls_slhdsa_param_t param);
 
+/**
+ * @brief SLH-DSA keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_keygen(noxtls_slhdsa_param_t param,
                                      uint8_t *public_key,
                                      uint8_t *secret_key);
+/**
+ * @brief SLH-DSA sign.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_sign(noxtls_slhdsa_param_t param,
                                    const uint8_t *secret_key,
                                    const uint8_t *noxtls_message,
                                    uint32_t message_len,
                                    uint8_t *signature,
                                    uint32_t *signature_len);
+/**
+ * @brief SLH-DSA verify.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_verify(noxtls_slhdsa_param_t param,
                                      const uint8_t *public_key,
                                      const uint8_t *noxtls_message,
@@ -99,12 +156,34 @@ noxtls_return_t noxtls_slhdsa_verify(noxtls_slhdsa_param_t param,
  *  - noxtls_slhdsa_keygen_from_seed is slh_keygen_internal(SK.seed, SK.prf, PK.seed);
  *    each seed is n bytes (16/24/32 for the 128/192/256 sets).
  */
+/**
+ * @brief SLH-DSA keygen from seed.
+ * @param param Algorithm parameter set identifier.
+ * @param sk_seed Sk seed input.
+ * @param sk_prf Sk PRF input.
+ * @param pk_seed Pk seed input.
+ * @param public_key Public key buffer.
+ * @param secret_key Secret key buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_keygen_from_seed(noxtls_slhdsa_param_t param,
                                                const uint8_t *sk_seed,
                                                const uint8_t *sk_prf,
                                                const uint8_t *pk_seed,
                                                uint8_t *public_key,
                                                uint8_t *secret_key);
+/**
+ * @brief SLH-DSA sign ctx.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_sign_ctx(noxtls_slhdsa_param_t param,
                                        const uint8_t *secret_key,
                                        const uint8_t *noxtls_message,
@@ -113,6 +192,18 @@ noxtls_return_t noxtls_slhdsa_sign_ctx(noxtls_slhdsa_param_t param,
                                        uint32_t ctx_len,
                                        uint8_t *signature,
                                        uint32_t *signature_len);
+/**
+ * @brief SLH-DSA verify ctx.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param ctx Operation context.
+ * @param ctx_len Ctx len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_verify_ctx(noxtls_slhdsa_param_t param,
                                          const uint8_t *public_key,
                                          const uint8_t *noxtls_message,
@@ -121,6 +212,17 @@ noxtls_return_t noxtls_slhdsa_verify_ctx(noxtls_slhdsa_param_t param,
                                          uint32_t ctx_len,
                                          const uint8_t *signature,
                                          uint32_t signature_len);
+/**
+ * @brief SLH-DSA sign internal.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param addrnd Addrnd input.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_sign_internal(noxtls_slhdsa_param_t param,
                                             const uint8_t *secret_key,
                                             const uint8_t *noxtls_message,
@@ -128,6 +230,16 @@ noxtls_return_t noxtls_slhdsa_sign_internal(noxtls_slhdsa_param_t param,
                                             const uint8_t *addrnd,
                                             uint8_t *signature,
                                             uint32_t *signature_len);
+/**
+ * @brief SLH-DSA verify internal.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_slhdsa_verify_internal(noxtls_slhdsa_param_t param,
                                               const uint8_t *public_key,
                                               const uint8_t *noxtls_message,

@@ -48,31 +48,18 @@
  *
  * @param[in] hash_algo Hash algorithm identifier.
  *
- * @return hLen in bytes, or 0 when the hash is not supported or is compiled out
- *         of this build.
+ * @return hLen in bytes, or 0 for MD5, an unknown hash, or a hash that is
+ *         compiled out of this build.
  */
 static uint32_t noxtls_pbkdf2_prf_size(noxtls_hash_algos_t hash_algo)
 {
-    switch (hash_algo) {
-#if NOXTLS_FEATURE_SHA1
-        case NOXTLS_HASH_SHA1:
-            return 20U;
-#endif
-#if NOXTLS_FEATURE_SHA256
-        case NOXTLS_HASH_SHA_256:
-            return 32U;
-#endif
-#if NOXTLS_FEATURE_SHA384
-        case NOXTLS_HASH_SHA_384:
-            return 48U;
-#endif
-#if NOXTLS_FEATURE_SHA512
-        case NOXTLS_HASH_SHA_512:
-            return 64U;
-#endif
-        default:
-            return 0U;
+    uint32_t size = 0U;
+
+    if (hash_algo != NOXTLS_HASH_MD5) {
+        /* get_sizes leaves size 0 for an unusable digest. */
+        (void)noxtls_hmac_get_sizes(hash_algo, NULL, &size);
     }
+    return size;
 }
 
 /**
@@ -86,12 +73,9 @@ static uint32_t noxtls_pbkdf2_prf_size(noxtls_hash_algos_t hash_algo)
  */
 static noxtls_return_t noxtls_pbkdf2_unusable_algorithm(noxtls_hash_algos_t hash_algo)
 {
-    noxtls_return_t rc = NOXTLS_RETURN_INVALID_ALGORITHM;
-    if ((hash_algo == NOXTLS_HASH_SHA1) || (hash_algo == NOXTLS_HASH_SHA_256) ||
-        (hash_algo == NOXTLS_HASH_SHA_384) || (hash_algo == NOXTLS_HASH_SHA_512)) {
-        rc = NOXTLS_RETURN_NOT_SUPPORTED;
-    }
-    return rc;
+    noxtls_return_t rc = noxtls_hmac_get_sizes(hash_algo, NULL, NULL);
+
+    return ((hash_algo == NOXTLS_HASH_MD5) || (rc == NOXTLS_RETURN_SUCCESS)) ? NOXTLS_RETURN_INVALID_ALGORITHM : rc;
 }
 
 /**

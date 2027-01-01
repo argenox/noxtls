@@ -117,6 +117,9 @@ static noxtls_nrf54_io_t s_noxtls_nrf54_io = {
     noxtls_nrf54_mmio_read32, noxtls_nrf54_mmio_write32, noxtls_nrf54_cpu_in_isr
 };
 
+/** Non-zero when a custom register IO layer is installed (unit tests). */
+static uint8_t s_noxtls_nrf54_io_custom;
+
 #if (NOXTLS_NRF54_CONFIG_CHIP_L15 != 0)
 /** Initializer of the build default instance (nRF54L15). */
 #define NOXTLS_NRF54_HW_DEFAULT_INIT {     (uintptr_t)NOXTLS_NRF54_CRACEN_BASE_L15, (uintptr_t)NOXTLS_NRF54_CORE_BASE_L15,     (uintptr_t)NOXTLS_NRF54_KMU_BASE_L15, (uintptr_t)NOXTLS_NRF54_PROT_KEY0_L15,     NOXTLS_NRF54_CRACEN_IRQN_L15, NOXTLS_NRF54_RAM_SIZE_L15, (uint8_t)NOXTLS_NRF54_VARIANT_BASE }
@@ -250,56 +253,127 @@ static void noxtls_nrf54_irq_restore(uint32_t primask)
 #endif
 }
 
+/**
+ * @brief Nordic crypto try acquire.
+ * @return Operation result or status value.
+ */
 int noxtls_nordic_crypto_try_acquire(void)
 {
     return noxtls_nrf54_engine_take(NOXTLS_NRF54_LOCK_TAKEN);
 }
 
+/**
+ * @brief Nordic crypto release.
+ */
 void noxtls_nordic_crypto_release(void)
 {
     noxtls_nrf54_engine_give(NOXTLS_NRF54_LOCK_TAKEN);
 }
 
+/**
+ * @brief Nrf54 wipe.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ */
 void noxtls_nrf54_wipe(void *buf, uint32_t len)
 {
     volatile uint8_t *p = (volatile uint8_t *)buf;
-    uint32_t i;
+    uint32_t i = 0U;
 
-    for (i = 0U; i < len; i++) {
+    if (((uintptr_t)buf & 3U) == 0U) {
+        volatile uint32_t *w = (volatile uint32_t *)buf;
+        uint32_t nwords = len >> 2U;
+
+        while (i < nwords) {
+            w[i] = 0U;
+            i++;
+        }
+        i = nwords << 2U;
+    }
+    while (i < len) {
         p[i] = 0U;
+        i++;
     }
 }
 
+/**
+ * @brief Nrf54 core rd.
+ * @param off Parameter off.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_nrf54_core_rd(uint32_t off)
 {
+    if (s_noxtls_nrf54_io_custom == 0U) {
+        return *((const volatile uint32_t *)(s_noxtls_nrf54_hw.core + (uintptr_t)off));
+    }
     return s_noxtls_nrf54_io.read32(s_noxtls_nrf54_hw.core + (uintptr_t)off);
 }
 
+/**
+ * @brief Nrf54 core wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_nrf54_core_wr(uint32_t off, uint32_t value)
 {
-    s_noxtls_nrf54_io.write32(s_noxtls_nrf54_hw.core + (uintptr_t)off, value);
+    if (s_noxtls_nrf54_io_custom == 0U) {
+        *((volatile uint32_t *)(s_noxtls_nrf54_hw.core + (uintptr_t)off)) = value;
+    } else {
+        s_noxtls_nrf54_io.write32(s_noxtls_nrf54_hw.core + (uintptr_t)off, value);
+    }
 }
 
+/**
+ * @brief Nrf54 wrap rd.
+ * @param off Parameter off.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_nrf54_wrap_rd(uint32_t off)
 {
+    if (s_noxtls_nrf54_io_custom == 0U) {
+        return *((const volatile uint32_t *)(s_noxtls_nrf54_hw.base + (uintptr_t)off));
+    }
     return s_noxtls_nrf54_io.read32(s_noxtls_nrf54_hw.base + (uintptr_t)off);
 }
 
+/**
+ * @brief Nrf54 wrap wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_nrf54_wrap_wr(uint32_t off, uint32_t value)
 {
-    s_noxtls_nrf54_io.write32(s_noxtls_nrf54_hw.base + (uintptr_t)off, value);
+    if (s_noxtls_nrf54_io_custom == 0U) {
+        *((volatile uint32_t *)(s_noxtls_nrf54_hw.base + (uintptr_t)off)) = value;
+    } else {
+        s_noxtls_nrf54_io.write32(s_noxtls_nrf54_hw.base + (uintptr_t)off, value);
+    }
 }
 
+/**
+ * @brief Nrf54 kmu rd.
+ * @param off Parameter off.
+ * @return Operation result or status value.
+ */
 uint32_t noxtls_nrf54_kmu_rd(uint32_t off)
 {
     return s_noxtls_nrf54_io.read32(s_noxtls_nrf54_hw.kmu + (uintptr_t)off);
 }
 
+/**
+ * @brief Nrf54 kmu wr.
+ * @param off Parameter off.
+ * @param value Parameter value.
+ */
 void noxtls_nrf54_kmu_wr(uint32_t off, uint32_t value)
 {
     s_noxtls_nrf54_io.write32(s_noxtls_nrf54_hw.kmu + (uintptr_t)off, value);
 }
 
+/**
+ * @brief Nrf54 event clear.
+ * @param off Parameter off.
+ */
 void noxtls_nrf54_event_clear(uint32_t off)
 {
     noxtls_nrf54_wrap_wr(off, NOXTLS_NRF54_EVENT_CLEAR);
@@ -328,6 +402,11 @@ static void noxtls_nrf54_nvic_enable(void)
     s_noxtls_nrf54_io.write32((uintptr_t)NOXTLS_NRF54_NVIC_ISER + word, bit);
 }
 
+/**
+ * @brief Nrf54 cracen set port.
+ * @param port Parameter port.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_set_port(const noxtls_nrf54_port_t *port)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -353,6 +432,11 @@ noxtls_return_t noxtls_nrf54_cracen_set_port(const noxtls_nrf54_port_t *port)
     return rc;
 }
 
+/**
+ * @brief Nrf54 cracen set hw.
+ * @param hw Parameter hw.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_set_hw(const noxtls_nrf54_hw_t *hw)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -366,30 +450,49 @@ noxtls_return_t noxtls_nrf54_cracen_set_hw(const noxtls_nrf54_hw_t *hw)
     return rc;
 }
 
+/**
+ * @brief Nrf54 cracen hw.
+ * @return Operation result or status value.
+ */
 const noxtls_nrf54_hw_t *noxtls_nrf54_cracen_hw(void)
 {
     return &s_noxtls_nrf54_hw;
 }
 
+/**
+ * @brief Nrf54 cracen set io.
+ * @param io Parameter io.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_set_io(const noxtls_nrf54_io_t *io)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
     if (io == NULL) {
         s_noxtls_nrf54_io = s_noxtls_nrf54_default_io;
+        s_noxtls_nrf54_io_custom = 0U;
     } else if ((io->read32 == NULL) || (io->write32 == NULL) || (io->in_isr == NULL)) {
         rc = NOXTLS_RETURN_NULL;
     } else {
         s_noxtls_nrf54_io = *io;
+        s_noxtls_nrf54_io_custom = 1U;
     }
     return rc;
 }
 
+/**
+ * @brief Nrf54 cracen set enabled.
+ * @param enabled Parameter enabled.
+ */
 void noxtls_nrf54_cracen_set_enabled(uint8_t enabled)
 {
     s_noxtls_nrf54_enabled = (enabled != 0U) ? 1U : 0U;
 }
 
+/**
+ * @brief Nrf54 cracen is enabled.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_nrf54_cracen_is_enabled(void)
 {
     return s_noxtls_nrf54_enabled;
@@ -403,16 +506,22 @@ static void noxtls_nrf54_read_caps(void)
 {
     noxtls_nrf54_caps_t *caps = &s_noxtls_nrf54_caps;
     uint32_t cfg1 = noxtls_nrf54_core_rd(NOXTLS_NRF54_HW_BA411_CFG1);
+    uint32_t hcfg = noxtls_nrf54_core_rd(NOXTLS_NRF54_HW_BA413_CFG);
 
     caps->inclips = noxtls_nrf54_core_rd(NOXTLS_NRF54_HW_INCLIPS);
     caps->aes_modes = ((caps->inclips & NOXTLS_NRF54_INCLIPS_BA411) != 0U) ? (cfg1 & NOXTLS_NRF54_BA411_MODE_MSK) : 0U;
     caps->aes_keys = (cfg1 >> NOXTLS_NRF54_BA411_KEYSZ_POS) & NOXTLS_NRF54_BA411_KEYSZ_MSK;
     caps->ctr_bits = noxtls_nrf54_core_rd(NOXTLS_NRF54_HW_BA411_CFG2) & NOXTLS_NRF54_BA411_CTRSZ_MSK;
-    caps->hash_algos = ((caps->inclips & NOXTLS_NRF54_INCLIPS_BA413) != 0U) ?
-                       (noxtls_nrf54_core_rd(NOXTLS_NRF54_HW_BA413_CFG) & NOXTLS_NRF54_BA413_ALGO_MSK) : 0U;
+    caps->hash_caps = ((caps->inclips & NOXTLS_NRF54_INCLIPS_BA413) != 0U) ? hcfg : 0U;
+    caps->hash_algos = caps->hash_caps & NOXTLS_NRF54_BA413_ALGO_MSK;
     caps->valid = 1U;
 }
 
+/**
+ * @brief Nrf54 cracen acquire.
+ * @param modules Parameter modules.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -459,6 +568,10 @@ noxtls_return_t noxtls_nrf54_cracen_acquire(uint32_t modules)
     return rc;
 }
 
+/**
+ * @brief Nrf54 cracen release modules.
+ * @param modules Parameter modules.
+ */
 void noxtls_nrf54_cracen_release_modules(uint32_t modules)
 {
     uint32_t primask;
@@ -499,6 +612,9 @@ void noxtls_nrf54_cracen_release_modules(uint32_t modules)
     }
 }
 
+/**
+ * @brief Nrf54 cracen release.
+ */
 void noxtls_nrf54_cracen_release(void)
 {
     uint32_t primask;
@@ -516,11 +632,23 @@ void noxtls_nrf54_cracen_release(void)
     }
 }
 
+/**
+ * @brief Nrf54 cracen caps.
+ * @return Operation result or status value.
+ */
 const noxtls_nrf54_caps_t *noxtls_nrf54_cracen_caps(void)
 {
     return &s_noxtls_nrf54_caps;
 }
 
+/**
+ * @brief Nrf54 cracen wait.
+ * @param module Parameter module.
+ * @param done Parameter done.
+ * @param ctx Parameter ctx.
+ * @param timeout_us Parameter timeout_us.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_wait(uint32_t module, noxtls_nrf54_done_fn_t done, void *ctx,
                                          uint32_t timeout_us)
 {
@@ -626,6 +754,13 @@ static uint8_t noxtls_nrf54_cm_done(void *ctx)
     return done;
 }
 
+/**
+ * @brief Nrf54 cracen cm run.
+ * @param fetch Parameter fetch.
+ * @param push Parameter push.
+ * @param bytes Parameter bytes.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_nrf54_cracen_cm_run(const noxtls_nrf54_desc_t *fetch, const noxtls_nrf54_desc_t *push,
                                            uint32_t bytes)
 {
@@ -639,7 +774,9 @@ noxtls_return_t noxtls_nrf54_cracen_cm_run(const noxtls_nrf54_desc_t *fetch, con
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_INTEN, NOXTLS_NRF54_CM_INT_NONE);
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_INTSTATCLR, NOXTLS_NRF54_CM_INT_CLEAR_ALL);
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_INTEN, NOXTLS_NRF54_CM_INT_USED);
-    noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
+    if (s_noxtls_nrf54_port.wait != NULL) {
+        noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
+    }
     noxtls_nrf54_barrier();
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_FETCHADDR, (uint32_t)(uintptr_t)fetch);
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_PUSHADDR, (uint32_t)(uintptr_t)push);
@@ -655,11 +792,16 @@ noxtls_return_t noxtls_nrf54_cracen_cm_run(const noxtls_nrf54_desc_t *fetch, con
         }
     }
     noxtls_nrf54_core_wr(NOXTLS_NRF54_CM_INTSTATCLR, NOXTLS_NRF54_CM_INT_CLEAR_ALL);
-    noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
+    if (s_noxtls_nrf54_port.wait != NULL) {
+        noxtls_nrf54_event_clear(NOXTLS_NRF54_EVENTS_CRYPTOMASTER);
+    }
     noxtls_nrf54_barrier();
     return rc;
 }
 
+/**
+ * @brief Nrf54 cracen irq handler.
+ */
 void noxtls_nrf54_cracen_irq_handler(void)
 {
     static const uint32_t events[3] = {
@@ -691,6 +833,13 @@ void noxtls_nrf54_cracen_irq_handler(void)
     }
 }
 
+/**
+ * @brief Nrf54 desc set.
+ * @param desc Parameter desc.
+ * @param addr Parameter addr.
+ * @param length Parameter length.
+ * @param tag Parameter tag.
+ */
 void noxtls_nrf54_desc_set(noxtls_nrf54_desc_t *desc, const void *addr, uint32_t length, uint32_t tag)
 {
     desc->addr = (uint32_t)(uintptr_t)addr;
@@ -699,6 +848,12 @@ void noxtls_nrf54_desc_set(noxtls_nrf54_desc_t *desc, const void *addr, uint32_t
     desc->tag = tag;
 }
 
+/**
+ * @brief Nrf54 desc link.
+ * @param desc Parameter desc.
+ * @param count Parameter count.
+ * @param fetch Parameter fetch.
+ */
 void noxtls_nrf54_desc_link(noxtls_nrf54_desc_t *desc, uint32_t count, uint8_t fetch)
 {
     uint32_t i;
@@ -735,6 +890,12 @@ static uint8_t noxtls_nrf54_in_window(const void *buf, uint32_t len, uintptr_t s
     return ok;
 }
 
+/**
+ * @brief Nrf54 dma in ok.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_nrf54_dma_in_ok(const void *buf, uint32_t len)
 {
     uintptr_t start = (uintptr_t)NOXTLS_NRF54_RAM_BASE;
@@ -752,6 +913,12 @@ uint8_t noxtls_nrf54_dma_in_ok(const void *buf, uint32_t len)
     return ((buf != NULL) && (noxtls_nrf54_in_window(buf, len, start, size) != 0U)) ? 1U : 0U;
 }
 
+/**
+ * @brief Nrf54 dma out ok.
+ * @param buf Parameter buf.
+ * @param len Parameter len.
+ * @return Operation result or status value.
+ */
 uint8_t noxtls_nrf54_dma_out_ok(const void *buf, uint32_t len)
 {
     uintptr_t start = (uintptr_t)NOXTLS_NRF54_RAM_BASE;
@@ -764,17 +931,29 @@ uint8_t noxtls_nrf54_dma_out_ok(const void *buf, uint32_t len)
     return ((buf != NULL) && (noxtls_nrf54_in_window(buf, len, start, size) != 0U)) ? 1U : 0U;
 }
 
+/**
+ * @brief Nrf54 cracen set dma window.
+ * @param start Parameter start.
+ * @param size Parameter size.
+ */
 void noxtls_nrf54_cracen_set_dma_window(uintptr_t start, uintptr_t size)
 {
     s_noxtls_nrf54_win_start = start;
     s_noxtls_nrf54_win_size = size;
 }
 
+/**
+ * @brief Nrf54 cracen stats.
+ * @return Operation result or status value.
+ */
 const noxtls_nrf54_stats_t *noxtls_nrf54_cracen_stats(void)
 {
     return &s_noxtls_nrf54_stats;
 }
 
+/**
+ * @brief Nrf54 cracen reset stats.
+ */
 void noxtls_nrf54_cracen_reset_stats(void)
 {
     noxtls_nrf54_wipe(&s_noxtls_nrf54_stats, (uint32_t)sizeof(s_noxtls_nrf54_stats));
@@ -786,6 +965,9 @@ void noxtls_nrf54_cracen_reset_stats(void)
  */
 void CRACEN_IRQHandler(void);
 
+/**
+ * @brief CRACEN IRQHandler.
+ */
 void CRACEN_IRQHandler(void)
 {
     noxtls_nrf54_cracen_irq_handler();

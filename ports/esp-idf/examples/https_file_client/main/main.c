@@ -76,9 +76,13 @@ static int32_t file_tls_send_cb(void *user_data, const uint8_t *data, uint32_t l
     file_conn_t *conn = (file_conn_t *)user_data;
     int sent;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     sent = send(conn->sock, data, len, 0);
-    if(sent < 0) return -1;
+    if(sent < 0) {
+        return -1;
+    }
     return (int32_t)sent;
 }
 
@@ -94,9 +98,13 @@ static int32_t file_tls_recv_cb(void *user_data, uint8_t *data, uint32_t len)
     file_conn_t *conn = (file_conn_t *)user_data;
     int received;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     received = recv(conn->sock, data, len, 0);
-    if(received < 0) return -1;
+    if(received < 0) {
+        return -1;
+    }
     return (int32_t)received;
 }
 
@@ -141,7 +149,9 @@ static int file_wifi_start_station(void)
     wifi_config_t cfg;
 
     g_wifi_event_group = xEventGroupCreate();
-    if(g_wifi_event_group == NULL) return -1;
+    if(g_wifi_event_group == NULL) {
+        return -1;
+    }
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -222,8 +232,12 @@ static int file_tcp_connect(const char *host, uint16_t port)
     sock = -1;
     for(it = res; it != NULL; it = it->ai_next) {
         sock = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
-        if(sock < 0) continue;
-        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) break;
+        if(sock < 0) {
+            continue;
+        }
+        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) {
+            break;
+        }
         close(sock);
         sock = -1;
     }
@@ -244,10 +258,14 @@ static int file_configure_trust_anchor(void)
     uint32_t pem_len;
 
     pem_len = (uint32_t)(g_root_ca_pem_end - g_root_ca_pem_start);
-    if(pem_len == 0U) return -1;
+    if(pem_len == 0U) {
+        return -1;
+    }
 
     rc = noxtls_x509_certificate_init(&ca);
-    if(rc != NOXTLS_RETURN_SUCCESS) return -1;
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return -1;
+    }
 
     rc = noxtls_x509_certificate_parse_pem(&ca, g_root_ca_pem_start, pem_len);
     if(rc != NOXTLS_RETURN_SUCCESS) {

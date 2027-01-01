@@ -24,6 +24,7 @@
 
 #include "noxtls_ecc_opaque.h"
 #include "noxtls_ct.h"
+#include "common/noxtls_threading.h"
 
 #if NOXTLS_FEATURE_ATECC608
 
@@ -45,23 +46,67 @@ typedef struct
 
 static opaque_entry_t g_opaque[NOXTLS_ECC_OPAQUE_MAX];
 static const noxtls_crypto_provider_t *g_ecdhe_provider;
-#if defined(__GNUC__) || defined(__clang__)
+#if NOXTLS_FEATURE_THREADING
+/* A blocking mutex: spinning can deadlock priority-preemptive schedulers. */
+/**
+ * @internal
+ * @brief Opaque table lock.
+ */
+static void opaque_table_lock(void)
+{
+    NOXTLS_GLOBAL_LOCK(NOXTLS_LOCK_OPAQUE);
+}
+/**
+ * @internal
+ * @brief Opaque table unlock.
+ */
+static void opaque_table_unlock(void)
+{
+    NOXTLS_GLOBAL_UNLOCK(NOXTLS_LOCK_OPAQUE);
+}
+#elif defined(__GNUC__) || defined(__clang__)
 static volatile unsigned char g_opaque_lock = 0U;
+/**
+ * @internal
+ * @brief Opaque table lock.
+ */
 static void opaque_table_lock(void)
 {
     while (__atomic_test_and_set(&g_opaque_lock, __ATOMIC_ACQUIRE)) {
         /* spin */
     }
 }
+/**
+ * @internal
+ * @brief Opaque table unlock.
+ */
 static void opaque_table_unlock(void)
 {
     __atomic_clear(&g_opaque_lock, __ATOMIC_RELEASE);
 }
 #else
-static void opaque_table_lock(void) {}
-static void opaque_table_unlock(void) {}
+/**
+ * @internal
+ * @brief Opaque table lock.
+ */
+static void opaque_table_lock(void)
+{
+}
+/**
+ * @internal
+ * @brief Opaque table unlock.
+ */
+static void opaque_table_unlock(void)
+{
+}
 #endif
 
+/**
+ * @internal
+ * @brief Opaque find locked.
+ * @param key Cryptographic key structure.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static opaque_entry_t *opaque_find_locked(const ecc_key_t *key)
 {
     uint32_t i;
@@ -79,6 +124,13 @@ static opaque_entry_t *opaque_find_locked(const ecc_key_t *key)
     return NULL;
 }
 
+/**
+ * @internal
+ * @brief Opaque lookup.
+ * @param key Cryptographic key structure.
+ * @param out Output buffer or value.
+ * @return Computed result or status value.
+ */
 static int opaque_lookup(const ecc_key_t *key, opaque_entry_t *out)
 {
     opaque_entry_t *e;
@@ -96,6 +148,13 @@ static int opaque_lookup(const ecc_key_t *key, opaque_entry_t *out)
     return found;
 }
 
+/**
+ * @brief ECC opaque bind.
+ * @param key Cryptographic key structure.
+ * @param provider Provider input.
+ * @param handle Handle parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_opaque_bind(const ecc_key_t *key, const noxtls_crypto_provider_t *provider, noxtls_crypto_key_handle_t handle)
 {
     opaque_entry_t *e;
@@ -144,6 +203,10 @@ noxtls_return_t noxtls_ecc_opaque_bind(const ecc_key_t *key, const noxtls_crypto
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief ECC opaque unbind.
+ * @param key Cryptographic key structure.
+ */
 void noxtls_ecc_opaque_unbind(const ecc_key_t *key)
 {
     opaque_entry_t *e;
@@ -171,11 +234,25 @@ void noxtls_ecc_opaque_unbind(const ecc_key_t *key)
     }
 }
 
+/**
+ * @brief ECC opaque is bound.
+ * @param key Cryptographic key structure.
+ * @return Computed result or status value.
+ */
 int noxtls_ecc_opaque_is_bound(const ecc_key_t *key)
 {
     return opaque_lookup(key, NULL);
 }
 
+/**
+ * @brief ECC opaque ECDSA sign.
+ * @param key Cryptographic key structure.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_opaque_ecdsa_sign(const ecc_key_t *key, const uint8_t *message, uint32_t message_len, ecdsa_signature_t *signature, uint32_t hash_algo)
 {
     opaque_entry_t e;
@@ -214,6 +291,14 @@ noxtls_return_t noxtls_ecc_opaque_ecdsa_sign(const ecc_key_t *key, const uint8_t
     return rc;
 }
 
+/**
+ * @brief ECC opaque ECDH.
+ * @param key Cryptographic key structure.
+ * @param peer Peer input.
+ * @param secret Secret parameter.
+ * @param secret_len Secret len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_opaque_ecdh(const ecc_key_t *key, const ecc_point_t *peer, uint8_t *secret, uint32_t *secret_len)
 {
     opaque_entry_t e;
@@ -264,11 +349,21 @@ noxtls_return_t noxtls_ecc_opaque_ecdh(const ecc_key_t *key, const ecc_point_t *
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief ECC opaque set ecdhe provider.
+ * @param provider Provider input.
+ */
 void noxtls_ecc_opaque_set_ecdhe_provider(const noxtls_crypto_provider_t *provider)
 {
     g_ecdhe_provider = provider;
 }
 
+/**
+ * @brief ECC opaque ecdhe generate.
+ * @param key Cryptographic key structure.
+ * @param named_group Named group parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ecc_opaque_ecdhe_generate(ecc_key_t *key, uint16_t named_group)
 {
     uint8_t xy[OPAQUE_P256_POINT_LEN];

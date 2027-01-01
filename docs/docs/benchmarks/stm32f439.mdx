@@ -1,0 +1,252 @@
+---
+sidebar_position: 5
+title: STM32F439ZI Nucleo-144 (Cortex-M4F)
+description: "Benchmarks measured on STMicroelectronics NUCLEO-F439ZI (180 MHz Cortex-M4F + CRYP/HASH) comparing NoxTLS 0.5.50 (software and clean-room CRYP+HASH hardware) against anonymized reference libraries."
+keywords:
+  - noxtls
+  - stm32f439
+  - stm32f4
+  - cortex-m4
+  - cryp
+  - hash
+  - benchmarks
+---
+
+import BenchmarkChart from '@site/src/components/BenchmarkChart';
+
+# STM32F439ZI Nucleo-144 (180 MHz Cortex-M4F + CRYP/HASH)
+
+Bare-metal benchmarks measured directly on an **STMicroelectronics `NUCLEO-F439ZI`**, comparing five isolated firmware builds:
+
+- **`NoxTLS-SW`** - Pure Cortex-M4 Thumb-2 / `UMAAL` / DSP software build
+- **`NoxTLS-HW`** - Clean-room pipelined STM32F4 CRYP (AES/GCM/CCM/CMAC + fused HW CTR-DRBG) + HASH (SHA-256 & native HW HMAC-SHA256)
+- **`Library A (SW)`** - Open-source C reference library in pure software
+- **`Library A (HW ALT)`** - `Library A` wired to the exact same STM32F439 CRYP & HASH silicon
+- **`Library B (SW ASM)`** - Cortex-M4 single-precision ASM + ML-KEM-768 + ML-DSA-65
+
+## Test Platform & Build Conditions
+
+| Parameter | Value |
+|---|---|
+| Target Hardware | STMicroelectronics `NUCLEO-F439ZI` (`STM32F439ZIT6`, 2 MB Flash, 192 KB SRAM), ARM Cortex-M4F @ **180.000 MHz** |
+| Clock & Cache | 8 MHz HSE bypass to PLL 180 MHz (`PWR` Over-Drive ON, `FLASH_ACR=0x00000705`: 5 WS + ART Prefetch + I-Cache + D-Cache, AHB=180 MHz) |
+| Cycle Timer | Hardware `TIM2` (32-bit @ 90 MHz to ×2 = exact 180 MHz CPU cycles, SWD-independent; verified `DWT_CYCCNT / TIM2 = 2.0001`) |
+| Compiler | `arm-none-eabi-gcc` 14.2.1 (`-mcpu=cortex-m4 -mthumb -mfloat-abi=soft -O2 -ffunction-sections -fdata-sections`) |
+| `NoxTLS-SW` | NoxTLS `0.5.50` pure SW (Cortex-M4 Thumb-2 + `UMAAL` ECC/X25519/Ed25519/RSA/ChaCha20-Poly1305, DSP ML-KEM-768/ML-DSA-65) |
+| `NoxTLS-HW` | NoxTLS `0.5.50` clean-room STM32F4 CRYP (2-block FIFO-pipelined bulk ECB/CBC/CTR/GCM/CCM/CMAC, HW `DATATYPE_8B` byte-swap, leaf 16B ECB, fused single-shot HW CTR-DRBG) + HASH (streaming SHA-256 & native `HASH_CR.MODE=1` HW HMAC-SHA256) |
+| `Library A (SW)` | Open-source C reference embedded TLS/crypto library (classical SW only; no Ed25519, no PQC) |
+| `Library A (HW ALT)` | Same `Library A` with AES & SHA-256 ALT hooks wired directly to STM32F439 CRYP & HASH silicon |
+| `Library B (SW ASM)` | Commercial/dual-licensed embedded crypto library with Cortex-M4 SP ASM + ML-KEM-768 + ML-DSA-65 |
+| On-Board Validation | **`VALIDATION|PASS`** on all 5 isolated ELFs (AES-128/192/256, CTR 32-bit `IV1RR` wrap, GCM/CCM KATs & tamper checks, CMAC, SHA-256/HMAC-SHA256, SP 800-90A CTR-DRBG KAT, ECC P-256/P-384, X25519, Ed25519, RSA-2048, ML-KEM-768, ML-DSA-65) |
+| Hardware Silicon Proof | `NoxTLS-HW`: `cryp_present=1`, `gcm_hw=1`, live `HASH_HR[0..7]` matched `SHA-256("abc")`; `Library A (HW ALT)`: `cryp_ops_total=36466`, `hash_ops_total=902`, `hash_hr_abc_match=1` |
+
+## Flash & Static RAM Footprint (Isolated Single-Library ELFs)
+
+<BenchmarkChart
+  title="STM32F439ZI Flash & Static RAM Footprint"
+  subtitle="Isolated single-library bare-metal ELFs (Library A omits Ed25519 and PQC)"
+  unit="KB"
+  higherIsBetter={false}
+  defaultScale="linear"
+  allowLogToggle={false}
+  showBarLabels={true}
+  decimals={1}
+  series={[
+    { key: 'flash', label: 'Flash', shortLabel: 'Flash', color: '#00aaff' },
+    { key: 'ram', label: 'Static RAM', shortLabel: 'RAM', color: '#0ea5a4' },
+  ]}
+  data={[
+    { name: 'NoxTLS-SW', sublabel: 'Classical + PQC', flash: 195.0, ram: 24.0 },
+    { name: 'NoxTLS-HW', sublabel: 'Classical + PQC + CRYP/HASH', flash: 209.2, ram: 24.0 },
+    { name: 'Library B (SW ASM)', sublabel: 'Classical + PQC', flash: 303.8, ram: 22.1 },
+    { name: 'Library A (SW)', sublabel: 'Classical only', flash: 85.0, ram: 12.3 },
+    { name: 'Library A (HW ALT)', sublabel: 'Classical + CRYP/HASH', flash: 81.5, ram: 3.8 },
+  ]}
+/>
+
+| Library | `.text` (B) | `.data` (B) | `.bss` (B) | Flash (`text+data`) | Static RAM (`data+bss`) | Scope |
+|---|---:|---:|---:|---:|---:|---|
+| **`NoxTLS-SW`** | 199,188 | 464 | 24,092 | 199,652 B (**195.0 KB**) | 24,556 B (24.0 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (100% SW) |
+| **`NoxTLS-HW`** | 213,708 | 464 | 24,136 | 214,172 B (**209.2 KB**) | 24,600 B (24.0 KB) | Same full classical + PQC + **clean-room pipelined CRYP + HASH HW** (`+14.2 KB` Flash, `+44 B` RAM) |
+| `Library A (SW)` | 86,588 | 468 | 12,172 | 87,056 B (85.0 KB) | 12,640 B (12.3 KB) | Classical SW only *(no Ed25519, no PQC)* |
+| `Library A (HW ALT)` | 82,964 | 468 | 3,436 | 83,432 B (81.5 KB) | 3,904 B (3.8 KB) | Classical + CRYP & HASH HW ALT *(no Ed25519, no PQC)* |
+| `Library B (SW ASM)` | 310,628 | 492 | 22,092 | 311,120 B (303.8 KB) | 22,584 B (22.1 KB) | Full classical + **ML-KEM-768 + ML-DSA-65** (SP Cortex-M4 ASM) |
+
+With full classical + PQC + clean-room pipelined CRYP/HASH HW drivers, **`NoxTLS-HW` uses 31.1% less Flash** (`94.7 KB` saved) than `Library B (SW ASM)`.
+
+## Symmetric & AEAD
+
+<BenchmarkChart
+  title="Symmetric & AEAD Throughput on STM32F439ZI (1 KB Buffer, KB/s)"
+  subtitle="180 MHz Cortex-M4F + pipelined CRYP silicon vs Library A (HW ALT / SW) and Library B (SW ASM)"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'libAHw', label: 'Library A (HW ALT)' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'libASw', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'AES-128-CBC (1KB)', noxHw: 48373, libAHw: 33315, noxSw: 3058, libASw: 2006, libB: 1235 },
+    { name: 'AES-128-CTR (1KB)', noxHw: 47564, libAHw: 32454, noxSw: 3011, libASw: 1947, libB: 1285 },
+    { name: 'AES-128-GCM (1KB)', noxHw: 31813, libAHw: 1545, noxSw: 1362, libASw: 909, libB: 847 },
+    { name: 'AES-128-CCM (1KB)', noxHw: 18349, libAHw: 2820, noxSw: 1414, libASw: 840, libB: 604 },
+    { name: 'AES-128-CMAC (1KB)', noxHw: 45208, libAHw: 6347, noxSw: 2919, libASw: 1670, libB: 988 },
+    { name: 'ChaCha20-Poly1305 (1KB)', noxHw: 6836, libAHw: 3256, noxSw: 6824, libASw: 3257, libB: 3826 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW** | Library A (SW) | Library A (HW ALT) | Library B (SW ASM) | Nox-SW / Lib A SW | Nox-SW / Lib B | Nox-HW / SW | **Nox-HW / Lib A HW** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| AES-128-ECB (16B) | ops/s | 9.48 us / 105,446 | **1.22 us / 821,566** | 10.51 us / 95,132 | 1.40 us / 713,976 | 18.06 us / 55,384 | **1.11x** | **1.90x** | **7.79x** | **1.15x** |
+| AES-128-CBC (1KB) | KB/s | 327.0 us / 3,058 | **20.67 us / 48,373** | 498.6 us / 2,006 | 30.01 us / 33,315 | 809.9 us / 1,235 | **1.52x** | **2.48x** | **15.82x** | **1.45x** |
+| AES-128-CTR (1KB) | KB/s | 332.1 us / 3,011 | **21.02 us / 47,564** | 513.6 us / 1,947 | 30.81 us / 32,454 | 778.4 us / 1,285 | **1.55x** | **2.34x** | **15.80x** | **1.47x** |
+| AES-128-GCM (1KB) | KB/s | 734.1 us / 1,362 | **31.43 us / 31,813** | 1.100 ms / 909 | 647.2 us / 1,545 | 1.180 ms / 847 | **1.50x** | **1.61x** | **23.35x** | **20.59x** |
+| AES-128-CCM (1KB) | KB/s | 707.2 us / 1,414 | **54.49 us / 18,349** | 1.191 ms / 840 | 354.6 us / 2,820 | 1.655 ms / 604 | **1.68x** | **2.34x** | **12.98x** | **6.51x** |
+| AES-128-CMAC (1KB) | KB/s | 342.5 us / 2,919 | **22.12 us / 45,208** | 598.7 us / 1,670 | 157.5 us / 6,347 | 1.012 ms / 988 | **1.75x** | **2.95x** | **15.49x** | **7.12x** |
+| ChaCha20-Poly1305 (1KB) | KB/s | 146.5 us / 6,824 | **146.3 us / 6,836** | 307.0 us / 3,257 | 307.1 us / 3,256 | 261.4 us / 3,826 | **2.10x** | **1.78x** | 1.00x | **2.10x** |
+
+## Hash, MAC & DRBG
+
+<BenchmarkChart
+  title="Hash, HMAC & DRBG Throughput on STM32F439ZI (1 KB / 32 B, KB/s)"
+  subtitle="STM32F4 HASH + native HW HMAC & fused single-shot HW CTR-DRBG"
+  unit="KB/s"
+  higherIsBetter={true}
+  defaultScale="row"
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'libAHw', label: 'Library A (HW ALT)' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'libASw', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'SHA-256 (1KB)', noxHw: 39090, libAHw: 37854, noxSw: 3536, libASw: 1852, libB: 3204 },
+    { name: 'HMAC-SHA256 (1KB)', noxHw: 40662, libAHw: 9985, noxSw: 2800, libASw: 1464, libB: 2334 },
+    { name: 'SHA-384 (1KB)', noxHw: 1603, libAHw: 1046, noxSw: 1609, libASw: 1051, libB: 1135 },
+    { name: 'SHA-512 (1KB)', noxHw: 1603, libAHw: 1046, noxSw: 1608, libASw: 1051, libB: 1135 },
+    { name: 'SHA3-256 (1KB)', noxHw: 1201, libAHw: 402, noxSw: 1201, libASw: 402, libB: 938 },
+    { name: 'CTR-DRBG (32B)', noxHw: 2422, libAHw: 1655, noxSw: 583, libASw: 477, libB: 357 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | **NoxTLS-HW** | Library A (SW) | Library A (HW ALT) | Library B (SW ASM) | Nox-SW / Lib A SW | Nox-SW / Lib B | Nox-HW / SW | **Nox-HW / Lib A HW** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| SHA-256 (64B) | KB/s | 39.22 us / 1,594 | **6.98 us / 8,949** | 70.75 us / 883 | 12.00 us / 5,208 | 43.89 us / 1,424 | **1.80x** | **1.12x** | **5.62x** | **1.72x** |
+| SHA-256 (1KB) | KB/s | 282.8 us / 3,536 | **25.58 us / 39,090** | 540.1 us / 1,852 | 26.42 us / 37,854 | 312.1 us / 3,204 | **1.91x** | **1.10x** | **11.06x** | **1.03x** |
+| SHA-384 (64B) | KB/s | **78.23 us / 799** | 78.46 us / 797 | 119.4 us / 523 | 119.8 us / 522 | 107.2 us / 583 | **1.53x** | **1.37x** | 1.00x | **1.53x** |
+| SHA-384 (1KB) | KB/s | **621.6 us / 1,609** | 623.7 us / 1,603 | 951.6 us / 1,051 | 955.9 us / 1,046 | 881.4 us / 1,135 | **1.53x** | **1.42x** | 1.00x | **1.53x** |
+| SHA-512 (64B) | KB/s | **78.51 us / 796** | 78.71 us / 794 | 119.7 us / 522 | 120.0 us / 521 | 107.2 us / 583 | **1.52x** | **1.37x** | 1.00x | **1.52x** |
+| SHA-512 (1KB) | KB/s | **621.8 us / 1,608** | 623.9 us / 1,603 | 951.8 us / 1,051 | 956.1 us / 1,046 | 881.5 us / 1,135 | **1.53x** | **1.42x** | 1.00x | **1.53x** |
+| SHA3-256 (1KB) | KB/s | **832.5 us / 1,201** | 832.8 us / 1,201 | 2.486 ms / 402 | 2.486 ms / 402 | 1.066 ms / 938 | **2.99x** | **1.28x** | 1.00x | **2.99x** |
+| HMAC-SHA256 (1KB) | KB/s | 357.1 us / 2,800 | **24.59 us / 40,662** | 682.9 us / 1,464 | 100.1 us / 9,985 | 428.5 us / 2,334 | **1.91x** | **1.20x** | **14.52x** | **4.07x** |
+| CTR-DRBG (32B) | KB/s | 53.64 us / 583 | **12.90 us / 2,422** | 65.47 us / 477 | 18.88 us / 1,655 | 87.44 us / 357 | **1.22x** | **1.63x** | **4.16x** | **1.46x** |
+
+## Public Key & Post-Quantum Cryptography
+
+STM32F439 has no PKA peripheral, so all asymmetric and post-quantum primitives run on Cortex-M4F software across all libraries.
+
+<BenchmarkChart
+  title="Public Key & Post-Quantum Latency on STM32F439ZI (ms — Lower is Better)"
+  subtitle="180 MHz Cortex-M4F Thumb-2 / UMAAL / DSP software builds"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'libA', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: 'ECC P-256 keygen', noxSw: 4.86, libA: 42.23, libB: 8.44 },
+    { name: 'ECDH P-256', noxSw: 9.23, libA: 116.31, libB: 9.85 },
+    { name: 'ECDSA P-256 sign', noxSw: 6.70, libA: 53.96, libB: 9.97 },
+    { name: 'ECDSA P-256 verify', noxSw: 9.91, libA: 180.98, libB: 10.67 },
+    { name: 'ECDH P-384', noxSw: 30.14, libA: 243.90, libB: 77.69 },
+    { name: 'ECDSA P-384 sign', noxSw: 18.93, libA: 106.14, libB: 40.87 },
+    { name: 'ECDSA P-384 verify', noxSw: 30.36, libA: 372.94, libB: 85.18 },
+    { name: 'X25519', noxSw: 5.19, libA: 96.97, libB: 11.71 },
+    { name: 'Ed25519 sign', noxSw: 3.95, libA: null, libB: 4.84 },
+    { name: 'Ed25519 verify', noxSw: 5.86, libA: null, libB: 11.76 },
+    { name: 'RSA-2048 sign', noxSw: 155.57, libA: 554.22, libB: 184.13 },
+    { name: 'RSA-2048 verify', noxSw: 3.71, libA: 12.42, libB: 5.10 },
+    { name: 'ML-KEM-768 keygen', noxSw: 5.57, libA: null, libB: 6.45 },
+    { name: 'ML-KEM-768 decaps', noxSw: 7.11, libA: null, libB: 8.79 },
+    { name: 'ML-DSA-65 verify', noxSw: 21.83, libA: null, libB: 31.02 },
+  ]}
+/>
+
+| Metric | Unit | NoxTLS-SW | NoxTLS-HW | Library A (SW) | Library A (HW ALT) | Library B (SW ASM) | Nox-SW / Lib A SW | Nox-SW / Lib B |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| ECC P-256 keygen | ops/s | **4.861 ms / 205.7** | 4.939 ms / 202.5 | 42.23 ms / 23.7 | 41.81 ms / 23.9 | 8.442 ms / 118.5 | **8.69x** | **1.74x** |
+| ECDH P-256 | ops/s | 9.234 ms / 108.3 | **9.188 ms / 108.8** | 116.31 ms / 8.6 | 115.82 ms / 8.6 | 9.851 ms / 101.5 | **12.60x** | **1.07x** |
+| ECDSA P-256 sign | ops/s | **6.702 ms / 149.2** | 6.798 ms / 147.1 | 53.96 ms / 18.5 | 53.71 ms / 18.6 | 9.966 ms / 100.4 | **8.05x** | **1.49x** |
+| ECDSA P-256 verify | ops/s | 9.908 ms / 100.9 | **9.867 ms / 101.4** | 180.98 ms / 5.5 | 180.30 ms / 5.5 | 10.67 ms / 93.8 | **18.27x** | **1.08x** |
+| ECDH P-384 | ops/s | 30.14 ms / 33.2 | **30.10 ms / 33.2** | 243.90 ms / 4.1 | 243.68 ms / 4.1 | 77.69 ms / 12.9 | **8.09x** | **2.58x** |
+| ECDSA P-384 sign | ops/s | 18.93 ms / 52.8 | **18.75 ms / 53.3** | 106.14 ms / 9.4 | 105.86 ms / 9.4 | 40.87 ms / 24.5 | **5.61x** | **2.16x** |
+| ECDSA P-384 verify | ops/s | 30.36 ms / 32.9 | **30.27 ms / 33.0** | 372.94 ms / 2.7 | 372.99 ms / 2.7 | 85.18 ms / 11.7 | **12.28x** | **2.81x** |
+| X25519 | ops/s | **5.190 ms / 192.7** | **5.190 ms / 192.7** | 96.97 ms / 10.3 | 96.70 ms / 10.3 | 11.71 ms / 85.4 | **18.68x** | **2.26x** |
+| Ed25519 sign | ops/s | **3.954 ms / 252.9** | 3.959 ms / 252.6 | N/A | N/A | 4.835 ms / 206.8 | - | **1.22x** |
+| Ed25519 verify | ops/s | **5.859 ms / 170.7** | 5.860 ms / 170.6 | N/A | N/A | 11.76 ms / 85.0 | - | **2.01x** |
+| RSA-2048 sign | ops/s | 155.57 ms / 6.43 | **154.98 ms / 6.45** | 554.22 ms / 1.80 | 562.75 ms / 1.78 | 184.13 ms / 5.43 | **3.56x** | **1.18x** |
+| RSA-2048 verify | ops/s | **3.708 ms / 269.7** | **3.708 ms / 269.7** | 12.42 ms / 80.6 | 12.89 ms / 77.6 | 5.098 ms / 196.2 | **3.35x** | **1.37x** |
+| ML-KEM-768 keygen | ops/s | 5.567 ms / 179.6 | **5.497 ms / 181.9** | N/A | N/A | 6.448 ms / 155.1 | - | **1.16x** |
+| ML-KEM-768 encaps | ops/s | 5.787 ms / 172.8 | **5.745 ms / 174.1** | N/A | N/A | 7.219 ms / 138.5 | - | **1.25x** |
+| ML-KEM-768 decaps | ops/s | 7.107 ms / 140.7 | **7.106 ms / 140.7** | N/A | N/A | 8.791 ms / 113.8 | - | **1.24x** |
+| ML-DSA-65 sign* | ops/s | **40.56 ms / 24.7** | 46.84 ms / 21.4 | N/A | N/A | 55.45 ms / 18.0 | - | **1.37x** |
+| ML-DSA-65 verify | ops/s | **21.83 ms / 45.8** | 21.84 ms / 45.8 | N/A | N/A | 31.02 ms / 32.2 | - | **1.42x** |
+
+*\*Stochastic FIPS 204 rejection-sampling variance accounts for the 40.56 ms vs 46.84 ms difference between identical pure-SW ML-DSA-65 code in SW and HW runs (both beat `Library B (SW ASM)` 55.45 ms).*
+
+## Real-World Application Scenarios (512 KB Firmware Verify, TLS 1.3 & 64 KB OTA)
+
+End-to-end workloads measured directly on `NUCLEO-F439ZI` (`TIM2` @ 180 MHz, Flash-resident 4 KB chunk streamed `128×` = 512 KB, `VALIDATION|PASS` across all 5 builds - see [Real-World Scenarios](./real-world.mdx)):
+
+<BenchmarkChart
+  title="STM32F439ZI Real-World Latency: 512 KB Secure Boot, TLS 1.3 & 64 KB OTA (ms)"
+  subtitle="180 MHz Cortex-M4F + CRYP/HASH silicon vs Library A (HW ALT / SW) and Library B (SW ASM)"
+  unit="ms"
+  higherIsBetter={false}
+  defaultScale="row"
+  decimals={2}
+  series={[
+    { key: 'noxHw', label: 'NoxTLS-HW' },
+    { key: 'libAHw', label: 'Library A (HW ALT)' },
+    { key: 'noxSw', label: 'NoxTLS-SW' },
+    { key: 'libASw', label: 'Library A (SW)' },
+    { key: 'libB', label: 'Library B (SW ASM)' },
+  ]}
+  data={[
+    { name: '512 KB ECDSA P-256', noxHw: 21.05, libAHw: 189.31, noxSw: 141.30, libASw: 438.20, libB: 158.17 },
+    { name: '512 KB RSA-2048', noxHw: 14.82, libAHw: 21.74, noxSw: 135.16, libASw: 269.42, libB: 152.55 },
+    { name: '512 KB Ed25519', noxHw: 284.30, libAHw: null, noxSw: 285.88, libASw: null, libB: 410.02 },
+    { name: '512 KB ML-DSA-65', noxHw: 297.47, libAHw: null, noxSw: 299.05, libASw: null, libB: 429.06 },
+    { name: 'TLS 1.3 mTLS (P-256)', noxHw: 40.36, libAHw: 575.89, noxSw: 42.51, libASw: 580.88, libB: 51.73 },
+    { name: 'TLS 1.3 Hybrid PQ', noxHw: 30.69, libAHw: null, noxSw: 30.85, libASw: null, libB: 53.25 },
+    { name: '64 KB OTA AES-GCM*', noxHw: 33.64, libAHw: 41.97, noxSw: 47.25, libASw: 71.56, libB: 76.33 },
+    { name: '64 KB OTA ChaCha20', noxHw: 9.47, libAHw: 19.84, noxSw: 9.51, libASw: 19.83, libB: 16.93 },
+  ]}
+  note="*13-byte TLS AAD is not 16-byte aligned, so STM32F4 CRYP GCM routes through HW AES-CTR + SW GHASH (still 1.25x faster than Library A HW ALT and 2.27x faster than Library B)."
+/>
+
+| Scenario | NoxTLS-SW | **NoxTLS-HW** | Library A (SW) | Library A (HW ALT) | Library B (SW ASM) | Nox-HW / Lib A HW | Nox-HW / Lib B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **512 KB ECDSA P-256** (`hash + ver`) | 141.30 ms (`131.5 + 9.8`) | **21.05 ms** (`11.1 + 9.9`) | 438.20 ms (`257.0 + 181.2`) | 189.31 ms (`8.8 + 180.5`) | 158.17 ms (`147.5 + 10.7`) | **8.99x** | **7.51x** |
+| **512 KB RSA-2048** (`hash + ver`) | 135.16 ms (`131.5 + 3.7`) | **14.82 ms** (`11.1 + 3.7`) | 269.42 ms (`257.0 + 12.4`) | 21.74 ms (`8.8 + 12.9`) | 152.55 ms (`147.5 + 5.1`) | **1.47x** | **10.30x** |
+| **512 KB Ed25519** (`hash + ver`) | 285.88 ms (`280.1 + 5.8`) | **284.30 ms** (`278.5 + 5.8`) | N/A | N/A | 410.02 ms (`398.1 + 11.9`) | - | **1.44x** |
+| **512 KB ML-DSA-65** (`hash + ver`) | 299.05 ms (`280.1 + 18.9`) | **297.47 ms** (`278.5 + 18.9`) | N/A | N/A | 429.06 ms (`398.1 + 31.0`) | - | **1.44x** |
+| **TLS 1.3 mTLS (P-256)** | 42.51 ms | **40.36 ms** | 580.88 ms | 575.89 ms | 51.73 ms | **14.27x** | **1.28x** |
+| **TLS 1.3 Hybrid PQ** | 30.85 ms | **30.69 ms** | N/A | N/A | 53.25 ms | - | **1.74x** |
+| **64 KB OTA AES-128-GCM*** | 47.25 ms (`1,354 KB/s`) | **33.64 ms** (`1,903 KB/s`) | 71.56 ms (`894 KB/s`) | 41.97 ms (`1,525 KB/s`) | 76.33 ms (`839 KB/s`) | **1.25x** | **2.27x** |
+| **64 KB OTA ChaCha20** | 9.51 ms (`6,731 KB/s`) | **9.47 ms** (`6,760 KB/s`) | 19.83 ms (`3,228 KB/s`) | 19.84 ms (`3,226 KB/s`) | 16.93 ms (`3,780 KB/s`) | **2.10x** | **1.79x** |
+
+## Engineering Notes & Disclosures
+
+- **CRYP + HASH Architecture (`NoxTLS-HW` vs `Library A (HW ALT)` on identical silicon):** 2-block FIFO pipelining, hardware `DATATYPE_8B` byte-swapping, a leaf 16B ECB fast path, native `HASH_CR.MODE=1` HMAC, and fused single-shot HW CTR-DRBG deliver **20.59×** on `AES-128-GCM`, **7.12×** on `AES-128-CMAC`, **6.51×** on `AES-128-CCM`, **4.07×** on `HMAC-SHA256`, **1.72×** on `SHA-256 64B`, **1.47×** on `AES-128-CTR 1KB` (`47.6 MB/s`), **1.46×** on `CTR-DRBG 32B` (`12.90 us`), **1.45×** on `AES-128-CBC 1KB` (`48.4 MB/s`), **1.15×** on `AES-128-ECB 16B` (`1.22 us`), and **1.03×** on `SHA-256 1KB` (`39.1 MB/s`).
+- **HW vs SW Speedups:** Enabling CRYP + HASH accelerates `AES-128-GCM` (**23.35×**), `AES-128-CBC` (**15.82×**), `AES-128-CTR` (**15.80×**), `AES-128-CMAC` (**15.49×**), `HMAC-SHA256` (**14.52×**), `AES-128-CCM` (**12.98×**), `SHA-256 1KB` (**11.06×**), `AES-128-ECB 16B` (**7.79×**), `SHA-256 64B` (**5.62×**), and `CTR-DRBG 32B` (**4.16×**) over `NoxTLS-SW`.
+- **Asymmetric & PQC Scope:** Because STM32F439 has no PKA peripheral, ECC, X25519, Ed25519, RSA-2048, ML-KEM-768, and ML-DSA-65 run in Cortex-M4F software across all libraries.

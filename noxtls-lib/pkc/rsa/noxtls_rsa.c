@@ -32,11 +32,15 @@
 #include "pkc/noxtls_pkc_rng.h"
 #include "noxtls_rsa.h"
 #include "noxtls_bignum.h"
+#include "noxtls_bn_platform.h"
 #include "mdigest/md5/noxtls_md5.h"
 #include "mdigest/sha1/noxtls_sha1.h"
 #include "mdigest/sha256/noxtls_sha256.h"
 #include "mdigest/sha512/noxtls_sha512.h"
 #include "noxtls_ct.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 
 #if NOXTLS_FEATURE_RSA
 
@@ -45,6 +49,7 @@
 #define RSA_PKCS1_PAD_RETRY_MAX 16U
 
 /**
+ * @internal
  * @brief Generate random bytes from the shared PKC DRBG (NOXTLS_PKC_RNG_SLOT_RSA).
  *
  * Same fail-closed semantics as the former module-private DRBG: on failure the output is
@@ -68,13 +73,15 @@ static noxtls_return_t rsa_random_bytes(uint8_t *buf, uint32_t len)
 
 
 /**
+ * @internal
  * @brief Divide big-endian number by small divisor (base-256), returning quotient and remainder.
- * 
+ *
  * @param quotient Quotient output big integer
  * @param remainder Remainder output big integer
  * @param num Number to divide
  * @param num_len Length of the number to divide
  * @param divisor Divisor
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t rsa_div_mod_small(uint8_t *quotient,
@@ -101,8 +108,9 @@ static noxtls_return_t rsa_div_mod_small(uint8_t *quotient,
 }
 
 /**
+ * @internal
  * @brief Compute num mod small divisor (divisor <= 65535).
- * 
+ *
  * @param num Number to mod
  * @param num_len Length of the number to mod
  * @param divisor Divisor
@@ -120,8 +128,9 @@ static uint32_t rsa_mod_small(const uint8_t *num, uint32_t num_len, uint32_t div
 }
 
 /**
+ * @internal
  * @brief Multiply big-endian number by small multiplier.
- * 
+ *
  * @param out Output big integer
  * @param in Input big integer
  * @param in_len Length of the input big integer
@@ -143,8 +152,9 @@ static void rsa_mul_small(uint8_t *out,
 }
 
 /**
+ * @internal
  * @brief Add small value to big-endian number in-place.
- * 
+ *
  * @param inout Input/output big integer
  * @param len Length of the input/output big integer
  * @param addend Addend
@@ -162,8 +172,9 @@ static void rsa_add_small(uint8_t *inout, uint32_t len, uint32_t addend)
 }
 
 /**
+ * @internal
  * @brief Modular inverse for small odd a modulo large (possibly even) modulus.
- * 
+ *
  * @param result Result big integer
  * @param mod Modulus big integer
  * @param mod_len Length of the modulus big integer
@@ -249,6 +260,7 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations);
 
 #if NOXTLS_DEBUG_PRINTF_ENABLED
 /**
+ * @internal
  * @brief Test Miller-Rabin with known primes
  *
  * Diagnostic only: the results are reported through noxtls_debug_printf and do not affect
@@ -284,8 +296,9 @@ static void test_miller_rabin_known_primes(void)
 #endif /* NOXTLS_DEBUG_PRINTF_ENABLED */
 
 /**
+ * @internal
  * @brief Miller-Rabin primality test
- * 
+ *
  * @param n Number to test
  * @param len Length of the number to test
  * @param iterations Number of iterations
@@ -401,8 +414,12 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
         NOXTLS_SECURE_FREE(a, (size_t)len);
         NOXTLS_SECURE_FREE(x, (size_t)len);
         NOXTLS_SECURE_FREE(temp, (size_t)len * 2U);
-        if(two != NULL) { NOXTLS_SECURE_FREE(two, (size_t)len); }
-        if(n_minus_3 != NULL) { NOXTLS_SECURE_FREE(n_minus_3, (size_t)len); }
+        if(two != NULL) {
+            NOXTLS_SECURE_FREE(two, (size_t)len);
+        }
+        if(n_minus_3 != NULL) {
+            NOXTLS_SECURE_FREE(n_minus_3, (size_t)len);
+        }
         return -1;
     }
     (void)noxtls_bn_zero(two, len);
@@ -461,8 +478,11 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
         /* Check if x^(2^j) == n - 1U for some j in [1, r-1] */
         int32_t composite = 1;
         for(j = 0U; (j < (r - 1U)) && (bn_failed == 0); j += 1U) {
-            if((noxtls_bn_mul(temp, x, len, x, len) != NOXTLS_RETURN_SUCCESS) ||
-               (noxtls_bn_mod(x, temp, len * 2U, n, len) != NOXTLS_RETURN_SUCCESS)) {
+            noxtls_return_t sq_rc = noxtls_bn_mul(temp, x, len, x, len);
+            if(sq_rc == NOXTLS_RETURN_SUCCESS) {
+                sq_rc = noxtls_bn_mod(x, temp, len * 2U, n, len);
+            }
+            if(sq_rc != NOXTLS_RETURN_SUCCESS) {
                 bn_failed = 1;
                 continue;
             }
@@ -508,70 +528,97 @@ static int32_t rsa_is_prime(const uint8_t *n, uint32_t len, int32_t iterations)
     return (bn_failed != 0) ? -1 : 1;
 }
 
+/* Small odd primes table shared by rsa_quick_divisibility_test and safe-prime sieving. */
+static const uint16_t s_rsa_small_primes[] = {
+    3U, 5U, 7U, 11U, 13U, 17U, 19U, 23U, 29U, 31U,
+    37U, 41U, 43U, 47U, 53U, 59U, 61U, 67U, 71U, 73U,
+    79U, 83U, 89U, 97U, 101U, 103U, 107U, 109U, 113U, 127U,
+    131U, 137U, 139U, 149U, 151U, 157U, 163U, 167U, 173U, 179U,
+    181U, 191U, 193U, 197U, 199U, 211U, 223U, 227U, 229U, 233U,
+    239U, 241U, 251U, 257U, 263U, 269U, 271U, 277U, 281U, 283U,
+    293U, 307U, 311U, 313U, 317U, 331U, 337U, 347U, 349U, 353U,
+    359U, 367U, 373U, 379U, 383U, 389U, 397U, 401U, 409U, 419U,
+    421U, 431U, 433U, 439U, 443U, 449U, 457U, 461U, 463U, 467U,
+    479U, 487U, 491U, 499U, 503U, 509U, 521U, 523U, 541U, 547U,
+    557U, 563U, 569U, 571U, 577U, 587U, 593U, 599U, 601U, 607U,
+    613U, 617U, 619U, 631U, 641U, 643U, 647U, 653U, 659U, 661U,
+    673U, 677U, 683U, 691U, 701U, 709U, 719U, 727U, 733U, 739U,
+    743U, 751U, 757U, 761U, 769U, 773U, 787U, 797U, 809U, 811U,
+    821U, 823U, 827U, 829U, 839U, 853U, 857U, 859U, 863U, 877U,
+    881U, 883U, 887U, 907U, 911U, 919U, 929U, 937U, 941U, 947U,
+    953U, 967U, 971U, 977U, 983U, 991U, 997U,
+    1009U, 1013U, 1019U, 1021U, 1031U, 1033U, 1039U, 1049U, 1051U, 1061U,
+    1063U, 1069U, 1087U, 1091U, 1093U, 1097U, 1103U, 1109U, 1117U, 1123U,
+    1129U, 1151U, 1153U, 1163U, 1171U, 1181U, 1187U, 1193U, 1201U, 1213U,
+    1217U, 1223U, 1229U, 1231U, 1237U, 1249U, 1259U, 1277U, 1279U, 1283U,
+    1289U, 1291U, 1297U, 1301U, 1303U, 1307U, 1319U, 1321U, 1327U, 1361U,
+    1367U, 1373U, 1381U, 1399U, 1409U, 1423U, 1427U, 1429U, 1433U, 1439U,
+    1447U, 1451U, 1453U, 1459U, 1471U, 1481U, 1483U, 1487U, 1489U, 1493U,
+    1499U, 1511U, 1523U, 1531U, 1543U, 1549U, 1553U, 1559U, 1567U, 1571U,
+    1579U, 1583U, 1597U, 1601U, 1607U, 1609U, 1613U, 1619U, 1621U, 1627U,
+    1637U, 1657U, 1663U, 1667U, 1669U, 1693U, 1697U, 1699U, 1709U, 1721U,
+    1723U, 1733U, 1741U, 1747U, 1753U, 1759U, 1777U, 1783U, 1787U, 1789U,
+    1801U, 1811U, 1823U, 1831U, 1847U, 1861U, 1867U, 1871U, 1873U, 1877U,
+    1879U, 1889U, 1901U, 1907U, 1913U, 1931U, 1933U, 1949U, 1951U, 1973U,
+    1979U, 1987U, 1993U, 1997U
+};
+
 /* Quick divisibility test for small primes */
 /**
+ * @internal
  * @brief Quick divisibility test for small primes
- * 
+ *
  * @param n The n value
  * @param len The length of the n value
- * @return 1 if the number is prime, 0 otherwise
+ * @return 1 if the number is not divisible by any small prime, 0 otherwise
  */
 static int rsa_quick_divisibility_test(const uint8_t *n, uint32_t len)
 {
-    /* small primes table (Rule 8.9). */
-    /* Test divisibility by a wider set of small primes for faster rejection */
-    static const uint16_t small_primes[] = {
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31,
-        37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
-        79, 83, 89, 97, 101, 103, 107, 109, 113, 127,
-        131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
-        181, 191, 193, 197, 199, 211, 223, 227, 229, 233,
-        239, 241, 251, 257, 263, 269, 271, 277, 281, 283,
-        293, 307, 311, 313, 317, 331, 337, 347, 349, 353,
-        359, 367, 373, 379, 383, 389, 397, 401, 409, 419,
-        421, 431, 433, 439, 443, 449, 457, 461, 463, 467,
-        479, 487, 491, 499, 503, 509, 521, 523, 541, 547,
-        557, 563, 569, 571, 577, 587, 593, 599, 601, 607,
-        613, 617, 619, 631, 641, 643, 647, 653, 659, 661,
-        673, 677, 683, 691, 701, 709, 719, 727, 733, 739,
-        743, 751, 757, 761, 769, 773, 787, 797, 809, 811,
-        821, 823, 827, 829, 839, 853, 857, 859, 863, 877,
-        881, 883, 887, 907, 911, 919, 929, 937, 941, 947,
-        953, 967, 971, 977, 983, 991, 997,
-        1009, 1013, 1019, 1021, 1031, 1033, 1039, 1049, 1051, 1061,
-        1063, 1069, 1087, 1091, 1093, 1097, 1103, 1109, 1117, 1123,
-        1129, 1151, 1153, 1163, 1171, 1181, 1187, 1193, 1201, 1213,
-        1217, 1223, 1229, 1231, 1237, 1249, 1259, 1277, 1279, 1283,
-        1289, 1291, 1297, 1301, 1303, 1307, 1319, 1321, 1327, 1361,
-        1367, 1373, 1381, 1399, 1409, 1423, 1427, 1429, 1433, 1439,
-        1447, 1451, 1453, 1459, 1471, 1481, 1483, 1487, 1489, 1493,
-        1499, 1511, 1523, 1531, 1543, 1549, 1553, 1559, 1567, 1571,
-        1579, 1583, 1597, 1601, 1607, 1609, 1613, 1619, 1621, 1627,
-        1637, 1657, 1663, 1667, 1669, 1693, 1697, 1699, 1709, 1721,
-        1723, 1733, 1741, 1747, 1753, 1759, 1777, 1783, 1787, 1789,
-        1801, 1811, 1823, 1831, 1847, 1861, 1867, 1871, 1873, 1877,
-        1879, 1889, 1901, 1907, 1913, 1931, 1933, 1949, 1951, 1973,
-        1979, 1987, 1993, 1997
-    };
-
-
     uint32_t i = 0U;
     uint32_t j = 0U;
     
     /* Compute n mod each small prime using modular arithmetic */
-    for(i = 0U; i < (uint32_t)(sizeof(small_primes) / sizeof(small_primes[0])); i += 1U) {
+    for(i = 0U; i < (uint32_t)(sizeof(s_rsa_small_primes) / sizeof(s_rsa_small_primes[0])); i += 1U) {
         uint32_t mod = 0U;  /* Use uint32_t to avoid overflow */
-        uint16_t prime = (uint16_t)(small_primes[i]);
+        uint16_t prime = s_rsa_small_primes[i];
         
         /* Compute n mod prime using: (a * 256 + b) mod p = ((a mod p) * 256 + b) mod p */
         for(j = 0U; j < len; j += 1U) {
-            mod = ((mod * 256U) + n[j]) % prime;
+            mod = ((mod * 256U) + (uint32_t)n[j]) % (uint32_t)prime;
         }
         if(mod == 0U) {
             return 0;  /* Divisible by small prime, definitely composite */
         }
     }
     return 1;  /* Not divisible by small primes, might be prime */
+}
+
+/**
+ * @internal
+ * @brief Simultaneous small-prime sieve for Sophie Germain candidate q and p = 2q + 1.
+ *
+ * @param q   Candidate Sophie Germain prime (> 1997), big-endian.
+ * @param len Length of q in bytes.
+ * @return 1 if neither q nor 2q + 1 is divisible by any small prime, 0 otherwise.
+ */
+static int32_t rsa_safe_quick_divisibility_test(const uint8_t *q, uint32_t len)
+{
+    uint32_t i = 0U;
+    uint32_t j = 0U;
+    uint32_t count = (uint32_t)(sizeof(s_rsa_small_primes) / sizeof(s_rsa_small_primes[0]));
+
+    for(i = 0U; i < count; i += 1U) {
+        uint32_t mod = 0U;
+        uint32_t prime = (uint32_t)s_rsa_small_primes[i];
+
+        for(j = 0U; j < len; j += 1U) {
+            mod = ((mod * 256U) + (uint32_t)q[j]) % prime;
+        }
+        if((mod == 0U) || ((((2U * mod) + 1U) % prime) == 0U)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Prime-search wheel modulo 2310 = 2*3*5*7*11: the 480 residues coprime to 2310, stored
@@ -609,6 +656,7 @@ static const uint8_t s_rsa_wheel_gaps[RSA_WHEEL_COUNT] = {
 };
 
 /**
+ * @internal
  * @brief Align a candidate up to the next wheel residue.
  *
  * Adds the smallest delta >= 0 that makes @p prime coprime to 2310 and sets the wheel
@@ -639,6 +687,7 @@ static void rsa_wheel_align(uint8_t *prime, uint32_t len, uint32_t *wheel_idx, u
 }
 
 /**
+ * @internal
  * @brief Advance the wheel for prime generation.
  *
  * @param prime The prime value
@@ -667,6 +716,7 @@ static noxtls_return_t rsa_wheel_advance(uint8_t *prime, uint32_t len,
 }
 
 /**
+ * @internal
  * @brief Generate a prime number
  *
  * @param prime The prime value
@@ -765,8 +815,304 @@ static int rsa_generate_prime(uint8_t *prime, uint32_t len)
 }
 
 /**
+ * @internal
+ * @brief Deterministic primality check for small unsigned integers (<= 65535).
+ * @param val Val parameter.
+ * @return Computed result or status value.
+ */
+static int32_t bn_small_u32_is_prime(uint32_t val)
+{
+    uint32_t d = 3U;
+
+    if(val < 2U) {
+        return 0;
+    }
+    if((val == 2U) || (val == 3U)) {
+        return 1;
+    }
+    if((val & 1U) == 0U) {
+        return 0;
+    }
+    while(d <= (val / d)) {
+        if((val % d) == 0U) {
+            return 0;
+        }
+        d += 2U;
+    }
+    return 1;
+}
+
+/**
+ * @internal
+ * @brief Compute out = 2 * q + 1 (big-endian; out has out_len >= q_len bytes).
+ * @param out Output buffer or value.
+ * @param out_len Output length in bytes.
+ * @param q Q input.
+ * @param q_len Q len in bytes.
+ */
+static void bn_double_plus_one(uint8_t *out, uint32_t out_len, const uint8_t *q, uint32_t q_len)
+{
+    uint32_t carry = 1U;
+    uint32_t i = 0U;
+
+    noxtls_fill_u8(out, (size_t)out_len, 0U, (size_t)out_len);
+    for(i = 0U; i < q_len; i += 1U) {
+        uint32_t q_idx = q_len - 1U - i;
+        uint32_t o_idx = out_len - 1U - i;
+        uint32_t acc = (((uint32_t)q[q_idx]) << 1U) | carry;
+        out[o_idx] = (uint8_t)(acc & 0xFFU);
+        carry = (acc >> 8U) & 1U;
+    }
+    if((carry != 0U) && (out_len > q_len)) {
+        out[out_len - 1U - q_len] = (uint8_t)carry;
+    }
+}
+
+/**
+ * @brief Exported probabilistic primality test (small-prime sieve + Miller-Rabin).
+ * @param n N input.
+ * @param len Length in bytes or elements.
+ * @param rounds Rounds parameter.
+ * @return Computed result or status value.
+ */
+int32_t noxtls_bn_is_prime(const uint8_t *n, uint32_t len, int32_t rounds)
+{
+    const uint8_t *p = n;
+    uint32_t eff_len = len;
+    int32_t eff_rounds = (rounds <= 0) ? 40 : rounds;
+
+    if((n == NULL) || (len == 0U)) {
+        return -1;
+    }
+
+    while((eff_len > 0U) && (p[0] == 0U)) {
+        p = &p[1];
+        eff_len -= 1U;
+    }
+    if(eff_len == 0U) {
+        return 0;
+    }
+
+    if(eff_len <= 2U) {
+        uint32_t val = 0U;
+        uint32_t i = 0U;
+        for(i = 0U; i < eff_len; i += 1U) {
+            val = (val << 8U) | (uint32_t)p[i];
+        }
+        return bn_small_u32_is_prime(val);
+    }
+
+    if((p[eff_len - 1U] & 1U) == 0U) {
+        return 0;
+    }
+    if(rsa_quick_divisibility_test(p, eff_len) == 0) {
+        return 0;
+    }
+    return rsa_is_prime(p, eff_len, eff_rounds);
+}
+
+/**
+ * @brief Exported CSPRNG prime (and safe prime p = 2q + 1) generator.
+ * @param out Output buffer or value.
+ * @param out_len Output length in bytes.
+ * @param bits Bits parameter.
+ * @param safe Safe parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_bn_generate_prime(uint8_t *out, uint32_t out_len, uint32_t bits, int32_t safe)
+{
+    uint32_t byte_len = 0U;
+    uint8_t *p = NULL;
+    uint32_t top_bit = 0U;
+    uint8_t top_mask = 0U;
+    uint8_t msb = 0U;
+
+    if(out == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((bits < 2U) || (bits > 4096U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((safe != 0) && (bits < 3U)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+
+    byte_len = (bits + 7U) / 8U;
+    if(out_len < byte_len) {
+        return NOXTLS_RETURN_BUFFER_TOO_SMALL;
+    }
+
+    noxtls_fill_u8(out, (size_t)out_len, 0U, (size_t)out_len);
+    p = &out[out_len - byte_len];
+
+    /* Small bit lengths (<= 16 bits): deterministic exact check. */
+    if(bits <= 16U) {
+        uint8_t rnd[2] = {0U, 0U};
+        uint32_t lo = (uint32_t)1U << (bits - 1U);
+        uint32_t hi = (uint32_t)(((uint32_t)1U << bits) - 1U);
+        uint32_t span = (hi - lo) + 1U;
+        uint32_t start = 0U;
+        uint32_t step = 0U;
+
+        if(rsa_random_bytes(rnd, 2U) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        start = lo + ((((uint32_t)rnd[0] << 8U) | (uint32_t)rnd[1]) % span);
+        for(step = 0U; step < span; step += 1U) {
+            uint32_t cand = lo + ((start - lo + step) % span);
+            if(bn_small_u32_is_prime(cand) != 0) {
+                if((safe == 0) || (bn_small_u32_is_prime((cand - 1U) / 2U) != 0)) {
+                    if(byte_len == 1U) {
+                        p[0] = (uint8_t)(cand & 0xFFU);
+                    } else {
+                        p[0] = (uint8_t)((cand >> 8U) & 0xFFU);
+                        p[1] = (uint8_t)(cand & 0xFFU);
+                    }
+                    return NOXTLS_RETURN_SUCCESS;
+                }
+            }
+        }
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    top_bit = (bits - 1U) % 8U;
+    top_mask = (uint8_t)((1U << (top_bit + 1U)) - 1U);
+    msb = (uint8_t)(1U << top_bit);
+
+    if(safe == 0) {
+        uint32_t attempts = 0U;
+        uint32_t max_attempts = (uint32_t)NOXTLS_RSA_MAX_PRIME_ATTEMPTS;
+
+        if(rsa_random_bytes(p, byte_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        p[0] = (uint8_t)((p[0] & top_mask) | msb);
+        p[byte_len - 1U] |= 1U;
+
+        while(attempts < max_attempts) {
+            attempts += 1U;
+            if(rsa_quick_divisibility_test(p, byte_len) != 0) {
+                int32_t mr = rsa_is_prime(p, byte_len, 40);
+                if(mr < 0) {
+                    noxtls_secure_zero(out, (size_t)out_len);
+                    return NOXTLS_RETURN_FAILED;
+                }
+                if(mr > 0) {
+                    return NOXTLS_RETURN_SUCCESS;
+                }
+            }
+            rsa_add_small(p, byte_len, 2U);
+            if(((p[0] & (uint8_t)(~top_mask)) != 0U) || ((p[0] & msb) == 0U)) {
+                if(rsa_random_bytes(p, byte_len) != NOXTLS_RETURN_SUCCESS) {
+                    noxtls_secure_zero(out, (size_t)out_len);
+                    return NOXTLS_RETURN_FAILED;
+                }
+                p[0] = (uint8_t)((p[0] & top_mask) | msb);
+                p[byte_len - 1U] |= 1U;
+            }
+        }
+        noxtls_secure_zero(out, (size_t)out_len);
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    /* Safe prime generation: find Sophie Germain prime q of (bits - 1) bits with p = 2q + 1 prime. */
+    {
+        uint32_t q_bits = bits - 1U;
+        uint32_t q_len = (q_bits + 7U) / 8U;
+        uint32_t q_top_bit = (q_bits - 1U) % 8U;
+        uint8_t q_top_mask = (uint8_t)((1U << (q_top_bit + 1U)) - 1U);
+        uint8_t q_msb = (uint8_t)(1U << q_top_bit);
+        uint8_t *q = (uint8_t *)NOXTLS_CALLOC((size_t)q_len, 1U);
+        uint32_t attempts = 0U;
+        uint32_t max_attempts = (uint32_t)NOXTLS_RSA_MAX_PRIME_ATTEMPTS * 8U;
+
+        if(q == NULL) {
+            return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+        }
+
+        if(rsa_random_bytes(q, q_len) != NOXTLS_RETURN_SUCCESS) {
+            NOXTLS_SECURE_FREE(q, (size_t)q_len);
+            return NOXTLS_RETURN_FAILED;
+        }
+        q[0] = (uint8_t)((q[0] & q_top_mask) | q_msb);
+        q[q_len - 1U] |= 1U;
+        {
+            uint32_t r3 = rsa_mod_small(q, q_len, 3U);
+            if(r3 == 0U) {
+                rsa_add_small(q, q_len, 2U);
+            } else if(r3 == 1U) {
+                rsa_add_small(q, q_len, 4U);
+            } else {
+                /* q == 2 mod 3 already */
+            }
+        }
+
+        while(attempts < max_attempts) {
+            attempts += 1U;
+            if(((q[0] & (uint8_t)(~q_top_mask)) != 0U) || ((q[0] & q_msb) == 0U)) {
+                if(rsa_random_bytes(q, q_len) != NOXTLS_RETURN_SUCCESS) {
+                    NOXTLS_SECURE_FREE(q, (size_t)q_len);
+                    noxtls_secure_zero(out, (size_t)out_len);
+                    return NOXTLS_RETURN_FAILED;
+                }
+                q[0] = (uint8_t)((q[0] & q_top_mask) | q_msb);
+                q[q_len - 1U] |= 1U;
+                {
+                    uint32_t r3 = rsa_mod_small(q, q_len, 3U);
+                    if(r3 == 0U) {
+                        rsa_add_small(q, q_len, 2U);
+                    } else if(r3 == 1U) {
+                        rsa_add_small(q, q_len, 4U);
+                    } else {
+                        /* q == 2 mod 3 already */
+                    }
+                }
+                continue;
+            }
+
+            if(rsa_safe_quick_divisibility_test(q, q_len) != 0) {
+                int32_t q_pre = rsa_is_prime(q, q_len, 4);
+                if(q_pre < 0) {
+                    NOXTLS_SECURE_FREE(q, (size_t)q_len);
+                    noxtls_secure_zero(out, (size_t)out_len);
+                    return NOXTLS_RETURN_FAILED;
+                }
+                if(q_pre > 0) {
+                    int32_t p_ok = 0;
+                    bn_double_plus_one(p, byte_len, q, q_len);
+                    p_ok = rsa_is_prime(p, byte_len, 40);
+                    if(p_ok < 0) {
+                        NOXTLS_SECURE_FREE(q, (size_t)q_len);
+                        noxtls_secure_zero(out, (size_t)out_len);
+                        return NOXTLS_RETURN_FAILED;
+                    }
+                    if(p_ok > 0) {
+                        int32_t q_ok = rsa_is_prime(q, q_len, 40);
+                        if(q_ok < 0) {
+                            NOXTLS_SECURE_FREE(q, (size_t)q_len);
+                            noxtls_secure_zero(out, (size_t)out_len);
+                            return NOXTLS_RETURN_FAILED;
+                        }
+                        if(q_ok > 0) {
+                            NOXTLS_SECURE_FREE(q, (size_t)q_len);
+                            return NOXTLS_RETURN_SUCCESS;
+                        }
+                    }
+                }
+            }
+            rsa_add_small(q, q_len, 6U);
+        }
+
+        NOXTLS_SECURE_FREE(q, (size_t)q_len);
+        noxtls_secure_zero(out, (size_t)out_len);
+        return NOXTLS_RETURN_FAILED;
+    }
+}
+
+/**
+ * @internal
  * @brief PKCS#1 v1.5 Encryption Padding
- * 
+ *
  * @param padded The padded value
  * @param padded_len The length of the padded value
  * @param data The data value
@@ -811,13 +1157,16 @@ static noxtls_return_t rsa_pkcs1_v15_encrypt_pad(uint8_t *padded, uint32_t padde
 
 /* PKCS#1 v1.5 Signature Padding */
 /**
+ * @internal
  * @brief PKCS#1 v1.5 Signature Padding
- * 
+ *
  * @param padded The padded value
  * @param padded_len The length of the padded value
  * @param hash The hash value
  * @param hash_len The length of the hash value
  * @param hash_algo The hash algorithm value
+ * @param omit_null_params Omit null params parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t rsa_pkcs1_v15_encode_digest(uint8_t *padded, uint32_t padded_len, const uint8_t *hash, uint32_t hash_len,
@@ -958,58 +1307,146 @@ typedef struct
 } rsa_digest_in_t;
 
 #if NOXTLS_FEATURE_MD5
+/**
+ * @internal
+ * @brief RSA hash run MD5.
+ * @param hash Hash digest buffer.
+ * @param in Input buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 RSA_NOINLINE static noxtls_return_t rsa_hash_run_md5(uint8_t *hash, const rsa_digest_in_t *in)
 {
     noxtls_sha_ctx_t ctx;
-    if(noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_md5_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_md5_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_md5_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if(noxtls_md5_init(&ctx) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_md5_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(in->l2 != 0U) {
+        if(noxtls_md5_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_md5_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(noxtls_md5_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_MD5 */
 
 #if NOXTLS_FEATURE_SHA1
+/**
+ * @internal
+ * @brief RSA hash run SHA-1.
+ * @param hash Hash digest buffer.
+ * @param in Input buffer or value.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha1(uint8_t *hash, const rsa_digest_in_t *in, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if(noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha1_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha1_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha1_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if(noxtls_sha1_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_sha1_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(in->l2 != 0U) {
+        if(noxtls_sha1_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha1_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(noxtls_sha1_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA1 */
 
 #if (NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256)
+/**
+ * @internal
+ * @brief RSA hash run SHA-256.
+ * @param hash Hash digest buffer.
+ * @param in Input buffer or value.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha256(uint8_t *hash, const rsa_digest_in_t *in, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha_ctx_t ctx;
-    if(noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha256_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha256_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha256_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if(noxtls_sha256_init(&ctx, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_sha256_update(&ctx, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(in->l2 != 0U) {
+        if(noxtls_sha256_update(&ctx, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha256_update(&ctx, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(noxtls_sha256_finish(&ctx, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA224 || NOXTLS_FEATURE_SHA256 */
 
 #if (NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512)
+/**
+ * @internal
+ * @brief RSA hash run SHA-512.
+ * @param hash Hash digest buffer.
+ * @param in Input buffer or value.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 RSA_NOINLINE static noxtls_return_t rsa_hash_run_sha512(uint8_t *hash, const rsa_digest_in_t *in, noxtls_hash_algos_t hash_algo)
 {
     noxtls_sha512_ctx_t ctx512;
-    if(noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha512_update(&ctx512, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
-    if((in->l2 != 0U) && (noxtls_sha512_update(&ctx512, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if((in->l3 != 0U) && (noxtls_sha512_update(&ctx512, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS)) { return NOXTLS_RETURN_FAILED; }
-    if(noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if(noxtls_sha512_init(&ctx512, hash_algo) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(noxtls_sha512_update(&ctx512, in->p1, in->l1) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if(in->l2 != 0U) {
+        if(noxtls_sha512_update(&ctx512, in->p2, in->l2) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(in->l3 != 0U) {
+        if(noxtls_sha512_update(&ctx512, in->p3, in->l3) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
+    }
+    if(noxtls_sha512_finish(&ctx512, hash) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_FAILED;
+    }
     return NOXTLS_RETURN_SUCCESS;
 }
 #endif /* NOXTLS_FEATURE_SHA384 || NOXTLS_FEATURE_SHA512 */
 
 /**
+ * @internal
  * @brief hash = H(in->p1 || in->p2 || in->p3) for the given algorithm.
  *
  * @param[out] hash      Digest output (at least 64 bytes).
@@ -1030,7 +1467,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_MD5:
 #if NOXTLS_FEATURE_MD5
             rc = rsa_hash_run_md5(hash, in);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 16U;
             break;
 #else
@@ -1039,7 +1478,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_SHA1:
 #if NOXTLS_FEATURE_SHA1
             rc = rsa_hash_run_sha1(hash, in, hash_algo);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 20U;
             break;
 #else
@@ -1048,7 +1489,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_SHA_224:
 #if NOXTLS_FEATURE_SHA224
             rc = rsa_hash_run_sha256(hash, in, hash_algo);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 28U;
             break;
 #else
@@ -1057,7 +1500,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_SHA_256:
 #if NOXTLS_FEATURE_SHA256
             rc = rsa_hash_run_sha256(hash, in, hash_algo);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 32U;
             break;
 #else
@@ -1066,7 +1511,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_SHA_384:
 #if NOXTLS_FEATURE_SHA384
             rc = rsa_hash_run_sha512(hash, in, hash_algo);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 48U;
             break;
 #else
@@ -1075,7 +1522,9 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
         case (uint32_t)NOXTLS_HASH_SHA_512:
 #if NOXTLS_FEATURE_SHA512
             rc = rsa_hash_run_sha512(hash, in, hash_algo);
-            if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+            if(rc != NOXTLS_RETURN_SUCCESS) {
+                return rc;
+            }
             *hash_len = 64U;
             break;
 #else
@@ -1098,6 +1547,7 @@ static noxtls_return_t rsa_digest(uint8_t *hash, uint32_t *hash_len, const rsa_d
 }
 
 /**
+ * @internal
  * @brief Hash noxtls_message
  *
  * @param hash The hash value
@@ -1123,7 +1573,7 @@ static noxtls_return_t rsa_hash_message(uint8_t *hash, uint32_t *hash_len, const
 
 /**
  * @brief Initialize RSA key structure
- * 
+ *
  * @param key The key value
  * @param key_size The key size value
  * @return The return value
@@ -1171,6 +1621,7 @@ noxtls_return_t noxtls_rsa_key_init(rsa_key_t *key, rsa_key_size_t key_size)
 }
 
 /**
+ * @internal
  * @brief Validate RSA public parameters before any exponentiation.
  *
  * Rejects an even modulus (never a valid RSA modulus; it would also leave the Montgomery
@@ -1274,11 +1725,14 @@ noxtls_return_t noxtls_rsa_key_init_public(rsa_key_t *key, rsa_key_size_t key_si
 }
 
 /**
+ * @internal
  * @brief Length of the public exponent buffer of @p key.
  *
  * Keys initialized by noxtls_rsa_key_init() have a key_bytes-long, right-aligned e;
  * noxtls_rsa_key_init_public() stores only the significant bytes. A key assembled by
  * hand (e_len == 0) is treated as the legacy key_bytes layout.
+ * @param key Cryptographic key structure.
+ * @return Computed result or status value.
  */
 static uint32_t rsa_e_len(const rsa_key_t *key)
 {
@@ -1286,7 +1740,9 @@ static uint32_t rsa_e_len(const rsa_key_t *key)
 }
 
 /**
+ * @internal
  * @brief Check that @p key carries the public components (n, e) and a usable size.
+ * @param key Cryptographic key structure.
  * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL (missing buffer) or
  *         NOXTLS_RETURN_INVALID_PARAM (size out of range, even n, or an e rejected by
  *         rsa_check_public_params()).
@@ -1308,7 +1764,9 @@ static noxtls_return_t rsa_check_public_key(const rsa_key_t *key)
 }
 
 /**
+ * @internal
  * @brief Check that @p key can be used for a private-key operation (n, e and d present).
+ * @param key Cryptographic key structure.
  * @return NOXTLS_RETURN_SUCCESS, or NOXTLS_RETURN_INVALID_PARAM for a public-only key.
  */
 static noxtls_return_t rsa_check_private_key(const rsa_key_t *key)
@@ -1325,7 +1783,7 @@ static noxtls_return_t rsa_check_private_key(const rsa_key_t *key)
 
 /**
  * @brief Generate RSA key pair
- * 
+ *
  * @param key The key value
  * @param key_size The key size value
  * @return The return value
@@ -1388,8 +1846,8 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
                     for(di = 0U; di < 12U; di += 1U) {
                         top_hi |= (uint32_t)temp[di];
                     }
-                    top_hi |= (uint32_t)(temp[12] & 0xE0U);
-                    low_nz |= (uint32_t)(temp[12] & 0x0FU);
+                    top_hi |= ((uint32_t)temp[12] & 0xE0U);
+                    low_nz |= ((uint32_t)temp[12] & 0x0FU);
                     for(di = 13U; di < prime_len; di += 1U) {
                         low_nz |= (uint32_t)temp[di];
                     }
@@ -1413,11 +1871,21 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
     }
 
     /* Compute phi(n) = (p - 1U) * (q-1) */
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_copy(p_minus_1, key->p, prime_len); }
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_sub(p_minus_1, p_minus_1, one, prime_len); }
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_copy(q_minus_1, key->q, prime_len); }
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_sub(q_minus_1, q_minus_1, one, prime_len); }
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mul(phi, p_minus_1, prime_len, q_minus_1, prime_len); }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_copy(p_minus_1, key->p, prime_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_sub(p_minus_1, p_minus_1, one, prime_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_copy(q_minus_1, key->q, prime_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_sub(q_minus_1, q_minus_1, one, prime_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mul(phi, p_minus_1, prime_len, q_minus_1, prime_len);
+    }
 
     /* Compute d = e^-1 mod phi(n) (phi is even; use small-e inverse helper) */
     if(rc == NOXTLS_RETURN_SUCCESS) {
@@ -1445,11 +1913,24 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
     }
 
     /* Compute CRT parameters (secret dividend and modulus: constant-time reduction) */
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_ct(key->dp, key->d, key->key_bytes, p_minus_1, prime_len); }
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_ct(key->dq, key->d, key->key_bytes, q_minus_1, prime_len); }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_ct(key->dp, key->d, key->key_bytes, p_minus_1, prime_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_ct(key->dq, key->d, key->key_bytes, q_minus_1, prime_len);
+    }
     /* qi = q^(p - 2U) mod p (Fermat), avoids mod_inv pitfalls */
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_sub(p_minus_1, p_minus_1, one, prime_len); } /* p_minus_1 now p - 2U */
-    if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_exp(key->qi, key->q, p_minus_1, prime_len, key->p, prime_len); }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_sub(p_minus_1, p_minus_1, one, prime_len);
+    } /* p_minus_1 now p - 2U */
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_exp(key->qi, key->q, p_minus_1, prime_len, key->p, prime_len);
+    }
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_pct_rsa(key);
+    }
+#endif
     if((rc != NOXTLS_RETURN_SUCCESS) && (key->d != NULL)) {
         /* Never hand out a key whose components were not all computed. */
         (void)noxtls_debug_printf((const uint8_t *)"ERROR: noxtls_rsa_key_generate: key generation failed\n");
@@ -1474,7 +1955,7 @@ noxtls_return_t noxtls_rsa_key_generate(rsa_key_t *key, rsa_key_size_t key_size)
 
 /**
  * @brief Free RSA key structure
- * 
+ *
  * @param key The key value
  * @return NOXTLS_RETURN_NULL if failed, NOXTLS_RETURN_SUCCESS if success
  */
@@ -1490,8 +1971,14 @@ noxtls_return_t noxtls_rsa_key_free(rsa_key_t *key)
     {
         const size_t full = (size_t)key->key_bytes;
         const size_t half = (size_t)(key->key_bytes >> 1U);
-        if(key->n != NULL) { (void)noxtls_free(key->n); key->n = NULL; }
-        if(key->e != NULL) { (void)noxtls_free(key->e); key->e = NULL; }
+        if(key->n != NULL) {
+            (void)noxtls_free(key->n);
+            key->n = NULL;
+        }
+        if(key->e != NULL) {
+            (void)noxtls_free(key->e);
+            key->e = NULL;
+        }
         NOXTLS_SECURE_FREE(key->d, full);
         NOXTLS_SECURE_FREE(key->p, half);
         NOXTLS_SECURE_FREE(key->q, half);
@@ -1507,7 +1994,7 @@ noxtls_return_t noxtls_rsa_key_free(rsa_key_t *key)
 
 /**
  * @brief RSA Encryption
- * 
+ *
  * @param key The key value
  * @param plaintext The plaintext value
  * @param plaintext_len The length of the plaintext value
@@ -1567,12 +2054,20 @@ noxtls_return_t noxtls_rsa_encrypt(const rsa_key_t *key, const uint8_t *plaintex
 }
 
 /**
+ * @internal
  * @brief out = (a * b) mod m.
  *
  * @p out may alias @p a or @p b (the product is formed in a separate buffer first).
  * The product buffer is wiped: operands may be secret (blinding factors, CRT values), and
  * m may be a secret prime, so the reduction is the constant-time noxtls_bn_mod_ct().
  *
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param a_len A len in bytes.
+ * @param b B input.
+ * @param b_len B len in bytes.
+ * @param m M input.
+ * @param m_len M len in bytes.
  * @return NOXTLS_RETURN_SUCCESS or the bignum / allocation error; @p out is zeroed on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
@@ -1581,9 +2076,18 @@ static noxtls_return_t rsa_mul_mod(uint8_t *out, const uint8_t *a, uint32_t a_le
                                    const uint8_t *m, uint32_t m_len)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
+    const noxtls_return_t hw_rc = noxtls_bn_platform_try_mod_mul(out, a, a_len, b, b_len, m, m_len);
     const size_t wide_len = (size_t)a_len + (size_t)b_len;
     noxtls_return_t rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
-    uint8_t *wide = (uint8_t*)NOXTLS_CALLOC(wide_len, 1U);
+    uint8_t *wide = NULL;
+
+    if(hw_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        if(hw_rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(out, (size_t)m_len);
+        }
+        return hw_rc;
+    }
+    wide = (uint8_t*)NOXTLS_CALLOC(wide_len, 1U);
 
     if(wide != NULL) {
         rc = noxtls_bn_mul(wide, a, a_len, b, b_len);
@@ -1599,8 +2103,14 @@ static noxtls_return_t rsa_mul_mod(uint8_t *out, const uint8_t *a, uint32_t a_le
 }
 
 /**
+ * @internal
  * @brief out = (a - b) mod m for a, b < m (big-endian, len bytes), without secret-dependent
  *        branches: the borrow of a - b selects, by mask, whether m is added back.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param b B input.
+ * @param m M input.
+ * @param len Length in bytes or elements.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static void rsa_sub_mod_ct(uint8_t *out, const uint8_t *a, const uint8_t *b,
@@ -1626,8 +2136,12 @@ static void rsa_sub_mod_ct(uint8_t *out, const uint8_t *a, const uint8_t *b,
 }
 
 /**
+ * @internal
  * @brief 1 when the len-byte value is zero, 0 otherwise; scans every byte (no early exit
  *        that would reveal the position of the first non-zero byte of a secret value).
+ * @param a A input.
+ * @param len Length in bytes or elements.
+ * @return Computed result or status value.
  */
 static uint32_t rsa_is_zero_ct(const uint8_t *a, uint32_t len)
 {
@@ -1640,10 +2154,13 @@ static uint32_t rsa_is_zero_ct(const uint8_t *a, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief 1 when @p key carries usable CRT components (p, q, dp, dq, qi present and non-zero).
  *
  * noxtls_rsa_key_init() allocates the CRT buffers zero-filled, so a key whose caller only
  * filled n, e and d is detected here and keeps using the full-exponent path.
+ * @param key Cryptographic key structure.
+ * @return Computed result or status value.
  */
 static uint32_t rsa_key_has_crt(const rsa_key_t *key)
 {
@@ -1658,6 +2175,7 @@ static uint32_t rsa_key_has_crt(const rsa_key_t *key)
 }
 
 /**
+ * @internal
  * @brief Fresh blinding pair: blind = r^e mod n and r_inv = r^-1 mod n for a random r.
  *
  * The inversion runs on r * s mod n for a second random s and r^-1 is recovered as
@@ -1668,6 +2186,7 @@ static uint32_t rsa_key_has_crt(const rsa_key_t *key)
  * @param[in]  key   RSA key (n, e).
  * @param[out] blind key_bytes buffer: r^e mod n.
  * @param[out] r_inv key_bytes buffer: r^-1 mod n.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t rsa_blinding_pair(const rsa_key_t *key, uint8_t *blind, uint8_t *r_inv)
 {
@@ -1689,13 +2208,17 @@ static noxtls_return_t rsa_blinding_pair(const rsa_key_t *key, uint8_t *blind, u
             break;
         }
         rc = noxtls_bn_mod_ct(r, blind, len, key->n, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) { break; }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
         if(rsa_random_bytes(blind, len) != NOXTLS_RETURN_SUCCESS) {
             rc = NOXTLS_RETURN_FAILED;
             break;
         }
         rc = noxtls_bn_mod_ct(s, blind, len, key->n, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) { break; }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
         if((rsa_is_zero_ct(r, len) | rsa_is_zero_ct(s, len)) != 0U) {
             rc = NOXTLS_RETURN_FAILED;
             continue;
@@ -1703,10 +2226,16 @@ static noxtls_return_t rsa_blinding_pair(const rsa_key_t *key, uint8_t *blind, u
         /* blind = r * s mod n; r_inv = (r * s)^-1 mod n. Only a non-invertible value
          * (gcd != 1, negligible probability) is retried; other errors abort. */
         rc = rsa_mul_mod(blind, r, len, s, len, key->n, len);
-        if(rc != NOXTLS_RETURN_SUCCESS) { break; }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
         rc = noxtls_bn_mod_inv(r_inv, blind, len, key->n, len);
-        if(rc == NOXTLS_RETURN_FAILED) { continue; }
-        if(rc != NOXTLS_RETURN_SUCCESS) { break; }
+        if(rc == NOXTLS_RETURN_FAILED) {
+            continue;
+        }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            break;
+        }
         /* r_inv = (r * s)^-1 * s = r^-1 mod n */
         rc = rsa_mul_mod(r_inv, r_inv, len, s, len, key->n, len);
         /* blind = r^e mod n (public exponent: table-free path; time does not depend on r) */
@@ -1725,6 +2254,7 @@ static noxtls_return_t rsa_blinding_pair(const rsa_key_t *key, uint8_t *blind, u
 }
 
 /**
+ * @internal
  * @brief In-place CRT exponentiation: xy = x^d mod n computed from p, q, dp, dq, qi (Garner).
  *
  *   m1 = x^dp mod p, m2 = x^dq mod q, h = qi * (m1 - m2) mod p, y = m2 + h * q.
@@ -1735,6 +2265,9 @@ static noxtls_return_t rsa_blinding_pair(const rsa_key_t *key, uint8_t *blind, u
  * mod p is masked. @p xy (key_bytes) holds x on entry and y on success; it is
  * also used as scratch once x has been reduced. Every intermediate is wiped. A wrong CRT
  * component yields a wrong y, which the caller's fault check rejects.
+ * @param key Cryptographic key structure.
+ * @param xy Xy parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t rsa_crt_exp(const rsa_key_t *key, uint8_t *xy)
 {
@@ -1747,11 +2280,19 @@ static noxtls_return_t rsa_crt_exp(const rsa_key_t *key, uint8_t *xy)
     if((m1 != NULL) && (m2 != NULL)) {
         /* m1 = (x mod p)^dp mod p, m2 = (x mod q)^dq mod q */
         rc = noxtls_bn_mod_ct(m1, xy, kb, key->p, pl);
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_ct(m2, xy, kb, key->q, pl); }
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_exp(m1, m1, key->dp, pl, key->p, pl); }
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_exp(m2, m2, key->dq, pl, key->q, pl); }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_bn_mod_ct(m2, xy, kb, key->q, pl);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_bn_mod_exp(m1, m1, key->dp, pl, key->p, pl);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_bn_mod_exp(m2, m2, key->dq, pl, key->q, pl);
+        }
         /* x is no longer needed: xy[0..pl) = m2 mod p (m2 < q may exceed p) */
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = noxtls_bn_mod_ct(xy, m2, pl, key->p, pl); }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = noxtls_bn_mod_ct(xy, m2, pl, key->p, pl);
+        }
         if(rc == NOXTLS_RETURN_SUCCESS) {
             /* m1 = h = (m1 - m2) * qi mod p */
             rsa_sub_mod_ct(m1, m1, xy, key->p, pl);
@@ -1763,13 +2304,23 @@ static noxtls_return_t rsa_crt_exp(const rsa_key_t *key, uint8_t *xy)
             rc = noxtls_bn_mul(&xy[kb - (2U * pl)], m1, pl, key->q, pl);
         }
         if(rc == NOXTLS_RETURN_SUCCESS) {
+            /* Split into two fixed-bound countdown loops starting from public
+             * lengths (pl, kb - pl) so compilers cannot alias a zero-initialized
+             * loop counter with the checked rc == 0 register under Valgrind. */
             uint32_t carry = 0U;
-            uint32_t i = 0U;
-            for(i = 0U; i < kb; i += 1U) {
-                uint32_t idx = kb - 1U - i;
-                uint32_t add = (i < pl) ? (uint32_t)m2[pl - 1U - i] : 0U;
-                uint32_t sum = (uint32_t)xy[idx] + add + carry;
-                xy[idx] = (uint8_t)(sum & 0xFFU);
+            uint32_t rem = pl;
+            const uint32_t hi_bytes = kb - pl;
+            while(rem > 0U) {
+                rem -= 1U;
+                uint32_t sum = (uint32_t)xy[hi_bytes + rem] + (uint32_t)m2[rem] + carry;
+                xy[hi_bytes + rem] = (uint8_t)(sum & 0xFFU);
+                carry = sum >> 8U;
+            }
+            rem = hi_bytes;
+            while(rem > 0U) {
+                rem -= 1U;
+                uint32_t sum = (uint32_t)xy[rem] + carry;
+                xy[rem] = (uint8_t)(sum & 0xFFU);
                 carry = sum >> 8U;
             }
         }
@@ -1783,6 +2334,7 @@ static noxtls_return_t rsa_crt_exp(const rsa_key_t *key, uint8_t *xy)
 }
 
 /**
+ * @internal
  * @brief Blinded RSA private-key operation with fault check: output = input^d mod n.
  *
  *   x = input * r^e mod n;  y = x^d mod n (CRT when p, q, dp, dq, qi are present, otherwise
@@ -1799,9 +2351,11 @@ static noxtls_return_t rsa_crt_exp(const rsa_key_t *key, uint8_t *xy)
  * @param[in]  input       key_bytes block, numerically < n.
  * @param[out] output      key_bytes result (must not alias @p input).
  * @param[in]  require_crt 1 to fail instead of using d when CRT components are missing.
+ * @param fault Optional fault-detection flag output.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t rsa_private_op(const rsa_key_t *key, const uint8_t *input, uint8_t *output,
-                                      uint32_t require_crt)
+                                      uint32_t require_crt, uint32_t *fault)
 {
     const uint32_t len = (uint32_t)(key->key_bytes);
     const uint32_t use_crt = rsa_key_has_crt(key);
@@ -1817,20 +2371,52 @@ static noxtls_return_t rsa_private_op(const rsa_key_t *key, const uint8_t *input
     r_inv = (uint8_t*)NOXTLS_CALLOC(len, 1U);
     if((x == NULL) || (r_inv == NULL)) {
         rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    } else if(use_crt != 0U) {
+        /* Try fused hardware CRT path with fresh DRBG blinding scalars r (in x) and s (in r_inv). */
+        if(noxtls_bn_platform_has_rsa_crt() != 0) {
+            noxtls_return_t rand_rc = rsa_random_bytes(x, len);
+            if(rand_rc == NOXTLS_RETURN_SUCCESS) {
+                rand_rc = rsa_random_bytes(r_inv, len);
+            }
+            if(rand_rc == NOXTLS_RETURN_SUCCESS) {
+                const noxtls_return_t hw_rc = noxtls_bn_platform_try_rsa_crt(
+                    output, input, len, key->n, key->e, rsa_e_len(key),
+                    key->p, key->q, key->dp, key->dq, key->qi, x, r_inv, fault);
+                if(hw_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+                    NOXTLS_SECURE_FREE(x, len);
+                    NOXTLS_SECURE_FREE(r_inv, len);
+                    if(hw_rc != NOXTLS_RETURN_SUCCESS) {
+                        noxtls_secure_zero(output, (size_t)len);
+                    }
+                    return hw_rc;
+                }
+            }
+        }
+        /* Software / fallback CRT path. */
+        rc = rsa_blinding_pair(key, x, r_inv);
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = rsa_mul_mod(x, input, len, x, len, key->n, len);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = rsa_crt_exp(key, x);
+        }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = rsa_mul_mod(output, x, len, r_inv, len, key->n, len);
+        }
     } else {
         /* x = blind = r^e, then x = input * r^e mod n */
         rc = rsa_blinding_pair(key, x, r_inv);
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = rsa_mul_mod(x, input, len, x, len, key->n, len); }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = rsa_mul_mod(x, input, len, x, len, key->n, len);
+        }
         /* x = x^d mod n = input^d * r mod n */
         if(rc == NOXTLS_RETURN_SUCCESS) {
-            if(use_crt != 0U) {
-                rc = rsa_crt_exp(key, x);
-            } else {
-                rc = noxtls_bn_mod_exp(x, x, key->d, len, key->n, len);
-            }
+            rc = noxtls_bn_mod_exp(x, x, key->d, len, key->n, len);
         }
         /* output = x * r^-1 mod n = input^d mod n */
-        if(rc == NOXTLS_RETURN_SUCCESS) { rc = rsa_mul_mod(output, x, len, r_inv, len, key->n, len); }
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            rc = rsa_mul_mod(output, x, len, r_inv, len, key->n, len);
+        }
     }
     NOXTLS_SECURE_FREE(x, len);
     NOXTLS_SECURE_FREE(r_inv, len);
@@ -1842,8 +2428,13 @@ static noxtls_return_t rsa_private_op(const rsa_key_t *key, const uint8_t *input
             rc = NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
         } else {
             rc = noxtls_bn_mod_exp_public(chk, output, key->e, rsa_e_len(key), key->n, len);
-            if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_secret_memcmp(chk, input, (size_t)len) != 0)) {
-                rc = NOXTLS_RETURN_FAILED;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_secret_memcmp(chk, input, (size_t)len) != 0) {
+                    rc = NOXTLS_RETURN_FAILED;
+                    if(fault != NULL) {
+                        *fault = 1U;
+                    }
+                }
             }
         }
         NOXTLS_SECURE_FREE(chk, len);
@@ -1855,6 +2446,69 @@ static noxtls_return_t rsa_private_op(const rsa_key_t *key, const uint8_t *input
 }
 
 /**
+ * @internal
+ * @brief Copy the last @p data_len bytes of @p block to @p plaintext without revealing
+ *        @p good or @p data_len through timing or memory access pattern.
+ *
+ * pmax = min(*plaintext_len, max_msg) bytes are always written: the message followed by zeros,
+ * or zeros when @p good is 0 or the message does not fit. The last pmax bytes of @p block are
+ * masked and then shifted left by (pmax - data_len) with a masked barrel shifter.
+ *
+ * @param[in,out] block         Decoded block (kb bytes); used as scratch.
+ * @param[in]     kb            Block length.
+ * @param[in]     max_msg       Largest message the padding scheme allows (public, <= kb).
+ * @param[in]     data_len      Message length (secret; 0 when @p good is 0).
+ * @param[in]     good          0xFFFFFFFF when the padding is valid, 0 otherwise.
+ * @param[out]    plaintext     Output buffer of *plaintext_len bytes.
+ * @param[in,out] plaintext_len In: buffer size. Out: message length on success, 0 on failure.
+ * @return NOXTLS_RETURN_SUCCESS or NOXTLS_RETURN_FAILED.
+ */
+static noxtls_return_t rsa_ct_output_tail(uint8_t *block, uint32_t kb, uint32_t max_msg,
+                                          uint32_t data_len, uint32_t good,
+                                          uint8_t *plaintext, uint32_t *plaintext_len)
+{
+    uint32_t ok = good;
+    uint32_t len = data_len;
+    uint32_t pmax = 0U;  /* public: bytes written to plaintext */
+    uint32_t shift = 0U;
+    uint32_t step = 0U;
+    uint32_t bit = 0U;
+    uint32_t i = 0U;
+    uint8_t *region = NULL;
+
+    /* Public output size: never more than the largest possible message. */
+    pmax = ((*plaintext_len) < max_msg) ? (*plaintext_len) : max_msg;
+
+    /* The message must also fit in pmax bytes. Both values are < 2^31, so bit 31 of
+     * (pmax - len) is set exactly when len > pmax. */
+    ok &= (uint32_t)0U - (uint32_t)((((pmax - len) >> 31U) & 1U) ^ 1U);
+    len &= ok;
+
+    /* The message is the last len bytes of the block; work on the last pmax bytes. */
+    region = &block[kb - pmax];
+    for(i = 0U; i < pmax; i += 1U) {
+        region[i] = (uint8_t)((uint32_t)region[i] & ok);
+    }
+    /* Shift left by pmax - len, one masked pass per bit of the shift amount. */
+    shift = (pmax - len) & ok;
+    step = 1U;
+    for(bit = 0U; step <= pmax; bit += 1U) {
+        uint8_t m = (uint8_t)(0U - ((shift >> bit) & 1U));
+        for(i = 0U; i < pmax; i += 1U) {
+            uint8_t src = ((i + step) < pmax) ? region[i + step] : 0U;
+            region[i] = (uint8_t)((src & m) | (region[i] & (uint8_t)~m));
+        }
+        step <<= 1U;
+    }
+    if(pmax > 0U) {
+        noxtls_copy_u8(plaintext, (size_t)(*plaintext_len), region, (size_t)pmax);
+    }
+    *plaintext_len = len;
+    return (ok != 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
+}
+
+/**
+ * @internal
  * @brief Constant-time PKCS#1 v1.5 type-2 unpadding (RFC 8017), shared by the decrypt APIs.
  *
  * SECURITY (NX-03, Bleichenbacher / Marvin hardening): validity, the separator position and
@@ -1883,12 +2537,7 @@ static noxtls_return_t rsa_pkcs1_v15_unpad_ct(uint8_t *decrypted, uint32_t kb,
     uint32_t found_sep;  /* all-ones once the 0x00U separator has been seen */
     uint32_t sep_index;  /* index of the separator byte */
     uint32_t data_len = 0U;
-    uint32_t pmax = 0U;  /* public: bytes written to plaintext */
-    uint32_t shift = 0U;
-    uint32_t step = 0U;
-    uint32_t bit = 0U;
     uint32_t i = 0U;
-    uint8_t *region = NULL;
 
     if(kb < 11U) {
         return NOXTLS_RETURN_FAILED;
@@ -1911,41 +2560,20 @@ static noxtls_return_t rsa_pkcs1_v15_unpad_ct(uint8_t *decrypted, uint32_t kb,
     /* At least 8 non-zero padding bytes: separator index must be >= 10. */
     good &= (uint32_t)0U - (uint32_t)((9U - sep_index) >> 31U);
 
-    /* Public output size: never more than the largest possible message. */
-    pmax = ((*plaintext_len) < (kb - 11U)) ? (*plaintext_len) : (kb - 11U);
-
-    /* data_len <= kb - 11 whenever good; the message must also fit in pmax bytes. Both values
-     * are < 2^31, so bit 31 of (pmax - data_len) is set exactly when data_len > pmax. */
+    /* data_len <= kb - 11 whenever good. */
     data_len = (kb - sep_index - 1U) & good;
-    good &= (uint32_t)0U - (uint32_t)((((pmax - data_len) >> 31U) & 1U) ^ 1U);
-    data_len &= good;
-
-    /* The message is the last data_len bytes of the block; work on the last pmax bytes. */
-    region = &decrypted[kb - pmax];
-    for(i = 0U; i < pmax; i += 1U) {
-        region[i] = (uint8_t)((uint32_t)region[i] & good);
-    }
-    /* Shift left by pmax - data_len, one masked pass per bit of the shift amount. */
-    shift = (pmax - data_len) & good;
-    step = 1U;
-    for(bit = 0U; step <= pmax; bit += 1U) {
-        uint8_t m = (uint8_t)(0U - ((shift >> bit) & 1U));
-        for(i = 0U; i < pmax; i += 1U) {
-            uint8_t src = ((i + step) < pmax) ? region[i + step] : 0U;
-            region[i] = (uint8_t)((src & m) | (region[i] & (uint8_t)~m));
-        }
-        step <<= 1U;
-    }
-    if(pmax > 0U) {
-        noxtls_copy_u8(plaintext, (size_t)(*plaintext_len), region, (size_t)pmax);
-    }
-    *plaintext_len = data_len;
-    return (good != 0U) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
+    return rsa_ct_output_tail(decrypted, kb, kb - 11U, data_len, good, plaintext, plaintext_len);
 }
 
 /**
  * @brief RSA Decryption (PKCS#1 v1.5): blinded CRT when the key has CRT components,
  *        blinded full exponent otherwise; fault-checked; constant-time unpadding.
+ * @param key Cryptographic key structure.
+ * @param ciphertext Ciphertext buffer.
+ * @param ciphertext_len Ciphertext length in bytes.
+ * @param plaintext Plaintext buffer.
+ * @param plaintext_len Plaintext length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_rsa_decrypt(const rsa_key_t *key, const uint8_t *ciphertext, uint32_t ciphertext_len, uint8_t *plaintext, uint32_t *plaintext_len)
 {
@@ -1971,7 +2599,7 @@ noxtls_return_t noxtls_rsa_decrypt(const rsa_key_t *key, const uint8_t *cipherte
     if(decrypted == NULL) {
         return NOXTLS_RETURN_FAILED;
     }
-    rc = rsa_private_op(key, ciphertext, decrypted, 0U);
+    rc = rsa_private_op(key, ciphertext, decrypted, 0U, NULL);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = rsa_pkcs1_v15_unpad_ct(decrypted, (uint32_t)key->key_bytes, plaintext, plaintext_len);
     }
@@ -1985,6 +2613,12 @@ noxtls_return_t noxtls_rsa_decrypt(const rsa_key_t *key, const uint8_t *cipherte
  * Same blinded, fault-checked private operation and constant-time unpadding as
  * noxtls_rsa_decrypt(), but fails instead of falling back to d when the key has no
  * CRT components. d is not required.
+ * @param key Cryptographic key structure.
+ * @param ciphertext Ciphertext buffer.
+ * @param ciphertext_len Ciphertext length in bytes.
+ * @param plaintext Plaintext buffer.
+ * @param plaintext_len Plaintext length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_rsa_decrypt_crt_only(const rsa_key_t *key, const uint8_t *ciphertext, uint32_t ciphertext_len, uint8_t *plaintext, uint32_t *plaintext_len)
 {
@@ -2013,7 +2647,7 @@ noxtls_return_t noxtls_rsa_decrypt_crt_only(const rsa_key_t *key, const uint8_t 
         return NOXTLS_RETURN_FAILED;
     }
     /* The decrypted block is secret (plaintext + padding): it is never logged. */
-    rc = rsa_private_op(key, ciphertext, decrypted, 1U);
+    rc = rsa_private_op(key, ciphertext, decrypted, 1U, NULL);
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = rsa_pkcs1_v15_unpad_ct(decrypted, (uint32_t)key->key_bytes, plaintext, plaintext_len);
     }
@@ -2029,8 +2663,15 @@ noxtls_return_t noxtls_rsa_decrypt_crt_only(const rsa_key_t *key, const uint8_t 
 #define RSA_INPUT_IS_DIGEST ((noxtls_hash_algos_t)0x80000000U)
 
 /**
+ * @internal
  * @brief hash = Hash(message), or hash = message itself (exactly the digest length of the hash)
  *        when @p hash_algo carries RSA_INPUT_IS_DIGEST.
+ * @param hash Hash digest buffer.
+ * @param hash_len Hash digest length in bytes.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t rsa_hash_or_digest(uint8_t *hash, uint32_t *hash_len, const uint8_t *noxtls_message,
                                           uint32_t message_len, noxtls_hash_algos_t hash_algo)
@@ -2059,10 +2700,19 @@ static noxtls_return_t rsa_hash_or_digest(uint8_t *hash, uint32_t *hash_len, con
 }
 
 /**
+ * @internal
  * @brief RSASSA-PKCS1-v1_5 signature over Hash(message), or over a precomputed digest
  *        (RSA_INPUT_IS_DIGEST); shared by noxtls_rsa_sign() and noxtls_rsa_sign_digest().
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param fault Optional fault-detection flag output.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-static noxtls_return_t rsa_sign_core(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo)
+static noxtls_return_t rsa_sign_core(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo, uint32_t *fault)
 {
     if((key == NULL) || (noxtls_message == NULL) || (signature == NULL) || (signature_len == NULL)) {
         return NOXTLS_RETURN_NULL;
@@ -2098,7 +2748,7 @@ static noxtls_return_t rsa_sign_core(const rsa_key_t *key, const uint8_t *noxtls
     }
     
     /* Sign (blinded CRT when available, fault-checked; NX-15): s = EM^d mod n */
-    rc = rsa_private_op(key, padded, signature, 0U);
+    rc = rsa_private_op(key, padded, signature, 0U, fault);
     (void)noxtls_free(padded);
     if(rc != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
@@ -2111,14 +2761,42 @@ static noxtls_return_t rsa_sign_core(const rsa_key_t *key, const uint8_t *noxtls
 
 /**
  * @brief RSA Signature Generation
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_rsa_sign(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo)
 {
     if((hash_algo & RSA_INPUT_IS_DIGEST) != 0U) {
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
-    return rsa_sign_core(key, noxtls_message, message_len, signature, signature_len, hash_algo);
+    return rsa_sign_core(key, noxtls_message, message_len, signature, signature_len, hash_algo, NULL);
 }
+
+#if NOXTLS_FEATURE_KEYGEN_PCT
+/**
+ * @brief noxtls_rsa_sign() for the pairwise consistency test: also reports whether
+ *        the fault check found a signature that does not verify.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param fault Optional fault-detection flag output.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_pct_sign(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+                                    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo,
+                                    uint32_t *fault)
+{
+    return rsa_sign_core(key, noxtls_message, message_len, signature, signature_len, hash_algo, fault);
+}
+#endif
 
 /**
  * @brief RSASSA-PKCS1-v1_5 signature over a precomputed digest.
@@ -2142,16 +2820,27 @@ noxtls_return_t noxtls_rsa_sign_digest(const rsa_key_t *key, const uint8_t *dige
         return NOXTLS_RETURN_INVALID_ALGORITHM;
     }
     return rsa_sign_core(key, digest, digest_len, signature, signature_len,
-                         (noxtls_hash_algos_t)(hash_algo | RSA_INPUT_IS_DIGEST));
+                         (noxtls_hash_algos_t)(hash_algo | RSA_INPUT_IS_DIGEST), NULL);
 }
 
 /**
- * @brief RSA Signature Verification
+ * @internal
+ * @brief RSASSA-PKCS1-v1_5 verification of Hash(message), or of a precomputed digest
+ *        (RSA_INPUT_IS_DIGEST); shared by noxtls_rsa_verify() and noxtls_rsa_verify_digest().
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo_in Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
-noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo)
+static noxtls_return_t rsa_verify_core(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo_in)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
+    const noxtls_hash_algos_t hash_algo = (noxtls_hash_algos_t)(hash_algo_in & ~RSA_INPUT_IS_DIGEST);
+
     if((key == NULL) || (noxtls_message == NULL) || (signature == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
@@ -2191,7 +2880,7 @@ noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_me
     uint8_t hash[64];
     uint32_t hash_len = 0U;
     if(rc == NOXTLS_RETURN_SUCCESS) {
-        rc = rsa_hash_message(hash, &hash_len, noxtls_message, message_len, hash_algo);
+        rc = rsa_hash_or_digest(hash, &hash_len, noxtls_message, message_len, hash_algo_in);
     }
 
     /* RSASSA-PKCS1-v1_5-VERIFY (RFC 8017 section 8.2.2): re-encode the digest and
@@ -2203,9 +2892,10 @@ noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_me
     if(rc == NOXTLS_RETURN_SUCCESS) {
         if(noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0) {
             rc = rsa_pkcs1_v15_encode_digest(expected, key->key_bytes, hash, hash_len, hash_algo, 1U);
-            if((rc == NOXTLS_RETURN_SUCCESS) &&
-               (noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0)) {
-                rc = NOXTLS_RETURN_FAILED;
+            if(rc == NOXTLS_RETURN_SUCCESS) {
+                if(noxtls_secret_memcmp(decrypted, expected, (size_t)key->key_bytes) != 0) {
+                    rc = NOXTLS_RETURN_FAILED;
+                }
             }
         }
     }
@@ -2217,8 +2907,85 @@ noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_me
     return rc;
 }
 
+/**
+ * @brief RSA Signature Verification
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+noxtls_return_t noxtls_rsa_verify(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len, const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo)
+/* NOLINTEND(bugprone-easily-swappable-parameters) */
+{
+    if((hash_algo & RSA_INPUT_IS_DIGEST) != 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return rsa_verify_core(key, noxtls_message, message_len, signature, signature_len, hash_algo);
+}
+
+/**
+ * @brief RSASSA-PKCS1-v1_5 verification against a precomputed message digest.
+ *
+ * Same as noxtls_rsa_verify() with the digest of @p hash_algo supplied by the caller.
+ *
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return As noxtls_rsa_verify(); NOXTLS_RETURN_INVALID_PARAM when @p digest_len does not
+ *         match @p hash_algo.
+ */
+/* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
+noxtls_return_t noxtls_rsa_verify_digest(const rsa_key_t *key, const uint8_t *digest, uint32_t digest_len, const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo)
+/* NOLINTEND(bugprone-easily-swappable-parameters) */
+{
+    if((hash_algo & RSA_INPUT_IS_DIGEST) != 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return rsa_verify_core(key, digest, digest_len, signature, signature_len,
+                           (noxtls_hash_algos_t)(hash_algo | RSA_INPUT_IS_DIGEST));
+}
+
 /* --- RSA-PSS (RFC 8017) --- */
 
+/**
+ * @internal
+ * @brief Output length of the digests usable with MGF1, PSS and OAEP (SHA-1, SHA-2); 0 otherwise.
+ * @param hash_algo Hash algorithm identifier.
+ * @return Computed result or status value.
+ */
+static uint32_t rsa_hash_len(noxtls_hash_algos_t hash_algo)
+{
+    uint32_t len = 0U;
+
+    if(hash_algo == NOXTLS_HASH_SHA1) {
+        len = 20U;
+    } else if(hash_algo == NOXTLS_HASH_SHA_224) {
+        len = 28U;
+    } else if(hash_algo == NOXTLS_HASH_SHA_256) {
+        len = 32U;
+    } else if(hash_algo == NOXTLS_HASH_SHA_384) {
+        len = 48U;
+    } else if(hash_algo == NOXTLS_HASH_SHA_512) {
+        len = 64U;
+    } else {
+        /* MISRA 15.7: not usable */
+    }
+    return len;
+}
+
+/**
+ * @internal
+ * @brief RSA RSASSA-PSS digest len.
+ * @param hash_algo Hash algorithm identifier.
+ * @return Computed result or status value.
+ */
 static uint32_t rsa_pss_digest_len(noxtls_hash_algos_t hash_algo)
 {
     if(hash_algo == NOXTLS_HASH_SHA_256) {
@@ -2233,24 +3000,22 @@ static uint32_t rsa_pss_digest_len(noxtls_hash_algos_t hash_algo)
     return 0U;
 }
 
-/** Hash for PSS: SHA-256, SHA-384, or SHA-512 (for TLS 1.3). */
-static noxtls_return_t pss_hash_message(noxtls_hash_algos_t hash_algo, const uint8_t *noxtls_message, uint32_t message_len, uint8_t *hash, uint32_t *hash_len)
-{
-    if(rsa_pss_digest_len(hash_algo) == 0U) {
-        return NOXTLS_RETURN_INVALID_ALGORITHM;
-    }
-    return rsa_hash_message(hash, hash_len, noxtls_message, message_len, hash_algo);
-}
-
 /**
+ * @internal
  * @brief out[0..out_len) ^= MGF1(seed, out_len) (RFC 8017 B.2.1).
  *
  * The mask is produced one digest block at a time and XORed straight into @p out, so no
  * mask buffer and no seed || counter copy is needed.
+ * @param hash_algo Hash algorithm identifier.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param out Output buffer or value.
+ * @param out_len Output length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t mgf1_xor(noxtls_hash_algos_t hash_algo, const uint8_t *seed, uint32_t seed_len, uint8_t *out, uint32_t out_len)
 {
-    const uint32_t h_len = (uint32_t)(rsa_pss_digest_len(hash_algo));
+    const uint32_t h_len = rsa_hash_len(hash_algo);
     uint8_t counter[4];
     uint8_t T_buf[64];
     uint32_t offset = 0U;
@@ -2280,7 +3045,9 @@ static noxtls_return_t mgf1_xor(noxtls_hash_algos_t hash_algo, const uint8_t *se
         counter[3] = (uint8_t)block;
         rc = rsa_digest(T_buf, &d_len, &in, hash_algo);
         if(rc == NOXTLS_RETURN_SUCCESS) {
-            if(copy > h_len) { copy = h_len; }
+            if(copy > h_len) {
+                copy = h_len;
+            }
             for(i = 0U; i < copy; i += 1U) {
                 out[offset + i] ^= T_buf[i];
             }
@@ -2293,6 +3060,7 @@ static noxtls_return_t mgf1_xor(noxtls_hash_algos_t hash_algo, const uint8_t *se
 }
 
 /**
+ * @internal
  * @brief Number of significant bits of a big-endian modulus (RFC 8017 modBits).
  *
  * @param[in] n   Modulus, big-endian.
@@ -2319,8 +3087,12 @@ static uint32_t rsa_modulus_bits(const uint8_t *n, uint32_t len)
 }
 
 /**
+ * @internal
  * @brief Mask of the bits of EM's first octet that may be non-zero (RFC 8017 9.1.1 step 11,
  *        9.1.2 step 6): the leftmost 8*emLen - emBits bits must be zero.
+ * @param em_len Em len in bytes.
+ * @param em_bits Em bits.
+ * @return Computed result or status value.
  */
 static uint8_t rsa_pss_top_mask(uint32_t em_len, uint32_t em_bits)
 {
@@ -2328,31 +3100,52 @@ static uint8_t rsa_pss_top_mask(uint32_t em_len, uint32_t em_bits)
     return (uint8_t)(0xFFU >> unused);
 }
 
-/** EMSA-PSS-ENCODE (RFC 8017). salt_len must equal h_len; em_len == ceil(em_bits / 8).
+/**
+ * @internal
+ * @brief EMSA-PSS-ENCODE (RFC 8017). Any salt_len that fits (em_len >= h_len + salt_len + 2); em_len == ceil(em_bits / 8).
  *  DB = PS || 0x01 || salt is built in place in @p em, H = Hash(0^8 || mHash || salt) is
- *  written to its final position and MGF1(H) is XORed over DB in place. */
+ * written to its final position and MGF1(H) is XORed over DB in place.
+ * @param m_hash M hash input.
+ * @param h_len H len in bytes.
+ * @param em_len Em len in bytes.
+ * @param em_bits Em bits.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @param em Em parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t emsa_pss_encode(const uint8_t *m_hash, uint32_t h_len,
-    uint32_t em_len, uint32_t em_bits, noxtls_hash_algos_t hash_algo, uint32_t salt_len,
-    uint8_t *em)
+    uint32_t em_len, uint32_t em_bits, noxtls_hash_algos_t hash_algo, noxtls_hash_algos_t mgf_hash,
+    uint32_t salt_len, uint8_t *em)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     static const uint8_t zeros8[8] = {0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     rsa_digest_in_t in;
     uint32_t d_len = 0U;
 
-    if((m_hash == NULL) || (em == NULL)) { return NOXTLS_RETURN_NULL; }
-    if((h_len > 64U) || (salt_len > 64U)) { return NOXTLS_RETURN_INVALID_PARAM; }
-    if((em_len == 0U) || (em_len != ((em_bits + 7U) / 8U))) { return NOXTLS_RETURN_INVALID_PARAM; }
-    if(h_len > (uint32_t)(UINT32_MAX - salt_len - 8U)) { return NOXTLS_RETURN_FAILED; }
-    if(em_len < (h_len + salt_len + 2U)) { return NOXTLS_RETURN_FAILED; }
+    if((m_hash == NULL) || (em == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if(h_len > 64U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((em_len == 0U) || (em_len != ((em_bits + 7U) / 8U))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if((salt_len > em_len) || (em_len < (h_len + salt_len + 2U))) {
+        return NOXTLS_RETURN_FAILED;
+    }
     uint32_t ps_len = (uint32_t)(em_len - salt_len - h_len - 2U);
     uint32_t db_len = (uint32_t)(em_len - h_len - 1U);
 
     noxtls_secure_zero((em), (size_t)(ps_len));
     em[ps_len] = 0x01U;
-    if((salt_len > 0U) && (rsa_random_bytes(&em[ps_len + 1U], salt_len) != NOXTLS_RETURN_SUCCESS)) {
-        return NOXTLS_RETURN_FAILED;
+    if(salt_len > 0U) {
+        if(rsa_random_bytes(&em[ps_len + 1U], salt_len) != NOXTLS_RETURN_SUCCESS) {
+            return NOXTLS_RETURN_FAILED;
+        }
     }
 
     /* H = Hash(M'), M' = (0x)00 00 00 00 00 00 00 00 || mHash || salt */
@@ -2369,7 +3162,7 @@ static noxtls_return_t emsa_pss_encode(const uint8_t *m_hash, uint32_t h_len,
         return NOXTLS_RETURN_FAILED;
     }
     /* maskedDB = DB xor MGF1(H, emLen - hLen - 1) */
-    if(mgf1_xor(hash_algo, &em[db_len], h_len, em, db_len) != NOXTLS_RETURN_SUCCESS) {
+    if(mgf1_xor(mgf_hash, &em[db_len], h_len, em, db_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -2384,32 +3177,44 @@ static noxtls_return_t emsa_pss_encode(const uint8_t *m_hash, uint32_t h_len,
 #define NOXTLS_DEBUG_PSS_VERIFY 0
 #endif
 
-/** EMSA-PSS-VERIFY (RFC 8017). em_len == ceil(em_bits / 8). maskedDB is unmasked in place
- *  (@p em is a scratch copy of the recovered encoded message). */
+/**
+ * @internal
+ * @brief EMSA-PSS-VERIFY (RFC 8017). em_len == ceil(em_bits / 8). maskedDB is unmasked in place
+ * (@p em is a scratch copy of the recovered encoded message).
+ * @param m_hash M hash input.
+ * @param h_len H len in bytes.
+ * @param em Em parameter.
+ * @param em_len Em len in bytes.
+ * @param em_bits Em bits.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
-    uint8_t *em, uint32_t em_len, uint32_t em_bits, noxtls_hash_algos_t hash_algo, uint32_t salt_len)
+    uint8_t *em, uint32_t em_len, uint32_t em_bits, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     static const uint8_t zeros8[8] = {0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     uint8_t top_mask;
     rsa_digest_in_t in;
     uint32_t d_len = 0U;
+    const uint32_t auto_salt = (salt_len == NOXTLS_RSA_PSS_SALTLEN_AUTO) ? 1U : 0U;
+    uint32_t s_len = (auto_salt != 0U) ? 0U : salt_len;
 
     if((m_hash == NULL) || (em == NULL)) {
         return NOXTLS_RETURN_NULL;
     }
-    if((h_len > 64U) || (salt_len > 64U)) {
+    if(h_len > 64U) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     if((em_len == 0U) || (em_len != ((em_bits + 7U) / 8U))) {
         return NOXTLS_RETURN_INVALID_PARAM;
     }
     top_mask = rsa_pss_top_mask(em_len, em_bits);
-    if(h_len > (uint32_t)(UINT32_MAX - salt_len - 8U)) {
-        return NOXTLS_RETURN_FAILED;
-    }
-    if((em_len < (h_len + salt_len + 2U)) || (em[em_len - 1U] != 0xbcU)) {
+    if((s_len > em_len) || (em_len < (h_len + s_len + 2U)) || (em[em_len - 1U] != 0xbcU)) {
 #if NOXTLS_DEBUG_PSS_VERIFY
         (void)noxtls_debug_printf((const uint8_t *)"[PSS_VERIFY] fail: em_len=%u last_byte=0x%02x (expect 0xbc)\n",
             (uint32_t)em_len, (uint32_t)(em_len > 0U ? em[em_len - 1U] : 0U));
@@ -2420,7 +3225,8 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
     (void)noxtls_debug_printf((const uint8_t *)"[PSS_VERIFY] step: trailer 0xbc ok em_len=%u\n", (uint32_t)em_len);
 #endif
     uint32_t db_len = (uint32_t)(em_len - h_len - 1U);
-    uint32_t ps_len_val = (uint32_t)(em_len - salt_len - h_len - 2U);
+    /* With an unknown salt length the padding may be any run of zeros before 0x01. */
+    uint32_t ps_len_val = (uint32_t)(em_len - s_len - h_len - 2U);
 
     uint8_t *DB = em;                 /* maskedDB, unmasked in place below */
     const uint8_t *H = &em[db_len];
@@ -2435,7 +3241,7 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
     }
 
     /* DB = maskedDB xor MGF1(H, db_len) */
-    if(mgf1_xor(hash_algo, H, h_len, DB, db_len) != NOXTLS_RETURN_SUCCESS) {
+    if(mgf1_xor(mgf_hash, H, h_len, DB, db_len) != NOXTLS_RETURN_SUCCESS) {
         return NOXTLS_RETURN_FAILED;
     }
 
@@ -2445,7 +3251,7 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
     /* Padding: ps_len_val zeros, then 0x01 (at index ps_len_val). */
     uint32_t i = 0U;
     for(i = 0U; (i < ps_len_val) && (DB[i] == 0U); i += 1U) { }
-    if((i != ps_len_val) || (i >= db_len) || (DB[i] != 0x01U)) {
+    if(((auto_salt == 0U) && (i != ps_len_val)) || (i >= db_len) || (DB[i] != 0x01U)) {
 #if NOXTLS_DEBUG_PSS_VERIFY
         (void)noxtls_debug_printf((const uint8_t *)"[PSS_VERIFY] fail: padding: i=%u ps_len_val=%u db_len=%u DB[i]=0x%02x (expect 0x01 at i==ps_len_val)\n",
             (uint32_t)i, (uint32_t)ps_len_val, (uint32_t)db_len, (uint32_t)(i < db_len ? DB[i] : 0));
@@ -2456,7 +3262,10 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
 #if NOXTLS_DEBUG_PSS_VERIFY
     (void)noxtls_debug_printf((const uint8_t *)"[PSS_VERIFY] step: padding ok i=%u salt_offset=%u\n", (uint32_t)i, (uint32_t)salt_offset);
 #endif
-    if((salt_offset > db_len) || (salt_len > (db_len - salt_offset))) {
+    if(auto_salt != 0U) {
+        s_len = db_len - salt_offset;
+    }
+    if((salt_offset > db_len) || (s_len > (db_len - salt_offset))) {
 #if NOXTLS_DEBUG_PSS_VERIFY
         (void)noxtls_debug_printf((const uint8_t *)"[PSS_VERIFY] fail: salt_offset+salt_len > db_len\n");
 #endif
@@ -2470,7 +3279,7 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
     in.p2 = m_hash;
     in.l2 = h_len;
     in.p3 = &DB[salt_offset];
-    in.l3 = salt_len;
+    in.l3 = s_len;
     if((rsa_digest(H_prime, &d_len, &in, hash_algo) != NOXTLS_RETURN_SUCCESS) || (d_len != h_len)) {
         return NOXTLS_RETURN_FAILED;
     }
@@ -2490,48 +3299,72 @@ static noxtls_return_t emsa_pss_verify(const uint8_t *m_hash, uint32_t h_len,
 }
 
 /**
- * @brief Sign the message using PSS
- * 
- * @param[in] key The RSA key.
- * @param[in] noxtls_message The message to sign.
- * @param[in] message_len The length of the message.
- * @param[out] signature The signature.
- * @param[in] signature_len The length of the signature.
- * @param[in] hash_algo The hash algorithm.
- * @return The return value.
+ * @internal
+ * @brief RSASSA-PSS signature over a precomputed digest m_hash (all PSS sign APIs).
+ *
+ * @p salt_len is a byte count, NOXTLS_RSA_PSS_SALTLEN_DIGEST or NOXTLS_RSA_PSS_SALTLEN_MAX.
+ * @param key Cryptographic key structure.
+ * @param m_hash M hash input.
+ * @param h_len H len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
-noxtls_return_t noxtls_rsa_sign_pss(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
-    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo)
+static noxtls_return_t rsa_sign_pss_core(const rsa_key_t *key, const uint8_t *m_hash, uint32_t h_len,
+    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
 {
-    if((key == NULL) || (noxtls_message == NULL) || (signature == NULL) || (signature_len == NULL)) { return NOXTLS_RETURN_NULL; }
-    if(rsa_check_private_key(key) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_INVALID_PARAM; }
-    if((hash_algo != NOXTLS_HASH_SHA_256) &&
-       (hash_algo != NOXTLS_HASH_SHA_384) &&
-       (hash_algo != NOXTLS_HASH_SHA_512)) { return NOXTLS_RETURN_INVALID_ALGORITHM; }
-    if(*signature_len < key->key_bytes) { return NOXTLS_RETURN_FAILED; }
+    uint32_t s_len = salt_len;
 
-    uint32_t h_len = (uint32_t)(rsa_pss_digest_len(hash_algo));
-    uint8_t m_hash[64];
-    if(pss_hash_message(hash_algo, noxtls_message, message_len, m_hash, &h_len) != NOXTLS_RETURN_SUCCESS) { return NOXTLS_RETURN_FAILED; }
+    if(rsa_check_private_key(key) != NOXTLS_RETURN_SUCCESS) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(*signature_len < key->key_bytes) {
+        return NOXTLS_RETURN_FAILED;
+    }
 
     /* RFC 8017 8.1.1: emBits = modBits - 1, emLen = ceil(emBits / 8). EM occupies the low emLen
      * octets of the key_bytes-long representative (one leading zero octet when modBits = 8k + 1). */
     uint32_t mod_bits = rsa_modulus_bits(key->n, key->key_bytes);
-    if(mod_bits < 2U) { return NOXTLS_RETURN_FAILED; }
+    if(mod_bits < 2U) {
+        return NOXTLS_RETURN_FAILED;
+    }
     uint32_t em_bits = mod_bits - 1U;
     uint32_t em_len = (em_bits + 7U) / 8U;
     uint32_t em_off = (uint32_t)(key->key_bytes - em_len);
 
-    uint8_t *em = (uint8_t*)NOXTLS_CALLOC(key->key_bytes, 1);
-    if(em == NULL) { return NOXTLS_RETURN_FAILED; }
+    if(s_len == NOXTLS_RSA_PSS_SALTLEN_DIGEST) {
+        s_len = h_len;
+    } else if(s_len == NOXTLS_RSA_PSS_SALTLEN_MAX) {
+        if(em_len < (h_len + 2U)) {
+            return NOXTLS_RETURN_FAILED;
+        }
+        s_len = em_len - h_len - 2U;
+    } else if(s_len == NOXTLS_RSA_PSS_SALTLEN_AUTO) {
+        return NOXTLS_RETURN_INVALID_PARAM;  /* verification only */
+    } else {
+        /* explicit salt length */
+    }
 
-    /* RFC 8017: noxtls_message representative m = OS2IP(EM) must be < n (guaranteed by emBits < modBits;
+    uint8_t *em = (uint8_t*)NOXTLS_CALLOC(key->key_bytes, 1);
+    if(em == NULL) {
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    /* RFC 8017: message representative m = OS2IP(EM) must be < n (guaranteed by emBits < modBits;
      * the retry is kept as a defensive check). */
     unsigned retries = 0;
     const unsigned max_retries = 16;
     do {
-        noxtls_return_t encode_rc = emsa_pss_encode(m_hash, h_len, em_len, em_bits, hash_algo, h_len, &em[em_off]);
-        if(encode_rc != NOXTLS_RETURN_SUCCESS) { (void)noxtls_free(em); return encode_rc; }
+        noxtls_return_t encode_rc = emsa_pss_encode(m_hash, h_len, em_len, em_bits, hash_algo, mgf_hash,
+                                                    s_len, &em[em_off]);
+        if(encode_rc != NOXTLS_RETURN_SUCCESS) {
+            (void)noxtls_free(em);
+            return encode_rc;
+        }
         if(noxtls_bn_cmp(em, key->n, key->key_bytes) < 0) {
             break;
         }
@@ -2544,87 +3377,237 @@ noxtls_return_t noxtls_rsa_sign_pss(const rsa_key_t *key, const uint8_t *noxtls_
     } while(1U == 1U);
 
     /* Sign (blinded CRT when available, fault-checked; NX-15): s = em^d mod n */
-    noxtls_return_t rc = rsa_private_op(key, em, signature, 0U);
+    noxtls_return_t rc = rsa_private_op(key, em, signature, 0U, NULL);
     (void)noxtls_free(em);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
     *signature_len = key->key_bytes;
     return NOXTLS_RETURN_SUCCESS;
 }
 
 /**
+ * @brief Sign the message using PSS
+ *
+ * @param[in] key The RSA key.
+ * @param[in] noxtls_message The message to sign.
+ * @param[in] message_len The length of the message.
+ * @param[out] signature The signature.
+ * @param[in] signature_len The length of the signature.
+ * @param[in] hash_algo The hash algorithm.
+ * @return The return value.
+ */
+noxtls_return_t noxtls_rsa_sign_pss(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo)
+{
+    if(rsa_pss_digest_len(hash_algo) == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return noxtls_rsa_sign_pss_ex(key, noxtls_message, message_len, signature, signature_len,
+                                  hash_algo, hash_algo, NOXTLS_RSA_PSS_SALTLEN_DIGEST);
+}
+
+/**
+ * @brief RSA sign RSASSA-PSS ex.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_sign_pss_ex(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
+{
+    uint8_t m_hash[64];
+    uint32_t h_len = rsa_hash_len(hash_algo);
+
+    if((key == NULL) || (noxtls_message == NULL) || (signature == NULL) || (signature_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((h_len == 0U) || (rsa_hash_len(mgf_hash) == 0U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    noxtls_return_t rc = rsa_hash_message(m_hash, &h_len, noxtls_message, message_len, hash_algo);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    return rsa_sign_pss_core(key, m_hash, h_len, signature, signature_len, hash_algo, mgf_hash, salt_len);
+}
+
+/**
+ * @brief RSA sign RSASSA-PSS digest.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_sign_pss_digest(const rsa_key_t *key, const uint8_t *digest, uint32_t digest_len,
+    uint8_t *signature, uint32_t *signature_len, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
+{
+    const uint32_t h_len = rsa_hash_len(hash_algo);
+
+    if((key == NULL) || (digest == NULL) || (signature == NULL) || (signature_len == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((h_len == 0U) || (rsa_hash_len(mgf_hash) == 0U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if(digest_len != h_len) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    return rsa_sign_pss_core(key, digest, h_len, signature, signature_len, hash_algo, mgf_hash, salt_len);
+}
+
+/**
+ * @internal
  * @brief Verify the message using PSS
- * 
+ *
  * @param[in] key The RSA key.
  * @param[in] noxtls_message The message to verify.
  * @param[in] message_len The length of the message.
  * @param[in] signature The signature to verify.
  * @param[in] signature_len The length of the signature.
- * @param[in] hash_algo The hash algorithm.
+ * @param hash_algo_in Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
  * @return The return value.
  */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 static noxtls_return_t rsa_verify_pss_core(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
-    const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo_in)
+    const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo_in,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
     /* RSA_INPUT_IS_DIGEST: noxtls_message is mHash itself (noxtls_rsa_verify_pss_digest()). */
     const noxtls_hash_algos_t hash_algo = (noxtls_hash_algos_t)(hash_algo_in & ~RSA_INPUT_IS_DIGEST);
-    if((key == NULL) || (noxtls_message == NULL) || (signature == NULL)) { return NOXTLS_RETURN_NULL; }
+    if((key == NULL) || (noxtls_message == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
     {
         noxtls_return_t key_rc = rsa_check_public_key(key);
-        if(key_rc != NOXTLS_RETURN_SUCCESS) { return key_rc; }
+        if(key_rc != NOXTLS_RETURN_SUCCESS) {
+            return key_rc;
+        }
     }
-    if(signature_len != key->key_bytes) { return NOXTLS_RETURN_FAILED; }
-    if((hash_algo != NOXTLS_HASH_SHA_256) &&
-       (hash_algo != NOXTLS_HASH_SHA_384) &&
-       (hash_algo != NOXTLS_HASH_SHA_512)) { return NOXTLS_RETURN_INVALID_ALGORITHM; }
+    if(signature_len != key->key_bytes) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    if((rsa_hash_len(hash_algo) == 0U) || (rsa_hash_len(mgf_hash) == 0U) ||
+       (salt_len == NOXTLS_RSA_PSS_SALTLEN_MAX)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
 
     /* RSAVP1 (RFC 8017 section 5.2.2) step 1: the signature representative must be < n,
      * otherwise s + n would verify as well (signature malleability). */
-    if(noxtls_bn_cmp(signature, key->n, key->key_bytes) >= 0) { return NOXTLS_RETURN_FAILED; }
+    if(noxtls_bn_cmp(signature, key->n, key->key_bytes) >= 0) {
+        return NOXTLS_RETURN_FAILED;
+    }
 
     /* RFC 8017 8.1.2 step 2c: emBits = modBits - 1, emLen = ceil(emBits / 8). */
     uint32_t mod_bits = rsa_modulus_bits(key->n, key->key_bytes);
-    if(mod_bits < 2U) { return NOXTLS_RETURN_FAILED; }
+    if(mod_bits < 2U) {
+        return NOXTLS_RETURN_FAILED;
+    }
     uint32_t em_bits = mod_bits - 1U;
     uint32_t em_len = (em_bits + 7U) / 8U;
     uint32_t em_off = (uint32_t)(key->key_bytes - em_len);
 
     uint8_t *em = (uint8_t*)NOXTLS_CALLOC(key->key_bytes, 1);
-    if(em == NULL) { return NOXTLS_RETURN_FAILED; }
+    if(em == NULL) {
+        return NOXTLS_RETURN_FAILED;
+    }
     noxtls_return_t rc = noxtls_bn_mod_exp_public(em, signature, key->e, rsa_e_len(key), key->n, key->key_bytes);
-    if(rc != NOXTLS_RETURN_SUCCESS) { (void)noxtls_free(em); return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_free(em);
+        return rc;
+    }
 
     /* I2OSP(m, emLen) fails ("invalid signature") when m does not fit in emLen octets. */
     for(uint32_t i = 0U; i < em_off; i += 1U) {
-        if(em[i] != 0U) { rc = NOXTLS_RETURN_FAILED; }
+        if(em[i] != 0U) {
+            rc = NOXTLS_RETURN_FAILED;
+        }
     }
-    if(rc != NOXTLS_RETURN_SUCCESS) { (void)noxtls_free(em); return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        (void)noxtls_free(em);
+        return rc;
+    }
 
-    uint32_t h_len = (uint32_t)(rsa_pss_digest_len(hash_algo));
+    uint32_t h_len = rsa_hash_len(hash_algo);
     uint8_t m_hash[64];
     if((hash_algo_in & RSA_INPUT_IS_DIGEST) != 0U) {
-        if(message_len != h_len) { (void)noxtls_free(em); return NOXTLS_RETURN_INVALID_PARAM; }
+        if(message_len != h_len) {
+            (void)noxtls_free(em);
+            return NOXTLS_RETURN_INVALID_PARAM;
+        }
         noxtls_copy_u8(m_hash, sizeof(m_hash), noxtls_message, (size_t)h_len);
-    } else if(pss_hash_message(hash_algo, noxtls_message, message_len, m_hash, &h_len) != NOXTLS_RETURN_SUCCESS) {
+    } else if(rsa_hash_message(m_hash, &h_len, noxtls_message, message_len, hash_algo) != NOXTLS_RETURN_SUCCESS) {
         (void)noxtls_free(em);
         return NOXTLS_RETURN_FAILED;
     } else {
         /* m_hash = Hash(message) */
     }
 
-    rc = emsa_pss_verify(m_hash, h_len, &em[em_off], em_len, em_bits, hash_algo, h_len);
+    rc = emsa_pss_verify(m_hash, h_len, &em[em_off], em_len, em_bits, hash_algo, mgf_hash,
+                         (salt_len == NOXTLS_RSA_PSS_SALTLEN_DIGEST) ? h_len : salt_len);
     (void)noxtls_free(em);
     return rc;
 }
 
+/**
+ * @brief RSA verify RSASSA-PSS.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 /* NOLINTBEGIN(bugprone-easily-swappable-parameters) */
 noxtls_return_t noxtls_rsa_verify_pss(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
     const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    if((hash_algo & RSA_INPUT_IS_DIGEST) != 0U) { return NOXTLS_RETURN_INVALID_ALGORITHM; }
-    return rsa_verify_pss_core(key, noxtls_message, message_len, signature, signature_len, hash_algo);
+    if(rsa_pss_digest_len(hash_algo) == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return rsa_verify_pss_core(key, noxtls_message, message_len, signature, signature_len, hash_algo,
+                               hash_algo, NOXTLS_RSA_PSS_SALTLEN_DIGEST);
+}
+
+/**
+ * @brief RSA verify RSASSA-PSS ex.
+ * @param key Cryptographic key structure.
+ * @param noxtls_message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_verify_pss_ex(const rsa_key_t *key, const uint8_t *noxtls_message, uint32_t message_len,
+    const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
+{
+    if(rsa_hash_len(hash_algo) == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return rsa_verify_pss_core(key, noxtls_message, message_len, signature, signature_len, hash_algo,
+                               mgf_hash, salt_len);
 }
 
 /**
@@ -2646,9 +3629,248 @@ noxtls_return_t noxtls_rsa_verify_pss_digest(const rsa_key_t *key, const uint8_t
     const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    if((hash_algo & RSA_INPUT_IS_DIGEST) != 0U) { return NOXTLS_RETURN_INVALID_ALGORITHM; }
-    return rsa_verify_pss_core(key, digest, digest_len, signature, signature_len,
-                               (noxtls_hash_algos_t)(hash_algo | RSA_INPUT_IS_DIGEST));
+    if(rsa_pss_digest_len(hash_algo) == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return noxtls_rsa_verify_pss_digest_ex(key, digest, digest_len, signature, signature_len,
+                                           hash_algo, hash_algo, NOXTLS_RSA_PSS_SALTLEN_DIGEST);
 }
+
+/**
+ * @brief RSA verify RSASSA-PSS digest ex.
+ * @param key Cryptographic key structure.
+ * @param digest Message digest buffer.
+ * @param digest_len Message digest length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param salt_len Salt length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_verify_pss_digest_ex(const rsa_key_t *key, const uint8_t *digest, uint32_t digest_len,
+    const uint8_t *signature, uint32_t signature_len, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, uint32_t salt_len)
+{
+    if(rsa_hash_len(hash_algo) == 0U) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    return rsa_verify_pss_core(key, digest, digest_len, signature, signature_len,
+                               (noxtls_hash_algos_t)(hash_algo | RSA_INPUT_IS_DIGEST), mgf_hash, salt_len);
+}
+
+#if NOXTLS_FEATURE_RSA_OAEP
+/* --- RSAES-OAEP (RFC 8017 section 7.1) --- */
+
+/**
+ * @internal
+ * @brief lHash = Hash(label); @p label may be NULL when @p label_len is 0.
+ * @param l_hash L hash parameter.
+ * @param hash_algo Hash algorithm identifier.
+ * @param label Label input.
+ * @param label_len Label len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t rsa_oaep_label_hash(uint8_t *l_hash, noxtls_hash_algos_t hash_algo,
+                                           const uint8_t *label, uint32_t label_len)
+{
+    static const uint8_t empty[1] = { 0U };
+    uint32_t len = 0U;
+
+    return rsa_hash_message(l_hash, &len, (label_len == 0U) ? empty : label, label_len, hash_algo);
+}
+
+/**
+ * @brief RSA RSAES-OAEP encrypt.
+ * @param key Cryptographic key structure.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param label Label input.
+ * @param label_len Label len in bytes.
+ * @param plaintext Plaintext buffer.
+ * @param plaintext_len Plaintext length in bytes.
+ * @param ciphertext Ciphertext buffer.
+ * @param ciphertext_len Ciphertext length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_oaep_encrypt(const rsa_key_t *key, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, const uint8_t *label, uint32_t label_len,
+    const uint8_t *plaintext, uint32_t plaintext_len, uint8_t *ciphertext, uint32_t *ciphertext_len)
+{
+    const uint32_t h_len = rsa_hash_len(hash_algo);
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint32_t kb = 0U;
+    uint32_t db_len = 0U;
+    uint8_t *em = NULL;
+    uint8_t *seed = NULL;
+    uint8_t *db = NULL;
+
+    if((key == NULL) || (ciphertext == NULL) || (ciphertext_len == NULL) ||
+       ((plaintext == NULL) && (plaintext_len != 0U)) || ((label == NULL) && (label_len != 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((h_len == 0U) || (rsa_hash_len(mgf_hash) == 0U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    rc = rsa_check_public_key(key);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    kb = key->key_bytes;
+    if((kb < ((2U * h_len) + 2U)) || (plaintext_len > (kb - (2U * h_len) - 2U))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    if(*ciphertext_len < kb) {
+        return NOXTLS_RETURN_FAILED;
+    }
+
+    /* EM = 0x00 || maskedSeed || maskedDB, DB = lHash || PS (zeros) || 0x01 || M */
+    em = (uint8_t*)NOXTLS_CALLOC(kb, 1U);
+    if(em == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    seed = &em[1];
+    db = &em[1U + h_len];
+    db_len = kb - h_len - 1U;
+    rc = rsa_oaep_label_hash(db, hash_algo, label, label_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        db[db_len - plaintext_len - 1U] = 0x01U;
+        if(plaintext_len > 0U) {
+            noxtls_copy_u8(&db[db_len - plaintext_len], (size_t)plaintext_len, plaintext, (size_t)plaintext_len);
+        }
+        rc = rsa_random_bytes(seed, h_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mgf1_xor(mgf_hash, seed, h_len, db, db_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mgf1_xor(mgf_hash, db, db_len, seed, h_len);
+    }
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_bn_mod_exp_public(ciphertext, em, key->e, rsa_e_len(key), key->n, kb);
+    }
+    NOXTLS_SECURE_FREE(em, kb);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        *ciphertext_len = kb;
+    } else {
+        noxtls_secure_zero(ciphertext, (size_t)kb);
+    }
+    return rc;
+}
+
+/**
+ * @internal
+ * @brief Constant-time EME-OAEP decoding of @p em (kb bytes, used as scratch).
+ *
+ * The leading octet, lHash, the PS run and the 0x01 separator are all folded into one mask;
+ * there is no early exit and no distinct error per check (Manger's attack needs to learn
+ * which one failed).
+ * @param em Em parameter.
+ * @param kb Kb parameter.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param l_hash L hash input.
+ * @param plaintext Plaintext buffer.
+ * @param plaintext_len Plaintext length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+static noxtls_return_t rsa_oaep_decode_ct(uint8_t *em, uint32_t kb, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, const uint8_t *l_hash, uint8_t *plaintext, uint32_t *plaintext_len)
+{
+    const uint32_t h_len = rsa_hash_len(hash_algo);
+    const uint32_t db_len = kb - h_len - 1U;
+    uint8_t *seed = &em[1];
+    uint8_t *db = &em[1U + h_len];
+    uint32_t good = 0U;
+    uint32_t diff = 0U;
+    uint32_t found = 0U;
+    uint32_t bad = 0U;
+    uint32_t sep = 0U;
+    uint32_t data_len = 0U;
+    uint32_t i = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+
+    rc = mgf1_xor(mgf_hash, db, db_len, seed, h_len);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = mgf1_xor(mgf_hash, seed, h_len, db, db_len);
+    }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        *plaintext_len = 0U;
+        return rc;
+    }
+
+    diff = (uint32_t)em[0];
+    for(i = 0U; i < h_len; i += 1U) {
+        diff |= (uint32_t)db[i] ^ (uint32_t)l_hash[i];
+    }
+    good = (uint32_t)0U - ((diff - 1U) >> 31U);  /* all-ones when diff == 0 */
+
+    for(i = h_len; i < db_len; i += 1U) {
+        uint32_t is_zero = (uint32_t)0U - (((uint32_t)db[i] - 1U) >> 31U);
+        uint32_t is_one = (uint32_t)0U - ((((uint32_t)db[i] ^ 1U) - 1U) >> 31U);
+        uint32_t first = is_one & ~found;
+        sep |= i & first;
+        found |= is_one;
+        bad |= ~found & ~is_zero;
+    }
+    good &= found & ~bad;
+    data_len = (db_len - sep - 1U) & good;
+    return rsa_ct_output_tail(em, kb, kb - (2U * h_len) - 2U, data_len, good, plaintext, plaintext_len);
+}
+
+/**
+ * @brief RSA RSAES-OAEP decrypt.
+ * @param key Cryptographic key structure.
+ * @param hash_algo Hash algorithm identifier.
+ * @param mgf_hash MGF1 hash algorithm identifier.
+ * @param label Label input.
+ * @param label_len Label len in bytes.
+ * @param ciphertext Ciphertext buffer.
+ * @param ciphertext_len Ciphertext length in bytes.
+ * @param plaintext Plaintext buffer.
+ * @param plaintext_len Plaintext length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_rsa_oaep_decrypt(const rsa_key_t *key, noxtls_hash_algos_t hash_algo,
+    noxtls_hash_algos_t mgf_hash, const uint8_t *label, uint32_t label_len,
+    const uint8_t *ciphertext, uint32_t ciphertext_len, uint8_t *plaintext, uint32_t *plaintext_len)
+{
+    const uint32_t h_len = rsa_hash_len(hash_algo);
+    noxtls_return_t rc = NOXTLS_RETURN_FAILED;
+    uint8_t l_hash[64];
+    uint8_t *em = NULL;
+
+    if((key == NULL) || (ciphertext == NULL) || (plaintext == NULL) || (plaintext_len == NULL) ||
+       ((label == NULL) && (label_len != 0U))) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((h_len == 0U) || (rsa_hash_len(mgf_hash) == 0U)) {
+        return NOXTLS_RETURN_INVALID_ALGORITHM;
+    }
+    if((rsa_check_private_key(key) != NOXTLS_RETURN_SUCCESS) || (key->key_bytes < ((2U * h_len) + 2U))) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
+    /* Length and range are public properties of the ciphertext: no oracle. */
+    if((ciphertext_len != key->key_bytes) || (noxtls_bn_cmp(ciphertext, key->n, key->key_bytes) >= 0)) {
+        return NOXTLS_RETURN_FAILED;
+    }
+    rc = rsa_oaep_label_hash(l_hash, hash_algo, label, label_len);
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
+    em = (uint8_t*)NOXTLS_CALLOC(key->key_bytes, 1U);
+    if(em == NULL) {
+        return NOXTLS_RETURN_NOT_ENOUGH_MEMORY;
+    }
+    rc = rsa_private_op(key, ciphertext, em, 0U, NULL);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = rsa_oaep_decode_ct(em, key->key_bytes, hash_algo, mgf_hash, l_hash, plaintext, plaintext_len);
+    } else {
+        *plaintext_len = 0U;
+    }
+    NOXTLS_SECURE_FREE(em, key->key_bytes);
+    return (rc == NOXTLS_RETURN_SUCCESS) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_FAILED;
+}
+#endif /* NOXTLS_FEATURE_RSA_OAEP */
 
 #endif /* NOXTLS_FEATURE_RSA */

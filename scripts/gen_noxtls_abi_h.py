@@ -52,6 +52,9 @@ KNOBS = [
     ("NOXTLS_FEATURE_TLS13", "flag"),
     ("NOXTLS_FEATURE_DTLS", "flag"),
     ("NOXTLS_FEATURE_DTLS_ECJPAKE", "flag"),
+    ("NOXTLS_FEATURE_TLS_APP_CALLBACKS", "flag"),
+    ("NOXTLS_FEATURE_TLS12_PSK", "flag"),
+    ("NOXTLS_FEATURE_TLS13_PSK_CALLBACK", "flag"),
     ("NOXTLS_FEATURE_TLS_CLIENT", "flag"),
     ("NOXTLS_FEATURE_TLS_SERVER", "flag"),
     ("NOXTLS_FEATURE_SHA384", "flag"),
@@ -61,8 +64,23 @@ KNOBS = [
     ("NOXTLS_FEATURE_ML_DSA", "flag"),
     ("NOXTLS_FEATURE_SLH_DSA", "flag"),
     ("NOXTLS_FEATURE_FALCON", "flag"),
+    ("NOXTLS_FEATURE_KEYLOG", "flag"),
     ("NOXTLS_TLS13_SELECTED_PSK_IDENTITY_MAX", "value"),
     ("NOXTLS_STATIC_HS_WORKSPACE_IN_ARENA", "flag"),
+    ("NOXTLS_FEATURE_TLS13_OCSP_STAPLING", "flag"),
+    ("NOXTLS_FEATURE_TLS13_MAX_FRAGMENT_LENGTH", "flag"),
+    ("NOXTLS_FEATURE_TLS13_DUAL_IDENTITY", "flag"),
+    ("NOXTLS_FEATURE_TLS13_RAW_PUBLIC_KEY", "flag"),
+    ("NOXTLS_FEATURE_TLS13_CERT_COMPRESSION", "flag"),
+    ("NOXTLS_FEATURE_TLS_CERTIFICATE_AUTHORITIES", "flag"),
+    ("NOXTLS_FEATURE_TLS13_POST_HANDSHAKE_AUTH", "flag"),
+    ("NOXTLS_FEATURE_DTLS_SRTP", "flag"),
+    ("NOXTLS_FEATURE_TLS12_RECORD_SIZE_LIMIT", "flag"),
+    ("NOXTLS_FEATURE_TLS_UNIFIED_DTLS", "flag"),
+    ("NOXTLS_FEATURE_DTLS12_CID", "flag"),
+    ("NOXTLS_DTLS12_CID_MAX_LEN", "value"),
+    ("NOXTLS_TLS12_TICKET_MAX_LEN", "value"),
+    ("NOXTLS_TLS13_TICKET_MAX_LEN", "value"),
 ]
 
 BANNER = """/*****************************************************************************
@@ -164,7 +182,7 @@ def main():
     lines = [BANNER, "#ifndef NOXTLS_ABI_H_", "#define NOXTLS_ABI_H_", "", "#include <stdint.h>", "", DOC]
     lines += [
         "/** Revision of the public context layout; raise it with any change to one. */",
-        "#define NOXTLS_ABI_REVISION 3U",
+        "#define NOXTLS_ABI_REVISION 9U",
         "",
         "/* The knob fingerprint is a weighted sum of terms, which #if evaluates in",
         " * uintmax_t without overflow. */",

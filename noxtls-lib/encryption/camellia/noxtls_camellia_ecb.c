@@ -67,8 +67,7 @@ noxtls_return_t noxtls_camellia_encrypt_ecb(const uint8_t* key,
         return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
     }
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         /* Electronic Codebook: Direct encryption of each block */
         noxtls_return_t rc = noxtls_camellia_encrypt_block_internal(key, &data[cur_block], &output[cur_block], type);
         if (rc != NOXTLS_RETURN_SUCCESS) {

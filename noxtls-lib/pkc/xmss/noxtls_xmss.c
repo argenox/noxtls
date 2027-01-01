@@ -64,24 +64,50 @@ static const uint8_t g_xmssmt_family[7][2] = {
     { XMSS_E_SHA256, 24U }, { XMSS_E_SHAKE256, 32U }, { XMSS_E_SHAKE256, 24U },
 };
 
+/**
+ * @internal
+ * @brief XMSS hash enabled.
+ * @param hash Hash digest buffer.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint8_t xmss_hash_enabled(uint32_t hash, uint32_t n)
 {
+    uint8_t enabled = 0U;
+
     if((n == 64U) && (NOXTLS_XMSS_ENABLE_N64 == 0)) {
         return 0U;
     }
     switch(hash) {
         case NOXTLS_XMSS_HASH_SHA256:
-            return (NOXTLS_XMSS_ENABLE_SHA2 != 0) ? 1U : 0U;
+#if NOXTLS_XMSS_ENABLE_SHA2
+            enabled = 1U;
+#endif
+            break;
         case NOXTLS_XMSS_HASH_SHA512:
-            return (NOXTLS_XMSS_HAVE_SHA512 != 0) ? 1U : 0U;
+#if NOXTLS_XMSS_HAVE_SHA512
+            enabled = 1U;
+#endif
+            break;
         case NOXTLS_XMSS_HASH_SHAKE128:
         case NOXTLS_XMSS_HASH_SHAKE256:
-            return (NOXTLS_XMSS_HAVE_SHAKE != 0) ? 1U : 0U;
+#if NOXTLS_XMSS_HAVE_SHAKE
+            enabled = 1U;
+#endif
+            break;
         default:
-            return 0U;
+            /* Unknown hash identifier: not enabled. */
+            break;
     }
+    return enabled;
 }
 
+/**
+ * @brief XMSS params get.
+ * @param param Algorithm parameter set identifier.
+ * @param out Output buffer or value.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 const xmss_params_t *xmss_params_get(noxtls_xmss_param_t param, xmss_params_t *out)
 {
     xmss_entry_t e;
@@ -137,11 +163,22 @@ const xmss_params_t *xmss_params_get(noxtls_xmss_param_t param, xmss_params_t *o
  * case the last one-time key is never used, so that an exhausted key can never
  * be confused with a fresh one (an all-0xff index cannot wrap to 0).
  */
+/**
+ * @internal
+ * @brief XMSS idx end.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint64_t xmss_idx_end(const xmss_params_t *p)
 {
     return ((8U * (uint32_t)p->idx_bytes) > (uint32_t)p->h) ? (1ULL << p->h) : ((1ULL << p->h) - 1U);
 }
 
+/**
+ * @brief XMSS public key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_xmss_public_key_len(noxtls_xmss_param_t param)
 {
     xmss_params_t p;
@@ -149,6 +186,11 @@ uint32_t noxtls_xmss_public_key_len(noxtls_xmss_param_t param)
     return (xmss_params_get(param, &p) != NULL) ? p.pk_len : 0U;
 }
 
+/**
+ * @brief XMSS secret key len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_xmss_secret_key_len(noxtls_xmss_param_t param)
 {
     xmss_params_t p;
@@ -156,6 +198,11 @@ uint32_t noxtls_xmss_secret_key_len(noxtls_xmss_param_t param)
     return (xmss_params_get(param, &p) != NULL) ? p.sk_len : 0U;
 }
 
+/**
+ * @brief XMSS signature len.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_xmss_signature_len(noxtls_xmss_param_t param)
 {
     xmss_params_t p;
@@ -163,6 +210,11 @@ uint32_t noxtls_xmss_signature_len(noxtls_xmss_param_t param)
     return (xmss_params_get(param, &p) != NULL) ? p.sig_len : 0U;
 }
 
+/**
+ * @brief XMSS max signatures.
+ * @param param Algorithm parameter set identifier.
+ * @return Computed result or status value.
+ */
 uint64_t noxtls_xmss_max_signatures(noxtls_xmss_param_t param)
 {
     xmss_params_t p;
@@ -170,6 +222,12 @@ uint64_t noxtls_xmss_max_signatures(noxtls_xmss_param_t param)
     return (xmss_params_get(param, &p) != NULL) ? xmss_idx_end(&p) : 0U;
 }
 
+/**
+ * @brief XMSS get param info.
+ * @param param Algorithm parameter set identifier.
+ * @param info Context or application info buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_get_param_info(noxtls_xmss_param_t param, noxtls_xmss_param_info_t *info)
 {
     xmss_params_t p;
@@ -198,6 +256,13 @@ noxtls_return_t noxtls_xmss_get_param_info(noxtls_xmss_param_t param, noxtls_xms
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS param from OID.
+ * @param oid OID parameter.
+ * @param is_mt Is mt parameter.
+ * @param param Algorithm parameter set identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_param_from_oid(uint32_t oid, uint8_t is_mt, noxtls_xmss_param_t *param)
 {
     xmss_params_t p;
@@ -220,17 +285,38 @@ noxtls_return_t noxtls_xmss_param_from_oid(uint32_t oid, uint8_t is_mt, noxtls_x
 
 /* ---- encodings ----------------------------------------------------------- */
 
+/**
+ * @internal
+ * @brief XMSS load OID.
+ * @param in Input buffer or value.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_load_oid(const uint8_t *in)
 {
     return (uint32_t)xmss_load_be(in, 4U);
 }
 
 /* Secret key field offsets: OID[4] | idx | SK_SEED | SK_PRF | root | PUB_SEED. */
+/**
+ * @internal
+ * @brief XMSS sk off seed.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint32_t xmss_sk_off_seed(const xmss_params_t *p)
 {
     return 4U + (uint32_t)p->idx_bytes;
 }
 
+/**
+ * @internal
+ * @brief XMSS check secret key.
+ * @param p P input.
+ * @param sk Sk input.
+ * @param sk_len Sk len in bytes.
+ * @param idx Idx parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_check_secret_key(const xmss_params_t *p, const uint8_t *sk, uint32_t sk_len, uint64_t *idx)
 {
     uint64_t v = 0U;
@@ -253,6 +339,15 @@ static noxtls_return_t xmss_check_secret_key(const xmss_params_t *p, const uint8
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS public key from secret.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_public_key_from_secret(noxtls_xmss_param_t param,
                                                    const uint8_t *secret_key,
                                                    uint32_t secret_key_len,
@@ -284,6 +379,14 @@ noxtls_return_t noxtls_xmss_public_key_from_secret(noxtls_xmss_param_t param,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS secret key remaining.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_secret_key_remaining(noxtls_xmss_param_t param,
                                                  const uint8_t *secret_key,
                                                  uint32_t secret_key_len,
@@ -314,6 +417,16 @@ noxtls_return_t noxtls_xmss_secret_key_remaining(noxtls_xmss_param_t param,
 #define XMSS_VERIFY_IDLE 0U
 
 /* Recompute the root from a digest and the signature body (after idx || r). */
+/**
+ * @internal
+ * @brief XMSS root from digest.
+ * @param hc Hc input.
+ * @param idx Idx parameter.
+ * @param digest Message digest buffer.
+ * @param body Body input.
+ * @param root Root parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_root_from_digest(const xmss_hctx_t *hc, uint64_t idx, const uint8_t *digest,
                                              const uint8_t *body, uint8_t *root)
 {
@@ -339,6 +452,16 @@ static noxtls_return_t xmss_root_from_digest(const xmss_hctx_t *hc, uint64_t idx
     return rc;
 }
 
+/**
+ * @brief XMSS verify init.
+ * @param ctx Operation context.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify_init(noxtls_xmss_verify_ctx_t *ctx,
                                         noxtls_xmss_param_t param,
                                         const uint8_t *public_key,
@@ -391,6 +514,13 @@ noxtls_return_t noxtls_xmss_verify_init(noxtls_xmss_verify_ctx_t *ctx,
     return rc;
 }
 
+/**
+ * @brief XMSS verify update.
+ * @param ctx Operation context.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify_update(noxtls_xmss_verify_ctx_t *ctx, const uint8_t *data, uint32_t data_len)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -414,6 +544,13 @@ noxtls_return_t noxtls_xmss_verify_update(noxtls_xmss_verify_ctx_t *ctx, const u
     return rc;
 }
 
+/**
+ * @brief XMSS verify final.
+ * @param ctx Operation context.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify_final(noxtls_xmss_verify_ctx_t *ctx, const uint8_t *signature, uint32_t signature_len)
 {
     xmss_params_t ps;
@@ -436,9 +573,11 @@ noxtls_return_t noxtls_xmss_verify_final(noxtls_xmss_verify_ctx_t *ctx, const ui
         rc = NOXTLS_RETURN_NULL;
     } else if(signature_len != p->sig_len) {
         rc = NOXTLS_RETURN_BAD_DATA;
-    } else if((xmss_load_be(signature, (uint32_t)p->idx_bytes) != ctx->idx) ||
-              (noxtls_ct_memcmp(&signature[p->idx_bytes], ctx->r, (size_t)p->n) != 0)) {
+    } else if(xmss_load_be(signature, (uint32_t)p->idx_bytes) != ctx->idx) {
         /* final() must see the signature whose header init() parsed. */
+        rc = NOXTLS_RETURN_BAD_DATA;
+    } else if(noxtls_ct_memcmp(&signature[p->idx_bytes], ctx->r, (size_t)p->n) != 0) {
+        /* Same index but a different randomizer: not the parsed signature. */
         rc = NOXTLS_RETURN_BAD_DATA;
     } else {
         n = (uint32_t)p->n;
@@ -459,6 +598,16 @@ noxtls_return_t noxtls_xmss_verify_final(noxtls_xmss_verify_ctx_t *ctx, const ui
     return rc;
 }
 
+/**
+ * @brief XMSS verify.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_verify(noxtls_xmss_param_t param,
                                    const uint8_t *public_key,
                                    const uint8_t *message,
@@ -487,6 +636,17 @@ noxtls_return_t noxtls_xmss_verify(noxtls_xmss_param_t param,
 
 #if NOXTLS_XMSS_ENABLE_SIGN
 
+/**
+ * @brief XMSS keygen from seed.
+ * @param param Algorithm parameter set identifier.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
                                              const uint8_t *seed,
                                              uint32_t seed_len,
@@ -537,6 +697,15 @@ noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param,
     return rc;
 }
 
+/**
+ * @brief XMSS keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param,
                                    uint8_t *public_key,
                                    uint32_t public_key_len,
@@ -573,6 +742,14 @@ noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param,
 
 #define XMSS_SIGNER_MAGIC 0x584D5353U /* "XMSS" */
 
+/**
+ * @internal
+ * @brief XMSS signer params.
+ * @param signer Signer input.
+ * @param ps Ps parameter.
+ * @param p P input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_signer_params(const noxtls_xmss_signer_t *signer, xmss_params_t *ps, const xmss_params_t **p)
 {
     if(signer == NULL) {
@@ -585,6 +762,17 @@ static noxtls_return_t xmss_signer_params(const noxtls_xmss_signer_t *signer, xm
     return (*p != NULL) ? NOXTLS_RETURN_SUCCESS : NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS signer init.
+ * @param signer Signer parameter.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param persist Persist parameter.
+ * @param persist_user Persist user parameter.
+ * @param reserve Reserve parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer,
                                         noxtls_xmss_param_t param,
                                         uint8_t *secret_key,
@@ -628,6 +816,12 @@ noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS traversal state len.
+ * @param param Algorithm parameter set identifier.
+ * @param bds_k BDS traversal k parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_xmss_traversal_state_len(noxtls_xmss_param_t param, uint32_t bds_k)
 {
     xmss_params_t ps;
@@ -637,6 +831,14 @@ uint32_t noxtls_xmss_traversal_state_len(noxtls_xmss_param_t param, uint32_t bds
 }
 
 /* Build the traversal for index idx and check it against the key's root. */
+/**
+ * @internal
+ * @brief XMSS traversal build.
+ * @param p P input.
+ * @param signer Signer parameter.
+ * @param idx Idx parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_traversal_build(const xmss_params_t *p, noxtls_xmss_signer_t *signer, uint64_t idx)
 {
     xmss_hctx_t hc;
@@ -649,9 +851,11 @@ static noxtls_return_t xmss_traversal_build(const xmss_params_t *p, noxtls_xmss_
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_bds_init(&hc, signer->traversal, signer->traversal_len, signer->bds_k, idx, root);
     }
-    if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(root, &sk[off + (2U * n)], (size_t)n) != 0)) {
-        /* SK_SEED / PUB_SEED do not produce the stored root: corrupt key. */
-        rc = NOXTLS_RETURN_BAD_DATA;
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        if(noxtls_ct_memcmp(root, &sk[off + (2U * n)], (size_t)n) != 0) {
+            /* SK_SEED / PUB_SEED do not produce the stored root: corrupt key. */
+            rc = NOXTLS_RETURN_BAD_DATA;
+        }
     }
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(signer->traversal, signer->traversal_len);
@@ -660,6 +864,14 @@ static noxtls_return_t xmss_traversal_build(const xmss_params_t *p, noxtls_xmss_
     return rc;
 }
 
+/**
+ * @brief XMSS signer attach traversal.
+ * @param signer Signer parameter.
+ * @param state State parameter.
+ * @param state_len State len in bytes.
+ * @param bds_k BDS traversal k parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer,
                                                     uint8_t *state,
                                                     uint32_t state_len,
@@ -709,6 +921,17 @@ noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer
  * Compute the signature for index idx (the index has already been reserved
  * and persisted) into sig.
  */
+/**
+ * @internal
+ * @brief XMSS sign index.
+ * @param p P input.
+ * @param signer Signer parameter.
+ * @param idx Idx parameter.
+ * @param msg Input message buffer.
+ * @param msg_len Input message length in bytes.
+ * @param sig Signature buffer or structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signer_t *signer, uint64_t idx,
                                        const uint8_t *msg, uint32_t msg_len, uint8_t *sig)
 {
@@ -756,7 +979,9 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
             rc = xmss_traversal_build(p, signer, idx);
         }
     }
-    xmss_copy(node, digest, n);
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        xmss_copy(node, digest, n);
+    }
     for(i = 0U; (i < (uint32_t)p->d) && (rc == NOXTLS_RETURN_SUCCESS); i += 1U) {
         uint64_t tree = idx >> (th * (i + 1U));
         uint32_t leaf = (uint32_t)((idx >> (th * i)) & mask);
@@ -789,8 +1014,10 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
      */
     if(rc == NOXTLS_RETURN_SUCCESS) {
         rc = xmss_root_from_digest(&hc, idx, digest, &sig[(uint32_t)p->idx_bytes + n], node);
-        if((rc == NOXTLS_RETURN_SUCCESS) && (noxtls_ct_memcmp(node, root, (size_t)n) != 0)) {
-            rc = NOXTLS_RETURN_FAILED;
+        if(rc == NOXTLS_RETURN_SUCCESS) {
+            if(noxtls_ct_memcmp(node, root, (size_t)n) != 0) {
+                rc = NOXTLS_RETURN_FAILED;
+            }
         }
     }
 #endif
@@ -803,6 +1030,17 @@ static noxtls_return_t xmss_sign_index(const xmss_params_t *p, noxtls_xmss_signe
 /*
  * Body of noxtls_xmss_sign_stateful(); runs with signer->busy set so that a
  * re-entrant sign (e.g. from the persist callback) cannot reuse an index.
+ */
+/**
+ * @internal
+ * @brief XMSS sign stateful locked.
+ * @param signer Signer parameter.
+ * @param p P input.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t xmss_sign_stateful_locked(noxtls_xmss_signer_t *signer,
                                                  const xmss_params_t *p,
@@ -880,6 +1118,15 @@ static noxtls_return_t xmss_sign_stateful_locked(noxtls_xmss_signer_t *signer,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief XMSS sign stateful.
+ * @param signer Signer parameter.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_sign_stateful(noxtls_xmss_signer_t *signer,
                                           const uint8_t *message,
                                           uint32_t message_len,
@@ -907,6 +1154,12 @@ noxtls_return_t noxtls_xmss_sign_stateful(noxtls_xmss_signer_t *signer,
     return rc;
 }
 
+/**
+ * @brief XMSS signer remaining.
+ * @param signer Signer input.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_remaining(const noxtls_xmss_signer_t *signer, uint64_t *remaining)
 {
     xmss_params_t ps;
@@ -924,6 +1177,10 @@ noxtls_return_t noxtls_xmss_signer_remaining(const noxtls_xmss_signer_t *signer,
     return rc;
 }
 
+/**
+ * @brief XMSS signer free.
+ * @param signer Signer parameter.
+ */
 void noxtls_xmss_signer_free(noxtls_xmss_signer_t *signer)
 {
     if(signer == NULL) {
@@ -937,6 +1194,17 @@ void noxtls_xmss_signer_free(noxtls_xmss_signer_t *signer)
 
 #else /* !NOXTLS_XMSS_ENABLE_SIGN: verification-only build */
 
+/**
+ * @brief XMSS keygen from seed.
+ * @param param Algorithm parameter set identifier.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param, const uint8_t *seed, uint32_t seed_len,
                                              uint8_t *public_key, uint32_t public_key_len,
                                              uint8_t *secret_key, uint32_t secret_key_len)
@@ -951,6 +1219,15 @@ noxtls_return_t noxtls_xmss_keygen_from_seed(noxtls_xmss_param_t param, const ui
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS keygen.
+ * @param param Algorithm parameter set identifier.
+ * @param public_key Public key buffer.
+ * @param public_key_len Public key len in bytes.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param, uint8_t *public_key, uint32_t public_key_len,
                                    uint8_t *secret_key, uint32_t secret_key_len)
 {
@@ -962,6 +1239,17 @@ noxtls_return_t noxtls_xmss_keygen(noxtls_xmss_param_t param, uint8_t *public_ke
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS signer init.
+ * @param signer Signer parameter.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param secret_key_len Secret key len in bytes.
+ * @param persist Persist parameter.
+ * @param persist_user Persist user parameter.
+ * @param reserve Reserve parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer, noxtls_xmss_param_t param,
                                         uint8_t *secret_key, uint32_t secret_key_len,
                                         noxtls_xmss_persist_cb_t persist, void *persist_user, uint32_t reserve)
@@ -978,6 +1266,12 @@ noxtls_return_t noxtls_xmss_signer_init(noxtls_xmss_signer_t *signer, noxtls_xms
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS traversal state len.
+ * @param param Algorithm parameter set identifier.
+ * @param bds_k BDS traversal k parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_xmss_traversal_state_len(noxtls_xmss_param_t param, uint32_t bds_k)
 {
     (void)param;
@@ -985,6 +1279,14 @@ uint32_t noxtls_xmss_traversal_state_len(noxtls_xmss_param_t param, uint32_t bds
     return 0U;
 }
 
+/**
+ * @brief XMSS signer attach traversal.
+ * @param signer Signer parameter.
+ * @param state State parameter.
+ * @param state_len State len in bytes.
+ * @param bds_k BDS traversal k parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer, uint8_t *state,
                                                     uint32_t state_len, uint32_t bds_k)
 {
@@ -995,6 +1297,15 @@ noxtls_return_t noxtls_xmss_signer_attach_traversal(noxtls_xmss_signer_t *signer
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS sign stateful.
+ * @param signer Signer parameter.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_sign_stateful(noxtls_xmss_signer_t *signer, const uint8_t *message, uint32_t message_len,
                                           uint8_t *signature, uint32_t *signature_len)
 {
@@ -1008,6 +1319,12 @@ noxtls_return_t noxtls_xmss_sign_stateful(noxtls_xmss_signer_t *signer, const ui
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS signer remaining.
+ * @param signer Signer input.
+ * @param remaining Remaining parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_signer_remaining(const noxtls_xmss_signer_t *signer, uint64_t *remaining)
 {
     (void)signer;
@@ -1017,6 +1334,10 @@ noxtls_return_t noxtls_xmss_signer_remaining(const noxtls_xmss_signer_t *signer,
     return NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief XMSS signer free.
+ * @param signer Signer parameter.
+ */
 void noxtls_xmss_signer_free(noxtls_xmss_signer_t *signer)
 {
     if(signer != NULL) {
@@ -1026,6 +1347,16 @@ void noxtls_xmss_signer_free(noxtls_xmss_signer_t *signer)
 
 #endif /* NOXTLS_XMSS_ENABLE_SIGN */
 
+/**
+ * @brief XMSS sign.
+ * @param param Algorithm parameter set identifier.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param signature Signature buffer.
+ * @param signature_len Signature length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_xmss_sign(noxtls_xmss_param_t param,
                                  const uint8_t *secret_key,
                                  const uint8_t *message,

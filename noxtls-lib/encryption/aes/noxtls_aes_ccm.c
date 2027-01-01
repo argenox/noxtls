@@ -100,13 +100,61 @@ static void ccm_inc_counter(uint8_t *block, uint32_t L)
 static noxtls_return_t ccm_cbc_mac_block(const noxtls_aes_context_t *actx,
                              const uint8_t *block, uint8_t *state)
 {
-    uint32_t i = 0U;
-    for (i = 0U; i < (uint32_t)NOXTLS_AES_BLOCK; i += 1U) {
-        state[i] ^= block[i];
-    }
-    NOXTLS_AES_CHECK(noxtls_aes_encrypt_block_ctx_internal(actx, state, state),
+    noxtls_aes_xor_block(state, state, block);
+    NOXTLS_AES_CHECK(noxtls_aes_encrypt_block_ctx_nowipe_internal(actx, state, state),
         state, NOXTLS_AES_BLOCK, NULL, 0U);
     return NOXTLS_RETURN_SUCCESS;
+}
+
+#if (NOXTLS_FEATURE_AES_ACCEL_NI || NOXTLS_FEATURE_AES_ACCEL_APPLE)
+#define CCM_CTR_BATCH_BLOCKS 8U
+#else
+#define CCM_CTR_BATCH_BLOCKS 4U
+#endif
+
+/**
+ * @brief CTR-encrypt/decrypt @p len bytes in batches of up to CCM_CTR_BATCH_BLOCKS blocks.
+ */
+static noxtls_return_t ccm_ctr_crypt(const noxtls_aes_context_t *actx,
+                                     uint8_t *ctr_block, uint32_t L,
+                                     const uint8_t *in, uint8_t *out, uint32_t len)
+{
+    uint8_t stream[CCM_CTR_BATCH_BLOCKS * NOXTLS_AES_BLOCK];
+    uint32_t offset = 0U;
+    noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
+
+    while ((rc == NOXTLS_RETURN_SUCCESS) && (offset < len)) {
+        uint32_t remain = len - offset;
+        uint32_t blocks = (remain + ((uint32_t)NOXTLS_AES_BLOCK - 1U)) / (uint32_t)NOXTLS_AES_BLOCK;
+        uint32_t take = 0U;
+        uint32_t b = 0U;
+        uint32_t done = 0U;
+
+        if (blocks > CCM_CTR_BATCH_BLOCKS) {
+            blocks = CCM_CTR_BATCH_BLOCKS;
+        }
+        take = blocks * (uint32_t)NOXTLS_AES_BLOCK;
+        if (take > remain) {
+            take = remain;
+        }
+        for (b = 0U; b < blocks; b += 1U) {
+            (void)memcpy(&stream[(size_t)b * NOXTLS_AES_BLOCK], ctr_block, (size_t)NOXTLS_AES_BLOCK);
+            ccm_inc_counter(ctr_block, L);
+        }
+        rc = noxtls_aes_encrypt_blocks_ctx_nowipe_internal(actx, stream, stream, blocks);
+        if (rc == NOXTLS_RETURN_SUCCESS) {
+            for (done = 0U; (done + (uint32_t)NOXTLS_AES_BLOCK) <= take; done += (uint32_t)NOXTLS_AES_BLOCK) {
+                noxtls_aes_xor_block(&out[offset + done], &in[offset + done], &stream[done]);
+            }
+            for (; done < take; done += 1U) {
+                out[offset + done] = (uint8_t)(in[offset + done] ^ stream[done]);
+            }
+            offset += take;
+        }
+    }
+
+    noxtls_secure_zero(stream, sizeof(stream));
+    return rc;
 }
 
 /** Largest AAD length whose CBC-MAC block count (6-byte length header plus
@@ -183,7 +231,7 @@ static noxtls_return_t ccm_encrypt_sw(const noxtls_aes_context_t *actx,
         case 7U: b = (uint8_t)((uint64_t)(uint32_t)plaintext_len >> 56U); break;
         default: b = 0U; break;
         }
-        B0[16U - L + i] = b;
+        B0[nonce_len + 1U + i] = b;
     }
 
     rc = ccm_compute_mac(actx, B0, aad, aad_len, plaintext, plaintext_len, mac_state);
@@ -195,7 +243,7 @@ static noxtls_return_t ccm_encrypt_sw(const noxtls_aes_context_t *actx,
     ctr_block[0] = (uint8_t)(L - 1U);
     noxtls_copy_u8(&ctr_block[1], sizeof(ctr_block) - (size_t)(1), nonce, (size_t)(nonce_len));
 
-    rc = noxtls_aes_encrypt_block_ctx_internal(actx, ctr_block, keystream);
+    rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(actx, ctr_block, keystream);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         goto cleanup;
     }
@@ -205,22 +253,7 @@ static noxtls_return_t ccm_encrypt_sw(const noxtls_aes_context_t *actx,
 
     /* CTR encrypt payload: counter 1, 2, ... */
     ccm_inc_counter(ctr_block, L);
-    for (i = 0U; i < plaintext_len; i += (uint32_t)NOXTLS_AES_BLOCK) {
-        uint32_t take = 0U;
-        uint32_t j = 0U;
-        rc = noxtls_aes_encrypt_block_ctx_internal(actx, ctr_block, keystream);
-        if (rc != NOXTLS_RETURN_SUCCESS) {
-            goto cleanup;
-        }
-        take = plaintext_len - i;
-        if (take > (uint32_t)NOXTLS_AES_BLOCK) {
-            take = (uint32_t)NOXTLS_AES_BLOCK;
-        }
-        for (j = 0U; j < take; j += 1U) {
-            ciphertext[i + j] = (uint8_t)(plaintext[i + j] ^ keystream[j]);
-        }
-        ccm_inc_counter(ctr_block, L);
-    }
+    rc = ccm_ctr_crypt(actx, ctr_block, L, plaintext, ciphertext, plaintext_len);
 
 cleanup:
     if (rc != NOXTLS_RETURN_SUCCESS) {
@@ -263,8 +296,7 @@ noxtls_return_t noxtls_aes_ccm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
             if (plaintext_len > 0xFFFFFFUL) {
                 return NOXTLS_RETURN_INVALID_PARAM;
             }
-        }
-         else {
+        } else {
              /* MISRA 15.7: no remaining alternative */
          }
     }
@@ -292,6 +324,7 @@ noxtls_return_t noxtls_aes_ccm_encrypt(const uint8_t *key, noxtls_aes_type_t typ
             noxtls_secure_zero(ciphertext, (size_t)plaintext_len);
             noxtls_secure_zero(tag, (size_t)tag_len);
         }
+        noxtls_aes_wipe_stack_internal();
         /* The expanded key schedule never outlives the call. */
         noxtls_secure_zero(&actx, sizeof(actx));
         return rc;
@@ -319,10 +352,6 @@ static noxtls_return_t ccm_compute_mac(const noxtls_aes_context_t *actx,
                             uint8_t *mac_state)
 /* NOLINTEND(bugprone-easily-swappable-parameters) */
 {
-    uint32_t i = 0U;
-    uint32_t n_blocks = 0U;
-    uint8_t aad_buf[18];
-
     noxtls_secure_zero((mac_state), (size_t)(NOXTLS_AES_BLOCK));
     if (ccm_lengths_valid(aad_len, payload_len) == 0U) {
         return NOXTLS_RETURN_INVALID_PARAM;
@@ -331,73 +360,62 @@ static noxtls_return_t ccm_compute_mac(const noxtls_aes_context_t *actx,
 
     if (aad_len > 0U) {
         uint32_t aad_enc_len = 0U;
-        const uint8_t *aad_enc = NULL;
+        uint32_t aad_off = 0U;
+        uint8_t block[NOXTLS_AES_BLOCK];
 
+        noxtls_secure_zero(block, sizeof(block));
         if (aad_len < 0xFF00U) {
-            aad_buf[0] = (uint8_t)(aad_len >>8U);
-            aad_buf[1] = (uint8_t)(aad_len & 0xffU);
-            aad_enc = aad_buf;
+            block[0] = (uint8_t)(aad_len >> 8U);
+            block[1] = (uint8_t)(aad_len & 0xffU);
             aad_enc_len = 2U;
         } else {
-            aad_buf[0] = 0xffU;
-            aad_buf[1] = 0xfeU;
-            aad_buf[2] = (uint8_t)(aad_len >>24U);
-            aad_buf[3] = (uint8_t)(aad_len >>16U);
-            aad_buf[4] = (uint8_t)(aad_len >>8U);
-            aad_buf[5] = (uint8_t)(aad_len & 0xffU);
-            aad_enc = aad_buf;
+            block[0] = 0xffU;
+            block[1] = 0xfeU;
+            block[2] = (uint8_t)(aad_len >> 24U);
+            block[3] = (uint8_t)(aad_len >> 16U);
+            block[4] = (uint8_t)(aad_len >> 8U);
+            block[5] = (uint8_t)(aad_len & 0xffU);
             aad_enc_len = 6U;
         }
-        n_blocks = (aad_enc_len + aad_len + ((uint32_t)NOXTLS_AES_BLOCK - 1U)) / (uint32_t)NOXTLS_AES_BLOCK;
-        for (i = 0U; i < n_blocks; i += 1U) {
-            uint8_t block[NOXTLS_AES_BLOCK];
-            uint32_t off = 0U;
-            noxtls_secure_zero((block), (size_t)(NOXTLS_AES_BLOCK));
-            off = i * (uint32_t)NOXTLS_AES_BLOCK;
-            if (off < aad_enc_len) {
-                uint32_t copy = (uint32_t)NOXTLS_AES_BLOCK;
-                uint32_t from_enc = (uint32_t)(aad_enc_len - off);
-                if (from_enc < copy) {
-                    copy = from_enc;
-                }
-                noxtls_copy_u8(block, sizeof(block), &aad_enc[off], (size_t)(copy));
-                if (copy < (uint32_t)NOXTLS_AES_BLOCK) {
-                    uint32_t from_aad = (uint32_t)NOXTLS_AES_BLOCK - copy;
-                    if (from_aad > aad_len) {
-                        from_aad = aad_len;
-                    }
-                    noxtls_copy_u8(&block[copy], sizeof(block) - (size_t)(copy), aad, (size_t)(from_aad));
-                }
-            } else {
-                uint32_t aad_off = (uint32_t)(off - aad_enc_len);
-                if (aad_off < aad_len) {
-                    uint32_t from_aad = (uint32_t)(aad_len - aad_off);
-                    if (from_aad > (uint32_t)NOXTLS_AES_BLOCK) {
-                        from_aad = (uint32_t)NOXTLS_AES_BLOCK;
-                    }
-                    noxtls_copy_u8(block, sizeof(block), &aad[aad_off], (size_t)(from_aad));
-                }
+        {
+            uint32_t first_aad = (uint32_t)NOXTLS_AES_BLOCK - aad_enc_len;
+            if (first_aad > aad_len) {
+                first_aad = aad_len;
             }
+            noxtls_copy_u8(&block[aad_enc_len], sizeof(block) - (size_t)aad_enc_len, aad, (size_t)first_aad);
+            NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, block, mac_state), mac_state, NOXTLS_AES_BLOCK, block, sizeof(block));
+            noxtls_secure_zero(block, sizeof(block));
+            aad_off = first_aad;
+        }
+        while ((aad_len - aad_off) >= (uint32_t)NOXTLS_AES_BLOCK) {
+            NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, &aad[aad_off], mac_state), mac_state, NOXTLS_AES_BLOCK, NULL, 0U);
+            aad_off += (uint32_t)NOXTLS_AES_BLOCK;
+        }
+        if (aad_off < aad_len) {
+            uint32_t rem = aad_len - aad_off;
+            noxtls_copy_u8(block, sizeof(block), &aad[aad_off], (size_t)rem);
             NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, block, mac_state), mac_state, NOXTLS_AES_BLOCK, block, sizeof(block));
             noxtls_secure_zero(block, sizeof(block));
         }
     }
 
-    n_blocks = (payload_len + ((uint32_t)NOXTLS_AES_BLOCK - 1U)) / (uint32_t)NOXTLS_AES_BLOCK;
-    for (i = 0U; i < n_blocks; i += 1U) {
-        uint8_t block[NOXTLS_AES_BLOCK];
+    {
         uint32_t off = 0U;
-        uint32_t copy = 0U;
-        noxtls_secure_zero((block), (size_t)(NOXTLS_AES_BLOCK));
-        off = i * (uint32_t)NOXTLS_AES_BLOCK;
-        copy = payload_len - off;
-        if (copy > (uint32_t)NOXTLS_AES_BLOCK) {
-            copy = (uint32_t)NOXTLS_AES_BLOCK;
+
+        while ((payload_len - off) >= (uint32_t)NOXTLS_AES_BLOCK) {
+            NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, &payload[off], mac_state), mac_state, NOXTLS_AES_BLOCK, NULL, 0U);
+            off += (uint32_t)NOXTLS_AES_BLOCK;
         }
-        noxtls_copy_u8(block, sizeof(block), &payload[off], (size_t)(copy));
-        NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, block, mac_state), mac_state, NOXTLS_AES_BLOCK, block, sizeof(block));
-        /* The payload is the plaintext (TLS CCM records): do not leave it here. */
-        noxtls_secure_zero(block, sizeof(block));
+        if (off < payload_len) {
+            uint8_t block[NOXTLS_AES_BLOCK];
+            uint32_t copy = payload_len - off;
+
+            noxtls_secure_zero(block, sizeof(block));
+            noxtls_copy_u8(block, sizeof(block), &payload[off], (size_t)copy);
+            NOXTLS_AES_CHECK(ccm_cbc_mac_block(actx, block, mac_state), mac_state, NOXTLS_AES_BLOCK, block, sizeof(block));
+            /* The payload is the plaintext (TLS CCM records): do not leave it here. */
+            noxtls_secure_zero(block, sizeof(block));
+        }
     }
     return NOXTLS_RETURN_SUCCESS;
 
@@ -430,7 +448,7 @@ static noxtls_return_t ccm_decrypt_sw(const noxtls_aes_context_t *actx,
     uint8_t B0[NOXTLS_AES_BLOCK];
     uint8_t mac_state[NOXTLS_AES_BLOCK];
     uint8_t ctr_block[NOXTLS_AES_BLOCK];
-    uint8_t keystream[NOXTLS_AES_BLOCK];
+    uint8_t s0[NOXTLS_AES_BLOCK];
     uint8_t expected_tag[NOXTLS_AES_BLOCK];
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -438,34 +456,22 @@ static noxtls_return_t ccm_decrypt_sw(const noxtls_aes_context_t *actx,
     noxtls_secure_zero(B0, sizeof(B0));
     noxtls_secure_zero(mac_state, sizeof(mac_state));
     noxtls_secure_zero(ctr_block, sizeof(ctr_block));
-    noxtls_secure_zero(keystream, sizeof(keystream));
+    noxtls_secure_zero(s0, sizeof(s0));
     noxtls_secure_zero(expected_tag, sizeof(expected_tag));
 
-    /* 1) CTR decrypt to get plaintext (counter 0 = tag mask, 1,2,... = payload) */
+    /* 1) Save S0 = E(CTR_0) once, then CTR decrypt payload (counter 1, 2, ...). */
     ctr_block[0] = (uint8_t)(L - 1U);
     noxtls_copy_u8(&ctr_block[1], sizeof(ctr_block) - (size_t)(1), nonce, (size_t)(nonce_len));
 
-    rc = noxtls_aes_encrypt_block_ctx_internal(actx, ctr_block, keystream);
+    rc = noxtls_aes_encrypt_block_ctx_nowipe_internal(actx, ctr_block, s0);
     if (rc != NOXTLS_RETURN_SUCCESS) {
         goto cleanup;
     }
     ccm_inc_counter(ctr_block, L);
 
-    for (i = 0U; i < ciphertext_len; i += (uint32_t)NOXTLS_AES_BLOCK) {
-        uint32_t take = 0U;
-        uint32_t j = 0U;
-        rc = noxtls_aes_encrypt_block_ctx_internal(actx, ctr_block, keystream);
-        if (rc != NOXTLS_RETURN_SUCCESS) {
-            goto cleanup;
-        }
-        take = ciphertext_len - i;
-        if (take > (uint32_t)NOXTLS_AES_BLOCK) {
-            take = (uint32_t)NOXTLS_AES_BLOCK;
-        }
-        for (j = 0U; j < take; j += 1U) {
-            plaintext[i + j] = (uint8_t)(ciphertext[i + j] ^ keystream[j]);
-        }
-        ccm_inc_counter(ctr_block, L);
+    rc = ccm_ctr_crypt(actx, ctr_block, L, ciphertext, plaintext, ciphertext_len);
+    if (rc != NOXTLS_RETURN_SUCCESS) {
+        goto cleanup;
     }
 
     /* 2) B0 and compute MAC over B0, AAD, plaintext */
@@ -485,7 +491,7 @@ static noxtls_return_t ccm_decrypt_sw(const noxtls_aes_context_t *actx,
         case 7U: b = (uint8_t)((uint64_t)(uint32_t)ciphertext_len >> 56U); break;
         default: b = 0U; break;
         }
-        B0[16U - L + i] = b;
+        B0[nonce_len + 1U + i] = b;
     }
 
     rc = ccm_compute_mac(actx, B0, aad, aad_len, plaintext, ciphertext_len, mac_state);
@@ -493,17 +499,9 @@ static noxtls_return_t ccm_decrypt_sw(const noxtls_aes_context_t *actx,
         goto cleanup;
     }
 
-    /* 3) Tag = MAC XOR E(CTR_0). Recompute counter 0 keystream. */
-    noxtls_secure_zero((ctr_block), (size_t)(NOXTLS_AES_BLOCK));
-    ctr_block[0] = (uint8_t)(L - 1U);
-    noxtls_copy_u8(&ctr_block[1], sizeof(ctr_block) - (size_t)(1), nonce, (size_t)(nonce_len));
-    rc = noxtls_aes_encrypt_block_ctx_internal(actx, ctr_block, keystream);
-    if (rc != NOXTLS_RETURN_SUCCESS) {
-        goto cleanup;
-    }
-
+    /* 3) Tag = MAC XOR S0 (saved from step 1). */
     for (i = 0U; i < tag_len; i += 1U) {
-        expected_tag[i] = (uint8_t)(mac_state[i] ^ keystream[i]);
+        expected_tag[i] = (uint8_t)(mac_state[i] ^ s0[i]);
     }
     if (noxtls_secret_memcmp(expected_tag, tag, (size_t)tag_len) != 0) {
         rc = NOXTLS_RETURN_BAD_DATA;
@@ -517,7 +515,7 @@ cleanup:
     noxtls_secure_zero(expected_tag, sizeof(expected_tag));
     noxtls_secure_zero(B0, sizeof(B0));
     noxtls_secure_zero(ctr_block, sizeof(ctr_block));
-    noxtls_secure_zero(keystream, sizeof(keystream));
+    noxtls_secure_zero(s0, sizeof(s0));
     noxtls_secure_zero(mac_state, sizeof(mac_state));
     return rc;
 }
@@ -549,8 +547,7 @@ noxtls_return_t noxtls_aes_ccm_decrypt(const uint8_t *key, noxtls_aes_type_t typ
         if (ciphertext_len > 0xFFFFFFUL) {
             return NOXTLS_RETURN_INVALID_PARAM;
         }
-    }
-     else {
+    } else {
          /* MISRA 15.7: no remaining alternative */
      }
 #if NOXTLS_PORT_AES_CCM_ACCEL
@@ -575,6 +572,7 @@ noxtls_return_t noxtls_aes_ccm_decrypt(const uint8_t *key, noxtls_aes_type_t typ
         } else {
             noxtls_secure_zero(plaintext, (size_t)ciphertext_len);
         }
+        noxtls_aes_wipe_stack_internal();
         /* The expanded key schedule never outlives the call. */
         noxtls_secure_zero(&actx, sizeof(actx));
         return rc;

@@ -37,6 +37,9 @@
 #include "noxtls_ed25519_ge.h"
 #include "noxtls_ed25519_sc.h"
 #include "pkc/noxtls_pkc_rng.h"
+#if NOXTLS_FEATURE_KEYGEN_PCT
+#include "selftest/noxtls_pct.h"
+#endif
 
 #if NOXTLS_FEATURE_ED25519
 
@@ -167,6 +170,11 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_hash_parts(uint8_t *diges
  */
 static NOXTLS_ED25519_NOINLINE void ed25519_base_encode(uint8_t *out, const uint8_t *s_le)
 {
+#if NOXTLS_PORT_ED25519_ACCEL
+    if (noxtls_ed25519_base_encode_accel_port(out, s_le) == NOXTLS_RETURN_SUCCESS) {
+        return;
+    }
+#endif
     ge25519_n_t P_n;
 
     ge25519_scalarmult_base_n(&P_n, s_le);
@@ -292,6 +300,7 @@ static noxtls_return_t ed25519_expand_seed(const uint8_t *seed,
 }
 
 /**
+ * @internal
  * @brief Core Ed25519 signing: pure, ctx, or prehash variant controlled by @p phflag and @p ctx_str.
  *
  * @param[in] private_key 32-byte seed/private key material.
@@ -406,7 +415,9 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_verify_finalize(const uin
     uint8_t k_le[NOXTLS_ED25519_FE25519_BYTES];
     ge25519_n_t A_n;
 
-    if(public_key == NULL || signature == NULL || k_in == NULL) { return NOXTLS_RETURN_NULL; }
+    if(public_key == NULL || signature == NULL || k_in == NULL) {
+        return NOXTLS_RETURN_NULL;
+    }
 
     if(ed25519_s_is_canonical(signature) == 0) {
         return NOXTLS_RETURN_FAILED;
@@ -415,26 +426,31 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_verify_finalize(const uin
     {
         /* Platform verifier: a definitive answer skips the software group arithmetic. */
         noxtls_return_t port_rc = noxtls_ed25519_verify_accel_port(public_key, signature, k_in);
-        if((port_rc == NOXTLS_RETURN_SUCCESS) || (port_rc == NOXTLS_RETURN_FAILED)) { return port_rc; }
+        if((port_rc == NOXTLS_RETURN_SUCCESS) || (port_rc == NOXTLS_RETURN_FAILED)) {
+            return port_rc;
+        }
     }
 #endif
 
     rc = ge25519_decode_n(&A_n, public_key);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
-    /* Reject small-order public keys ([8]A == O) to prevent trivial / cross-message forgeries. */
+    /* Reject small-order public keys ([8]A == O) to prevent trivial / cross-message forgeries.
+     * On complete twisted Edwards coordinates (X:Y:Z) with Z != 0, (X/Z, Y/Z) == (0, 1) iff
+     * X == 0 and Y == Z mod p, avoiding a full field inversion during verification. */
     {
-        static const uint8_t k_ed25519_identity[NOXTLS_ED25519_FE25519_BYTES] = { 0x01U };
         ge25519_n_t A2;
         ge25519_n_t A4;
         ge25519_n_t A8;
-        uint8_t enc8[NOXTLS_ED25519_FE25519_BYTES];
         ge25519_n_dbl(&A2, &A_n);
         ge25519_n_dbl(&A4, &A2);
         ge25519_n_dbl(&A8, &A4);
-        ge25519_encode_n(enc8, &A8);
-        if(noxtls_secret_memcmp(enc8, k_ed25519_identity, NOXTLS_ED25519_FE25519_BYTES) == 0) {
-            return NOXTLS_RETURN_FAILED;
+        if(fe25519_native_iszero(&A8.X) != 0U) {
+            if(fe25519_native_equal(&A8.Y, &A8.Z) != 0U) {
+                return NOXTLS_RETURN_FAILED;
+            }
         }
     }
 
@@ -445,6 +461,7 @@ static NOXTLS_ED25519_NOINLINE noxtls_return_t ed25519_verify_finalize(const uin
 }
 
 /**
+ * @internal
  * @brief Core Ed25519 verification with the same dom2 / prehash rules as `ed25519_sign_internal`.
  * @param[in] public_key 32-byte public key encoding.
  * @param[in] noxtls_message Message bytes (or prehash input when @p phflag is prehash).
@@ -469,15 +486,23 @@ static noxtls_return_t ed25519_verify_internal(const uint8_t *public_key,
     const uint8_t *m_body = noxtls_message;
     uint32_t m_len = message_len;
 
-    if((public_key == NULL) || (signature == NULL)) { return NOXTLS_RETURN_NULL; }
-    if((noxtls_message == NULL) && (message_len != 0U)) { return NOXTLS_RETURN_NULL; }
+    if((public_key == NULL) || (signature == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((noxtls_message == NULL) && (message_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
     rc = ed25519_check_dom_params(phflag, ctx_str, ctx_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
     if(phflag == NOXTLS_ED25519_PH_FLAG_PREHASH) {
         rc = ed25519_hash_parts(ph_digest, NOXTLS_ED25519_PH_FLAG_PURE, NULL, 0U, NULL, 0U, NULL, 0U,
                                 noxtls_message, message_len);
-        if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            return rc;
+        }
         m_body = ph_digest;
         m_len = NOXTLS_ED25519_SHA512_DIGEST_BYTES;
     }
@@ -488,11 +513,15 @@ static noxtls_return_t ed25519_verify_internal(const uint8_t *public_key,
      * equation check (wolfSSL-compatible); only its 32 encoding bytes are used.
      * S is checked before hashing so non-canonical signatures are rejected early.
      */
-    if(ed25519_s_is_canonical(signature) == 0) { return NOXTLS_RETURN_FAILED; }
+    if(ed25519_s_is_canonical(signature) == 0) {
+        return NOXTLS_RETURN_FAILED;
+    }
 
     rc = ed25519_hash_parts(k_in, phflag, ctx_str, ctx_len, signature, NOXTLS_ED25519_FE25519_BYTES,
                             public_key, NOXTLS_ED25519_FE25519_BYTES, m_body, m_len);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
     return ed25519_verify_finalize(public_key, signature, k_in);
 }
@@ -563,6 +592,10 @@ noxtls_return_t noxtls_ed25519_sign_keypair(const noxtls_ed25519_keypair_t *keyp
     if(keypair->ready == 0U) {
         return NOXTLS_RETURN_NOT_INITIALIZED;
     }
+    /* A clamped scalar always has this bit set: without it there is no private key. */
+    if((keypair->s[NOXTLS_ED25519_FE25519_BYTES - 1U] & NOXTLS_ED25519_SCALAR_CLAMP_BYTE31_OR) == 0U) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     return ed25519_sign_expanded(keypair->s, keypair->prefix, keypair->public_key,
                                  noxtls_message, message_len, signature,
                                  NOXTLS_ED25519_PH_FLAG_PURE, NULL, 0);
@@ -600,6 +633,13 @@ noxtls_return_t noxtls_ed25519_verify(const uint8_t *public_key,
     return ed25519_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED25519_PH_FLAG_PURE, NULL, 0);
 }
 
+/**
+ * @brief Ed25519 verify stream init.
+ * @param ctx Operation context.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_init(noxtls_ed25519_verify_stream_ctx_t *ctx,
                                                   const uint8_t *public_key,
                                                   const uint8_t *signature)
@@ -614,19 +654,32 @@ noxtls_return_t noxtls_ed25519_verify_stream_init(noxtls_ed25519_verify_stream_c
     noxtls_copy_u8(ctx->signature, sizeof(ctx->signature), signature, (size_t)NOXTLS_ED25519_SIGNATURE_SIZE);
 
     rc = noxtls_sha512_init(&ctx->hash_ctx, NOXTLS_HASH_SHA_512);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
     rc = noxtls_sha512_update(&ctx->hash_ctx, signature, NOXTLS_ED25519_FE25519_BYTES);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
     rc = noxtls_sha512_update(&ctx->hash_ctx, public_key, NOXTLS_ED25519_FE25519_BYTES);
-    if(rc != NOXTLS_RETURN_SUCCESS) { return rc; }
+    if(rc != NOXTLS_RETURN_SUCCESS) {
+        return rc;
+    }
 
 
     ctx->initialized = 1U;
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Ed25519 verify stream update.
+ * @param ctx Operation context.
+ * @param message_part Message part input.
+ * @param message_part_len Message part len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_update(noxtls_ed25519_verify_stream_ctx_t *ctx,
                                                     const uint8_t *message_part,
                                                     uint32_t message_part_len)
@@ -647,6 +700,11 @@ noxtls_return_t noxtls_ed25519_verify_stream_update(noxtls_ed25519_verify_stream
     return noxtls_sha512_update(&ctx->hash_ctx, message_part, message_part_len);
 }
 
+/**
+ * @brief Ed25519 verify stream final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed25519_verify_stream_final(noxtls_ed25519_verify_stream_ctx_t *ctx)
 {
     uint8_t k_in[NOXTLS_ED25519_SHA512_DIGEST_BYTES];
@@ -668,6 +726,16 @@ noxtls_return_t noxtls_ed25519_verify_stream_final(noxtls_ed25519_verify_stream_
     return ed25519_verify_finalize(ctx->public_key, ctx->signature, k_in);
 }
 
+/**
+ * @brief Ed25519 verify split.
+ * @param public_key Public key buffer.
+ * @param message_part_a Message part a input.
+ * @param message_part_a_len Message part a len in bytes.
+ * @param message_part_b Message part b input.
+ * @param message_part_b_len Message part b len in bytes.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_ed25519_verify_split(const uint8_t *public_key,
                                             const uint8_t *message_part_a,
                                             uint32_t message_part_a_len,
@@ -713,8 +781,12 @@ noxtls_return_t noxtls_ed25519ctx_sign(const uint8_t *private_key,
                                        uint32_t message_len,
                                        uint8_t *signature)
 {
-    if((context == NULL) && (context_len != 0U)) { return NOXTLS_RETURN_NULL; }
-    if((context_len < 1U) || (context_len > NOXTLS_ED25519_CONTEXT_MAX)) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if((context == NULL) && (context_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((context_len < 1U) || (context_len > NOXTLS_ED25519_CONTEXT_MAX)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     return ed25519_sign_internal(private_key, noxtls_message, message_len, signature, NOXTLS_ED25519_PH_FLAG_PURE, context, context_len);
 }
 
@@ -735,8 +807,12 @@ noxtls_return_t noxtls_ed25519ctx_verify(const uint8_t *public_key,
                                          uint32_t message_len,
                                          const uint8_t *signature)
 {
-    if((context == NULL) && (context_len != 0U)) { return NOXTLS_RETURN_NULL; }
-    if((context_len < 1U) || (context_len > NOXTLS_ED25519_CONTEXT_MAX)) { return NOXTLS_RETURN_INVALID_PARAM; }
+    if((context == NULL) && (context_len != 0U)) {
+        return NOXTLS_RETURN_NULL;
+    }
+    if((context_len < 1U) || (context_len > NOXTLS_ED25519_CONTEXT_MAX)) {
+        return NOXTLS_RETURN_INVALID_PARAM;
+    }
     return ed25519_verify_internal(public_key, noxtls_message, message_len, signature, NOXTLS_ED25519_PH_FLAG_PURE, context, context_len);
 }
 
@@ -782,7 +858,9 @@ noxtls_return_t noxtls_ed25519_generate_key(uint8_t *private_key, uint8_t *publi
 {
     noxtls_return_t rc = NOXTLS_RETURN_FAILED;
 
-    if((private_key == NULL) || (public_key == NULL)) { return NOXTLS_RETURN_NULL; }
+    if((private_key == NULL) || (public_key == NULL)) {
+        return NOXTLS_RETURN_NULL;
+    }
     /* Shared PKC CTR-DRBG seeded from noxtls_drbg_get_entropy() (the same source
      * drbg_instantiate() used for the former NULL-entropy private instance);
      * a failed generate fails closed, wipes the seed and re-instantiates next call. */
@@ -794,6 +872,14 @@ noxtls_return_t noxtls_ed25519_generate_key(uint8_t *private_key, uint8_t *publi
     if(rc != NOXTLS_RETURN_SUCCESS) {
         noxtls_secure_zero(private_key, (size_t)(NOXTLS_ED25519_DRBG_SEED_BITS / 8U));
     }
+#if NOXTLS_FEATURE_KEYGEN_PCT
+    if(rc == NOXTLS_RETURN_SUCCESS) {
+        rc = noxtls_pct_ed25519(private_key, public_key);
+        if(rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(private_key, (size_t)(NOXTLS_ED25519_DRBG_SEED_BITS / 8U));
+        }
+    }
+#endif
     return rc;
 }
 

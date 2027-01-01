@@ -133,21 +133,19 @@ int main(void)
 noxtls_return_t noxtls_camellia_encrypt_data(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type, noxtls_camellia_mode_t mode);
 ```
 
-Encrypt a buffer with Camellia in the mode selected at run time.
-
-Dispatches to noxtls_camellia_encrypt_ecb, noxtls_camellia_encrypt_cbc, noxtls_camellia_encrypt_ctr, noxtls_camellia_encrypt_cfb or noxtls_camellia_encrypt_ofb. Length, padding, IV and aliasing rules are those of the selected function.
+Camellia Encrypt Data
 
 **Parameters:**
 
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Input, data_len bytes.
-- `data_len` (in): Input length in bytes.
-- `iv` (in): 16-byte IV or initial counter block, as the mode requires. Ignored for ECB.
-- `output` (out): Caller-allocated output buffer, sized as the selected mode requires.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-- `mode` (in): NOXTLS_CAMELLIA_ECB, NOXTLS_CAMELLIA_CBC, NOXTLS_CAMELLIA_CTR, NOXTLS_CAMELLIA_CFB or NOXTLS_CAMELLIA_OFB.
+- `key` (in): The key value.
+- `data` (in): The data value.
+- `data_len` (in): The data length value.
+- `iv` (in): The iv value.
+- `output` (out): The output value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_MODE for an unknown mode. Otherwise the error of the selected mode function.
+**Returns:** The return value.
 
 ### `noxtls_camellia_decrypt_data`
 
@@ -155,21 +153,19 @@ Dispatches to noxtls_camellia_encrypt_ecb, noxtls_camellia_encrypt_cbc, noxtls_c
 noxtls_return_t noxtls_camellia_decrypt_data(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type, noxtls_camellia_mode_t mode);
 ```
 
-Decrypt a buffer with Camellia in the mode selected at run time.
-
-Dispatches to noxtls_camellia_decrypt_ecb, noxtls_camellia_decrypt_cbc, noxtls_camellia_decrypt_ctr, noxtls_camellia_decrypt_cfb or noxtls_camellia_decrypt_ofb. Length, padding, IV and aliasing rules are those of the selected function.
+Camellia Decrypt Data
 
 **Parameters:**
 
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Input, data_len bytes.
-- `data_len` (in): Input length in bytes.
-- `iv` (in): 16-byte IV or initial counter block, as the mode requires. Ignored for ECB.
-- `output` (out): Caller-allocated output buffer, sized as the selected mode requires.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-- `mode` (in): NOXTLS_CAMELLIA_ECB, NOXTLS_CAMELLIA_CBC, NOXTLS_CAMELLIA_CTR, NOXTLS_CAMELLIA_CFB or NOXTLS_CAMELLIA_OFB.
+- `key` (in): The key value.
+- `data` (in): The data value.
+- `data_len` (in): The data length value.
+- `iv` (in): The iv value.
+- `output` (out): The output value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_MODE for an unknown mode. Otherwise the error of the selected mode function.
+**Returns:** The return value.
 
 ### `noxtls_camellia_init`
 
@@ -177,20 +173,18 @@ Dispatches to noxtls_camellia_decrypt_ecb, noxtls_camellia_decrypt_cbc, noxtls_c
 noxtls_return_t noxtls_camellia_init(noxtls_camellia_context_t *ctx, const uint8_t *key, const uint8_t *iv, noxtls_camellia_type_t type, noxtls_camellia_mode_t mode, noxtls_camellia_operation_t op);
 ```
 
-Initialize a streaming Camellia context for ECB, CBC, CTR, CFB or OFB.
-
-The context is zeroed first. The raw key is copied into ctx. The IV is copied, so the caller's buffers can be released after the call.
+Initialize the Camellia context.
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated context. Holds key material until noxtls_camellia_final wipes it. If you abandon the operation, wipe ctx with noxtls_secure_zero. One context serves one operation and must not be shared between threads.
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-- `iv` (in): 16-byte IV or initial counter block. Required for CTR, CFB and OFB. For CBC, NULL selects an all-zero IV. Ignored for ECB.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-- `mode` (in): NOXTLS_CAMELLIA_ECB, NOXTLS_CAMELLIA_CBC, NOXTLS_CAMELLIA_CTR, NOXTLS_CAMELLIA_CFB or NOXTLS_CAMELLIA_OFB.
-- `op` (in): NOXTLS_CAMELLIA_OP_ENCRYPT or NOXTLS_CAMELLIA_OP_DECRYPT.
+- `ctx` (out): The context value.
+- `key` (in): The key value.
+- `iv` (in): The iv value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
+- `op` (in): The operation value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or key is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. NOXTLS_RETURN_INVALID_PARAM if iv is NULL for CTR, CFB or OFB. NOXTLS_RETURN_INVALID_MODE for an unknown mode.
+**Returns:** The return value.
 
 ### `noxtls_camellia_update`
 
@@ -198,19 +192,17 @@ The context is zeroed first. The raw key is copied into ctx. The IV is copied, s
 noxtls_return_t noxtls_camellia_update(noxtls_camellia_context_t *ctx, const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t *output_len);
 ```
 
-Feed data through a streaming Camellia context.
-
-CTR, CFB and OFB write exactly input_len bytes. ECB and CBC buffer up to 15 bytes internally and write only complete 16-byte blocks, so a call can write up to 15 bytes more than input_len, or fewer. Size the output buffer as input_len + 15 for ECB and CBC.
+Update the Camellia context.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_camellia_init.
-- `input` (in): Input bytes. May be NULL only when input_len is 0.
-- `input_len` (in): Input length in bytes.
-- `output` (out): Caller-allocated output buffer: input_len bytes for CTR, CFB and OFB, input_len + 15 bytes for ECB and CBC. Use a buffer separate from input.
-- `output_len` (out): Receives the number of bytes written to output.
+- `ctx` (in): The context value.
+- `input` (in): The input value.
+- `input_len` (in): The input length value.
+- `output` (out): The output value.
+- `output_len` (out): The output length value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or input or output is NULL with input_len greater than 0. NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. NOXTLS_RETURN_INVALID_MODE if the context holds an unknown mode. NOXTLS_RETURN_FAILED if the block cipher fails.
+**Returns:** The return value.
 
 ### `noxtls_camellia_final`
 
@@ -218,17 +210,15 @@ CTR, CFB and OFB write exactly input_len bytes. ECB and CBC buffer up to 15 byte
 noxtls_return_t noxtls_camellia_final(noxtls_camellia_context_t *ctx, uint8_t *output, uint32_t *output_len);
 ```
 
-Finish a streaming Camellia operation and wipe the context.
-
-CTR, CFB and OFB write nothing. ECB and CBC encryption write one final block if a partial block is buffered; the partial block is padded with zero bytes. ECB and CBC decryption fail if the total ciphertext length was not a multiple of 16. On success the context is wiped; call noxtls_camellia_init again before reuse. On an error return the context is not wiped: wipe it with noxtls_secure_zero.
+Finalize the Camellia context.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_camellia_init.
-- `output` (out): Caller-allocated buffer of at least 16 bytes for the final block. May be NULL when no partial block is pending.
-- `output_len` (out): Receives 0 or 16: the number of bytes written to output.
+- `ctx` (in): The context value.
+- `output` (out): The output value.
+- `output_len` (out): The output length value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or output is NULL while a final block is pending. NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. NOXTLS_RETURN_INVALID_BLOCK_SIZE when decrypting ECB or CBC input that is not a whole number of blocks. NOXTLS_RETURN_INVALID_MODE if the context holds an unknown mode. NOXTLS_RETURN_FAILED if the block cipher fails.
+**Returns:** The return value.
 
 ### `noxtls_camellia_self_test`
 
@@ -236,9 +226,9 @@ CTR, CFB and OFB write nothing. ECB and CBC encryption write one final block if 
 noxtls_return_t noxtls_camellia_self_test(void);
 ```
 
-Run the Camellia known-answer self-test (RFC 3713 test vectors).
+Camellia Self Test (RFC 3713 Appendix A vectors)
 
-**Returns:** NOXTLS_RETURN_SUCCESS if every vector matches. NOXTLS_RETURN_FAILED otherwise.
+**Returns:** The return value.
 
 ### `noxtls_camellia_encrypt_ecb`
 
@@ -246,20 +236,18 @@ Run the Camellia known-answer self-test (RFC 3713 test vectors).
 noxtls_return_t noxtls_camellia_encrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Encrypt with Camellia-ECB.
-
-Each 16-byte block is encrypted independently. No padding is added. On a block cipher failure the output is zeroed.
+Camellia Encrypt in ECB Mode Electronic Codebook mode: Each block is encrypted independently. No IV is required or used.
 
 **Parameters:**
 
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): Unused. Pass NULL.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place).
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
+- `key`: is a pointer to the encryption key
+- `data`: is a pointer to the plaintext to be encrypted
+- `data_len`: is the length of the plaintext in bytes
+- `iv`: is not used (can be NULL)
+- `output`: is the output buffer where the encrypted plaintext will be placed
+- `type`: is the Camellia variant, 128, 192, 256
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_* on failure
 
 ### `noxtls_camellia_decrypt_ecb`
 
@@ -267,20 +255,18 @@ Each 16-byte block is encrypted independently. No padding is added. On a block c
 noxtls_return_t noxtls_camellia_decrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Decrypt whole blocks with Camellia-ECB.
-
-No padding is removed. On a block cipher failure the output is zeroed.
+Camellia Decrypt in ECB Mode
 
 **Parameters:**
 
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): Unused. Pass NULL.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
+- `key`: is a pointer to the decryption key
+- `data`: is a pointer to the ciphertext to be decrypted
+- `data_len`: is the length of the ciphertext in bytes
+- `iv`: is not used (can be NULL)
+- `output`: is the output buffer where the decrypted ciphertext will be placed
+- `type`: is the Camellia variant, 128, 192, 256
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_* on failure
 
 ### `noxtls_camellia_encrypt_cbc`
 
@@ -288,20 +274,7 @@ No padding is removed. On a block cipher failure the output is zeroed.
 noxtls_return_t noxtls_camellia_encrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Encrypt with Camellia-CBC.
-
-If data_len is not a multiple of 16, the final partial block is padded with zero bytes and one full ciphertext block is written for it. The padding length is not recorded: apply an unambiguous padding yourself and pass whole blocks when the receiver must recover the exact length. On a block cipher failure the output is zeroed.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Must be unpredictable and unique per message under one key. NULL selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
-- `output` (out): Caller-allocated buffer of data_len rounded up to a multiple of 16 bytes. May be exactly data when data_len is a multiple of 16.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is within 15 bytes of UINT32_MAX. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Encrypt in CBC Mode
 
 ### `noxtls_camellia_decrypt_cbc`
 
@@ -309,20 +282,7 @@ If data_len is not a multiple of 16, the final partial block is padded with zero
 noxtls_return_t noxtls_camellia_decrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Decrypt with Camellia-CBC.
-
-No padding is removed: the caller strips and validates padding. CBC gives no integrity protection, so authenticate the ciphertext before decrypting. On a block cipher failure the output is zeroed.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption. NULL selects an all-zero IV.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Decrypt in CBC Mode
 
 ### `noxtls_camellia_encrypt_ctr`
 
@@ -330,20 +290,7 @@ No padding is removed: the caller strips and validates padding. CBC gives no int
 noxtls_return_t noxtls_camellia_encrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Encrypt with Camellia-CTR.
-
-The 16-byte counter block is incremented as one 128-bit big-endian integer after each block. Any length is accepted and no padding is used. On a block cipher failure the output is zeroed.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte initial counter block. A (key, counter block) pair must never be reused. NULL selects an all-zero counter block, which is only acceptable for single-use keys.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Encrypt in CTR Mode
 
 ### `noxtls_camellia_decrypt_ctr`
 
@@ -351,20 +298,7 @@ The 16-byte counter block is incremented as one 128-bit big-endian integer after
 noxtls_return_t noxtls_camellia_decrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Decrypt with Camellia-CTR.
-
-CTR is its own inverse: this function calls noxtls_camellia_encrypt_ctr with the same arguments.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte initial counter block used for encryption.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Decrypt in CTR Mode (same as encrypt: XOR with keystream)
 
 ### `noxtls_camellia_encrypt_cfb`
 
@@ -372,20 +306,7 @@ CTR is its own inverse: this function calls noxtls_camellia_encrypt_ctr with the
 noxtls_return_t noxtls_camellia_encrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Encrypt with Camellia-CFB128 (128-bit feedback).
-
-Any length is accepted and no padding is used. On a block cipher failure the output is zeroed.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Must be unique per message under one key. NULL selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Encrypt in CFB Mode
 
 ### `noxtls_camellia_decrypt_cfb`
 
@@ -393,20 +314,7 @@ Any length is accepted and no padding is used. On a block cipher failure the out
 noxtls_return_t noxtls_camellia_decrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Decrypt with Camellia-CFB128 (128-bit feedback).
-
-Inverse of noxtls_camellia_encrypt_cfb. On a block cipher failure the output is zeroed.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption. NULL selects an all-zero IV.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Decrypt in CFB Mode
 
 ### `noxtls_camellia_encrypt_ofb`
 
@@ -414,20 +322,18 @@ Inverse of noxtls_camellia_encrypt_cfb. On a block cipher failure the output is 
 noxtls_return_t noxtls_camellia_encrypt_ofb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Encrypt with Camellia-OFB.
-
-Any length is accepted and no padding is used. On a block cipher failure the output is zeroed.
+Camellia Encrypt in OFB Mode Output Feedback mode: Generates a keystream by repeatedly encrypting the IV or previous keystream block, which is XORed with the plaintext.
 
 **Parameters:**
 
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Must be unique per message under one key. NULL selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
+- `key`: is a pointer to the encryption key
+- `data`: is a pointer to the plaintext to be encrypted
+- `data_len`: is the length of the plaintext in bytes
+- `iv`: is the Initialization Vector (16 bytes). Required: NULL is rejected.
+- `output`: is the output buffer where the encrypted plaintext will be placed
+- `type`: is the Camellia variant, 128, 192, 256
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+**Returns:** NOXTLS_RETURN_SUCCESS on success
 
 ### `noxtls_camellia_decrypt_ofb`
 
@@ -435,18 +341,5 @@ Any length is accepted and no padding is used. On a block cipher failure the out
 noxtls_return_t noxtls_camellia_decrypt_ofb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_camellia_type_t type);
 ```
 
-Decrypt with Camellia-OFB.
-
-OFB is its own inverse: this function calls noxtls_camellia_encrypt_ofb with the same arguments.
-
-**Parameters:**
-
-- `key` (in): Camellia key: 16, 24 or 32 bytes for NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_CAMELLIA_128_BIT, NOXTLS_CAMELLIA_192_BIT or NOXTLS_CAMELLIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+Camellia Decrypt in OFB Mode (same as encrypt: same keystream XOR with ciphertext)
 

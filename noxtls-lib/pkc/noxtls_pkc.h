@@ -33,6 +33,10 @@
 #include <stdint.h>
 #include "noxtls_common.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Forward declarations - headers included separately as needed */
 /* #include "rsa/noxtls_rsa.h" */
 /* #include "ecc/noxtls_ecc.h" */
@@ -44,6 +48,12 @@
 /* #include "falcon/noxtls_falcon.h" */
 /* #include "lms/noxtls_lms.h" */
 /* #include "xmss/noxtls_xmss.h" */
+
+#ifdef __cplusplus
+}
+#endif
+
+/** @} */
 
 #endif /* NOXTLS_PKC_H_ */
 

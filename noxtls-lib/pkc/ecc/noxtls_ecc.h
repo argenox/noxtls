@@ -54,6 +54,22 @@
 #if NOXTLS_ECC_P256_LOW_RAM_VERIFY && !NOXTLS_ECC_P256_FLASH_PRECOMPUTE
 #error "NOXTLS_ECC_P256_LOW_RAM_VERIFY requires NOXTLS_ECC_P256_FLASH_PRECOMPUTE"
 #endif
+/* secp384r1 on dedicated limb arithmetic, with a read-only generator table. */
+#ifndef NOXTLS_ECC_P384_FAST
+#define NOXTLS_ECC_P384_FAST 1
+#endif
+#ifndef NOXTLS_ECC_P384_FLASH_PRECOMPUTE
+#define NOXTLS_ECC_P384_FLASH_PRECOMPUTE 1
+#endif
+#ifndef NOXTLS_ECC_P384_COMB_WIDTH
+#define NOXTLS_ECC_P384_COMB_WIDTH 6
+#endif
+#ifndef NOXTLS_ECC_P384_ASM
+#define NOXTLS_ECC_P384_ASM 1
+#endif
+#if (NOXTLS_ECC_P384_COMB_WIDTH != 4) && (NOXTLS_ECC_P384_COMB_WIDTH != 6)
+#error "NOXTLS_ECC_P384_COMB_WIDTH must be 4 or 6"
+#endif
 /* Timing and accelerator counters are intended for targeted investigations.
  * Keep them out of normal products unless explicitly requested at build time. */
 #ifndef NOXTLS_ECC_PERFORMANCE_DIAGNOSTICS
@@ -217,45 +233,38 @@ typedef struct {
     uint8_t Z[ECC_MAX_KEY_SIZE];
     uint16_t padding; /* explicit padding to avoid C4820 after Z */
 } ecc_jpoint_t;
+/**
+ * @brief ECC curve get.
+ * @param curve_type Elliptic curve identifier.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 NOXTLS_MSVC_WARNING_POP
 
 
 /* Curve Operations */
-/**
- * @brief Return the shared read-only parameters of a built-in curve.
- *
- * @param[in] curve_type Curve id (NOXTLS_ECC_SECP256R1, NOXTLS_ECC_SECP384R1 and so on).
- * @return Pointer to library-owned constant parameters, or NULL when the curve is unknown or
- *         disabled at build time (its NOXTLS_ECC_ENABLE_ macro is 0). Never free or modify the
- *         result. Valid for the lifetime of the program.
- */
+/** Shared read-only parameters of @p curve_type, or NULL when the curve is unknown
+ *  or disabled at build time (NOXTLS_ECC_ENABLE_<curve>=0). Never freed. */
 const ecc_curve_params_t *noxtls_ecc_curve_get(ecc_curve_t curve_type);
 /**
- * @brief Fill a caller-owned parameter structure with the parameters of a built-in curve.
- *
- * @details p, a, b and n in the result point at shared read-only constants. Nothing is allocated.
- * Most code can use noxtls_ecc_curve_get() instead and avoid the copy.
- * @param[out] curve Structure to fill. Caller-allocated.
- * @param[in] curve_type Curve id (NOXTLS_ECC_SECP256R1 and so on).
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if curve is NULL.
- *         NOXTLS_RETURN_FAILED for an unknown or disabled curve.
+ * @brief Fill @p curve with the parameters of @p curve_type. p, a, b and n point at
+ *  shared read-only constants (no allocation); NOXTLS_RETURN_FAILED for an
+ * unknown or disabled curve.
+ * @param curve Elliptic curve parameters.
+ * @param curve_type Elliptic curve identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_curve_init(ecc_curve_params_t *curve, ecc_curve_t curve_type);
 /**
- * @brief Clear a curve parameter structure.
- *
- * @details Parameter buffers are not freed: library parameters are read-only constants and
- * caller-built buffers stay owned by the caller.
- * @param[in,out] curve Structure to clear.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if curve is NULL.
+ * @brief Clear @p curve. Parameter buffers are not freed (library parameters are
+ * read-only constants; caller-built buffers stay owned by the caller).
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_curve_free(ecc_curve_params_t *curve);
 /**
- * @brief Return the length in bytes of the group order n of a curve.
- *
- * @param[in] curve Curve parameters. May be NULL.
- * @return curve->n_size when set, otherwise curve->size. Equal to the coordinate size for every
- *         curve except secp224k1 (29 instead of 28). 0 if curve is NULL.
+ * @brief Length in bytes of the group order n (curve->n_size, or curve->size when unset).
+ * @param curve Elliptic curve parameters.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_ecc_curve_order_size(const ecc_curve_params_t *curve);
 /**
@@ -279,36 +288,27 @@ noxtls_return_t noxtls_ecc_random_scalar(uint8_t *out, const ecc_curve_params_t 
 
 /* Point Operations */
 /**
- * @brief Zero a point and set its coordinate size.
- *
- * @details An all-zero point represents the point at infinity.
- * @param[out] point Point to initialize. Caller-allocated. Holds no heap memory.
- * @param[in] size Coordinate size in bytes (curve->size, at most ECC_MAX_KEY_SIZE). Stored without
- *            a range check.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if point is NULL.
+ * @brief ECC point init.
+ * @param point Elliptic curve point.
+ * @param size Size in bytes or limbs.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_init(ecc_point_t *point, uint32_t size);
 /**
- * @brief Add two affine points: result = p1 + p2.
- *
- * @details Handles the point at infinity, doubling (p1 equal to p2) and inverse points. Inputs are
- * not checked to be on the curve. Not constant time with respect to the points: use it for public
- * data.
- * @param[out] result Receives the sum. May alias p1 or p2.
- * @param[in] p1 First point, coordinates big-endian, curve->size bytes each.
- * @param[in] p2 Second point.
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_FAILED for an invalid curve size or an arithmetic failure.
+ * @brief ECC point add.
+ * @param result Output result.
+ * @param p1 P1 input.
+ * @param p2 P2 input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_add(ecc_point_t *result, const ecc_point_t *p1, const ecc_point_t *p2, const ecc_curve_params_t *curve);
 /**
- * @brief Double an affine point: result = 2 * p.
- *
- * @param[out] result Receives the doubled point. May alias p.
- * @param[in] p Point to double.
- * @param[in] curve Curve parameters.
- * @return Same as noxtls_ecc_point_add(result, p, p, curve).
+ * @brief ECC point double.
+ * @param result Output result.
+ * @param p P input.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_double(ecc_point_t *result, const ecc_point_t *p, const ecc_curve_params_t *curve);
 /** Optional cooperative service hook; the portable implementation is a no-op.
@@ -319,88 +319,67 @@ noxtls_return_t noxtls_ecc_point_double(ecc_point_t *result, const ecc_point_t *
  */
 #define NOXTLS_ECC_COOPERATIVE_SERVICE_VERSION 3
 /**
- * @brief Cooperative service hook called at software ECC arithmetic boundaries.
- *
- * @details The portable implementation is a weak no-op. An integrator may override it, for example
- * to feed a watchdog or yield to a scheduler during long operations. It is never called with
- * scalar bits as arguments. An override must preserve all inputs, run in task context, and either
- * serialize other ECC callers or disable global precompute caches and shared scratch. Hardware
- * accelerator calls and individual field multiplications are not sliced.
- * NOXTLS_ECC_COOPERATIVE_SERVICE_VERSION identifies the hook contract.
+ * @brief ECC yield.
  */
 void noxtls_ecc_yield(void);
 
 /**
- * @brief Scalar multiplication: result = scalar * point.
- *
- * @details This is the secret-scalar primitive behind key generation, ECDH and ECDSA signing. A
- * registered accelerator port is tried first. On any failure the result is wiped, so a caller
- * never sees a partially computed point together with an error. The point is not validated here:
- * validate untrusted points with noxtls_ecc_point_validate_public() first.
- * @param[out] result Receives the product as an affine point.
- * @param[in] scalar Scalar, big-endian, curve->size bytes. Treated as secret.
- * @param[in] point Point to multiply (for example &curve->G).
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for NULL pointers, or another error
- *         code if the inputs are rejected or the arithmetic fails.
+ * @brief k * P for a secret @p scalar (constant sequence; randomized coordinates with
+ * NOXTLS_ECC_RANDOMIZE_COORDINATES, which needs a working DRBG).
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_multiply(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve);
 /**
- * @brief Joint scalar multiplication: result = scalar1 * point1 + scalar2 * point2.
- *
- * @details Used by ECDSA verification (u1 * G + u2 * Q). Intended for public scalars: do not pass
- * secret scalars. On any failure the result is wiped.
- * @param[out] result Receives the sum as an affine point.
- * @param[in] scalar1 First scalar, big-endian, curve->size bytes.
- * @param[in] point1 First point.
- * @param[in] scalar2 Second scalar, big-endian, curve->size bytes.
- * @param[in] point2 Second point.
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL for NULL pointers, or another error
- *         code if the inputs are rejected or the arithmetic fails.
+ * @brief k * P for a public @p scalar (signature verification): no randomization, no DRBG use.
+ * @param result Output result.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_multiply_public(ecc_point_t *result, const uint8_t *scalar, const ecc_point_t *point, const ecc_curve_params_t *curve);
+/* Joint scalar multiplication: result = scalar1*point1 + scalar2*point2. */
+/**
+ * @brief ECC point muladd.
+ * @param result Output result.
+ * @param scalar1 First scalar value buffer.
+ * @param point1 First elliptic curve point.
+ * @param scalar2 Second scalar value buffer.
+ * @param point2 Second elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_muladd(ecc_point_t *result,
                                         const uint8_t *scalar1, const ecc_point_t *point1,
                                         const uint8_t *scalar2, const ecc_point_t *point2,
                                         const ecc_curve_params_t *curve);
+/* Point multiply uses in-house implementation. */
 /**
- * @brief Report whether point multiplication was built to use the reference implementation.
- *
- * @return 1 if the library was built with NOXTLS_ECC_USE_REF_POINT_MUL, otherwise 0 (the default
- *         in-house implementation).
+ * @brief ECC point multiply uses ref.
+ * @return Computed result or status value.
  */
 int noxtls_ecc_point_multiply_uses_ref(void);
 /**
- * @brief Return the configured window size for point multiplication.
- *
- * @return NOXTLS_ECC_POINT_MUL_WINDOW_SIZE when it is 2 or more (windowed), otherwise 0 (ladder
- *         only).
+ * @brief Return configured window size for point mul (0 = ladder only, 2+ = windowed).
+ * @return Computed result or status value.
  */
 int noxtls_ecc_point_mul_window_size(void);
 /**
- * @brief Check that a point satisfies the curve equation y^2 = x^3 + a*x + b (mod p).
- *
- * @details The point at infinity (all zero) is accepted. For untrusted peer keys use
- * noxtls_ecc_point_validate_public(), which also rejects infinity and out-of-range coordinates.
- * @param[in] point Point to check.
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS if the point is on the curve or is the point at infinity.
- *         NOXTLS_RETURN_NULL for NULL pointers. NOXTLS_RETURN_FAILED if it is not on the curve or
- *         the curve parameters are incomplete.
+ * @brief ECC point is on curve.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_is_on_curve(const ecc_point_t *point, const ecc_curve_params_t *curve);
 /**
- * @brief Full public-key validation of a point before it is used with a secret scalar.
- *
- * @details Checks that point->size matches the curve, that the point is not the point at
- * infinity, that both coordinates are below p, and that the point is on the curve. All built-in
- * curves have cofactor 1, so no further subgroup check is needed.
- * @param[in] point Point to validate.
- * @param[in] curve Curve parameters.
- * @return NOXTLS_RETURN_SUCCESS if the point is a valid public key. NOXTLS_RETURN_NULL for NULL
- *         pointers. NOXTLS_RETURN_INVALID_PARAM for a size mismatch. NOXTLS_RETURN_FAILED for
- *         infinity, out-of-range coordinates or a point off the curve.
- *         NOXTLS_RETURN_NOT_ENOUGH_MEMORY if working memory cannot be allocated.
+ * @brief ECC point validate public.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_point_validate_public(const ecc_point_t *point, const ecc_curve_params_t *curve);
 
@@ -409,116 +388,203 @@ noxtls_return_t noxtls_ecc_point_validate_public(const ecc_point_t *point, const
  * retained or reported.  A successful operation count is the authoritative
  * indication that the selected accelerator completed a request. */
 /**
- * @brief Report whether a point-multiplication accelerator is present and initialized.
- *
- * @details This and the other noxtls_ecc_accel_ functions are telemetry for the optional platform
- * accelerator. They expose control flow only: no key, scalar or point material is retained or
- * reported. The portable port reports no accelerator.
- * @return Non-zero when the accelerator is ready, 0 otherwise.
+ * @brief ECC accel is ready.
+ * @return Computed result or status value.
  */
 int noxtls_ecc_accel_is_ready(void);
 /**
- * @brief Return the number of point multiplications completed by the accelerator.
- *
- * @return Operation count since start. A growing count is the authoritative indication that the
- *         accelerator is being used. 0 with the portable port.
+ * @brief ECC accel operation count.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_ecc_accel_operation_count(void);
 /**
- * @brief Return the number of operations that fell back from the accelerator to software.
- *
- * @return Fallback count since start.
+ * @brief ECC accel fallback count.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_ecc_accel_fallback_count(void);
 /**
- * @brief Record one accelerator fallback (called by the library when it uses the software path).
+ * @brief ECC accel note fallback.
  */
 void noxtls_ecc_accel_note_fallback(void);
 /**
- * @brief Return the result code of the most recent accelerator request.
- *
- * @return A noxtls_return_t value as int32_t. NOXTLS_RETURN_NOT_SUPPORTED with the portable port.
+ * @brief ECC accel last rc.
+ * @return Computed result or status value.
  */
 int32_t noxtls_ecc_accel_last_rc(void);
 /**
- * @brief Return the raw status word of the most recent accelerator request.
- *
- * @return Port-specific status. 0 with the portable port.
+ * @brief ECC accel last status.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_ecc_accel_last_status(void);
 /**
- * @brief Return the stage reached by the most recent accelerator request.
- *
- * @return Port-specific stage number. 0 with the portable port.
+ * @brief ECC accel last stage.
+ * @return Computed result or status value.
  */
 uint32_t noxtls_ecc_accel_last_stage(void);
 /**
- * @brief Report whether the accelerator input read-back self check passed.
- *
- * @return Non-zero when the check passed, 0 otherwise or with the portable port.
+ * @brief ECC accel input echo ok.
+ * @return Computed result or status value.
  */
 int noxtls_ecc_accel_input_echo_ok(void);
 
 /* Key Management */
 /**
- * @brief Initialize an ECC key for a curve: zero the structure and allocate the private scalar.
- *
- * @details Sets key->curve to the library's shared descriptor for the curve and allocates key->d
- * (curve->size bytes, zeroed). The public point Q is set to the point at infinity. To load a
- * public key, copy the coordinates into key->Q.x and key->Q.y (big-endian, curve->size bytes).
- * Any previous content of key is overwritten without being freed.
- * @param[out] key Key structure. Caller-allocated. Release with noxtls_ecc_key_free(). The key must
- *            stay at the same address while it is bound with noxtls_ecc_opaque_bind().
- * @param[in] curve_type Curve id (NOXTLS_ECC_SECP256R1 and so on).
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key is NULL.
- *         NOXTLS_RETURN_FAILED for an unknown or disabled curve. NOXTLS_RETURN_NOT_ENOUGH_MEMORY
- *         if the scalar cannot be allocated.
+ * @brief ECC key init.
+ * @param key Cryptographic key structure.
+ * @param curve_type Elliptic curve identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_key_init(ecc_key_t *key, ecc_curve_t curve_type);
 /**
- * @brief Generate an ECC key pair on a curve.
- *
- * @details Calls noxtls_ecc_key_init() itself, so key must be uninitialized. The private scalar is
- * drawn uniformly from [1, n-1] by rejection sampling from the PKC DRBG, so an entropy source
- * must be available, and Q = d * G. On failure the scalar is wiped: call noxtls_ecc_key_free().
- * @param[out] key Key structure. Caller-allocated. Release with noxtls_ecc_key_free().
- * @param[in] curve_type Curve id (NOXTLS_ECC_SECP256R1 and so on).
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key is NULL. Otherwise the
- *         noxtls_ecc_key_init() error, or NOXTLS_RETURN_FAILED or another error code for a DRBG or
- *         arithmetic failure.
+ * @brief ECC key generate.
+ * @param key Cryptographic key structure.
+ * @param curve_type Elliptic curve identifier.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_key_generate(ecc_key_t *key, ecc_curve_t curve_type);
 /**
- * @brief Import a big-endian private scalar and derive its public point.
- *
- * @details Like noxtls_ecc_key_generate(), this initializes key, which must be uninitialized. The
- * scalar must be in [1, n-1]. Shorter values are left-padded with zeros. If the import fails after
- * initialization, the key material is wiped: call noxtls_ecc_key_free().
- * @param[out] key Key structure. Caller-allocated. Release with noxtls_ecc_key_free().
- * @param[in] curve_type Curve id (NOXTLS_ECC_SECP256R1 and so on).
- * @param[in] private_scalar Private scalar, big-endian. Copied.
- * @param[in] private_scalar_len Length in bytes, 1 to the curve coordinate size.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_INVALID_KEY_SIZE for a zero or oversized length.
- *         NOXTLS_RETURN_INVALID_PARAM for a scalar of zero or not below n. Otherwise the
- *         noxtls_ecc_key_init() or point multiplication error.
+ * @brief Import a big-endian private scalar and derive its public point. The scalar
+ *  must be 1..n-1 and at most the coordinate size in bytes; shorter values are
+ *  left-padded with zeroes. Like key_generate, this initializes @p key, which
+ * must be uninitialized. If import fails after initialization, free @p key.
+ * @param key Cryptographic key structure.
+ * @param curve_type Elliptic curve identifier.
+ * @param private_scalar Private scalar input.
+ * @param private_scalar_len Private scalar len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_key_import_private(ecc_key_t *key, ecc_curve_t curve_type,
                                                const uint8_t *private_scalar, uint32_t private_scalar_len);
 /**
- * @brief Wipe and free the private scalar of an ECC key and remove any opaque binding.
- *
- * @details Wipes key->d_size bytes of the scalar before freeing it. The curve descriptor is shared
- * library data and is not freed. The structure itself is not freed or fully zeroed.
- * @param[in,out] key Key initialized by noxtls_ecc_key_init(), noxtls_ecc_key_generate() or
- *            noxtls_ecc_key_import_private().
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key is NULL.
+ * @brief ECC key free.
+ * @param key Cryptographic key structure.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ecc_key_free(ecc_key_t *key);
+
+#if NOXTLS_FEATURE_ECC_RESTARTABLE
+/*
+ * Restartable ECC. A *_restartable() function performs at most max_ops units of work and
+ * returns NOXTLS_RETURN_IN_PROGRESS until the result is ready; call it again with the same
+ * arguments and context. One unit is one Montgomery ladder step (a point addition and a
+ * doubling) or the final conversion to affine coordinates; a scalar multiplication is
+ * bitlen(n) + 1 units (257 for P-256). Argument checks, nonce derivation and modular
+ * arithmetic run inside the first or last call on top of the budget. Always software
+ * (no accelerator, no secure element).
+ */
+
+/** State of one resumable scalar multiplication. Treat the members as private. */
+typedef struct
+{
+    ecc_jpoint_t R0;
+    ecc_jpoint_t R1;
+    uint8_t ks[ECC_MAX_KEY_SIZE + 2U];
+    const ecc_curve_params_t *curve;
+    uint32_t bits_left;
+    uint32_t active;
+} noxtls_ecc_restart_mul_t;
+
+/** Context of one restartable operation. Holds secrets while an operation is pending. */
+typedef struct
+{
+    noxtls_ecc_restart_mul_t mul;
+    ecc_point_t point;                 /* intermediate result */
+    uint8_t k[ECC_MAX_KEY_SIZE];       /* nonce, or u2 during verification */
+    uint32_t max_ops;                  /* units per call, 0 = no limit */
+    uint32_t op;                       /* operation in progress, 0 = none */
+    uint32_t stage;
+} noxtls_ecc_restart_t;
+
+/** Operation ids kept in noxtls_ecc_restart_t.op. */
+#define NOXTLS_ECC_RESTART_IDLE    0U
+#define NOXTLS_ECC_RESTART_ECDH    1U
+#define NOXTLS_ECC_RESTART_SIGN    2U
+#define NOXTLS_ECC_RESTART_VERIFY  3U
+
+/**
+ * @brief Prepare @p ctx with a budget of @p max_ops units per call (0 = no limit).
+ * @param ctx Operation context.
+ * @param max_ops Max ops parameter.
+ */
+void noxtls_ecc_restart_init(noxtls_ecc_restart_t *ctx, uint32_t max_ops);
+/**
+ * @brief Abort any pending operation and wipe the context. The budget is kept.
+ * @param ctx Operation context.
+ */
+void noxtls_ecc_restart_free(noxtls_ecc_restart_t *ctx);
+/**
+ * @brief Internal building block: start k * P (@p secret selects coordinate randomization).
+ * @param mul Mul parameter.
+ * @param scalar Scalar value buffer.
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @param secret Secret parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_restart_mul_start(noxtls_ecc_restart_mul_t *mul, const uint8_t *scalar,
+                                             const ecc_point_t *point, const ecc_curve_params_t *curve,
+                                             uint32_t secret);
+/**
+ * @brief Internal building block: run up to *budget units (decremented).
+ * @param mul Mul parameter.
+ * @param result Output result.
+ * @param budget Budget parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_restart_mul_step(noxtls_ecc_restart_mul_t *mul, ecc_point_t *result, uint32_t *budget);
+#endif /* NOXTLS_FEATURE_ECC_RESTARTABLE */
+
+/* SEC1 2.3 point encodings. */
+#define NOXTLS_ECC_POINT_COMPRESSED_EVEN  0x02U
+#define NOXTLS_ECC_POINT_COMPRESSED_ODD   0x03U
+#define NOXTLS_ECC_POINT_UNCOMPRESSED     0x04U
+
+/**
+ * @brief Decode a SEC1 point and validate it as a public key (on curve, not the identity).
+ *
+ * Accepts 0x04 || X || Y, and with NOXTLS_FEATURE_ECC_POINT_COMPRESSION 0x02 / 0x03 || X.
+ * Coordinates are exactly curve->size bytes. For X.509 and protocol parsers.
+ *
+ * @param[out] point Decoded point (zeroed on failure)
+ * @param curve Elliptic curve parameters.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS; NOXTLS_RETURN_NULL; NOXTLS_RETURN_INVALID_PARAM (format or
+ *         length); NOXTLS_RETURN_NOT_SUPPORTED (compressed input with compression disabled);
+ *         NOXTLS_RETURN_FAILED (not a point of the curve)
+ */
+noxtls_return_t noxtls_ecc_point_decode(ecc_point_t *point, const ecc_curve_params_t *curve,
+                                        const uint8_t *data, uint32_t data_len);
+/**
+ * @brief Encode a valid public point.
+ *
+ * @param[in] compressed Non-zero for the 0x02 / 0x03 form (needs NOXTLS_FEATURE_ECC_POINT_COMPRESSION)
+ * @param[out] out Output buffer
+ * @param[in,out] out_len Capacity on input, bytes written on success
+ * @param point Elliptic curve point.
+ * @param curve Elliptic curve parameters.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_point_encode(const ecc_point_t *point, const ecc_curve_params_t *curve,
+                                        uint32_t compressed, uint8_t *out, uint32_t *out_len);
+/**
+ * @brief Initialize @p key (must be uninitialized) with the public point in @p data, in any format
+ *  of noxtls_ecc_point_decode(). The private scalar stays zero. On failure nothing is left
+ * allocated.
+ * @param key Cryptographic key structure.
+ * @param curve_type Elliptic curve identifier.
+ * @param data Data input.
+ * @param data_len Data len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
+noxtls_return_t noxtls_ecc_key_import_public(ecc_key_t *key, ecc_curve_t curve_type,
+                                             const uint8_t *data, uint32_t data_len);
 
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif /* NOXTLS_ECC_H_ */
 

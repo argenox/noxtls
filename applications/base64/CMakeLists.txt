@@ -77,5 +77,8 @@ endif()
 target_link_libraries(base64
     noxtls_common
     noxtls_utility
-    noxtls_certificates
 )
+# Built only with certificate support (not in the crypto_only profile).
+if(TARGET noxtls_certificates)
+    target_link_libraries(base64 noxtls_certificates)
+endif()

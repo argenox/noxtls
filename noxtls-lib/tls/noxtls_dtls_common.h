@@ -222,6 +222,23 @@ typedef noxtls_return_t (*dtls_protect_record_fn)(struct dtls_context_s *ctx, ui
                                                   const uint8_t *in, uint32_t in_len,
                                                   uint8_t *out, uint32_t *out_len);
 
+#if NOXTLS_FEATURE_DTLS12_CID
+#ifndef NOXTLS_DTLS12_CID_MAX_LEN
+#define NOXTLS_DTLS12_CID_MAX_LEN 32U
+#endif
+#if (NOXTLS_DTLS12_CID_MAX_LEN < 1U) || (NOXTLS_DTLS12_CID_MAX_LEN > 255U)
+#error "NOXTLS_DTLS12_CID_MAX_LEN must be in the range 1..255"
+#endif
+
+/**
+ * DTLS 1.2 (RFC 9146) hook: authenticate and decrypt a tls12_cid record in place and return
+ * the content type and position of its content.
+ */
+typedef noxtls_return_t (*dtls_open_cid_record_fn)(struct dtls_context_s *ctx, uint8_t *data, uint32_t len,
+                                                   uint8_t *inner_type, uint32_t *content_off,
+                                                   uint32_t *content_len);
+#endif
+
 /* DTLS Context Base Structure */
 NOXTLS_MSVC_WARNING_PUSH
 NOXTLS_MSVC_DISABLE_PADDING
@@ -303,14 +320,6 @@ typedef struct dtls_context_s
     uint8_t ack_range_limit;    /* ACK range limit */
     uint64_t *ack_ranges_min;   /* ACK ranges start */
     uint64_t *ack_ranges_max;   /* ACK ranges end */
-    uint64_t last_ack_epoch;    /* Last ACKed epoch received */
-    uint64_t last_ack_seq;      /* Last ACKed sequence number received */
-    uint64_t last_ack_range_min; /* Last ACKed range start */
-    uint64_t last_ack_range_max; /* Last ACKed range end */
-    uint64_t *last_ack_ranges_min; /* Last ACKed ranges start */
-    uint64_t *last_ack_ranges_max; /* Last ACKed ranges end */
-    uint8_t last_ack_range_count;  /* Last ACKed range count */
-    uint8_t last_ack_valid;        /* 1 once an ACK has been received (last_ack_* fields meaningful) */
     uint64_t flight_epoch;      /* Epoch for current flight */
     uint64_t flight_min_seq;    /* First seq in current flight */
     uint64_t flight_max_seq;    /* Last seq in current flight */
@@ -325,7 +334,7 @@ typedef struct dtls_context_s
     uint8_t final_ack_active;        /* Final-flight ACK retained for duplicate peer retransmits */
     uint64_t final_ack_until_ms;     /* Monotonic expiry for retained final ACK (0 if no time callback) */
     uint32_t final_ack_len;          /* Retained ACK wire length */
-    uint8_t final_ack[DTLS_MAX_ACK_WIRE_LEN]; /* Retained ACK handshake message */
+    uint8_t final_ack[DTLS_MAX_ACK_WIRE_LEN]; /* Retained ACK record content (RFC 9147 7) */
 
     /* Cookie (for Hello Verify Request) */
     uint8_t cookie[TLS_COOKIE_MAX_LEN]; /* Locally generated stateless cookie */
@@ -340,12 +349,44 @@ typedef struct dtls_context_s
     uint32_t cookie_issued_ms;   /* Low 32 bits of monotonic ms when cookie was issued */
     uint8_t *hrr_cookie;       /* Peer HelloRetryRequest cookie to echo */
     uint32_t hrr_cookie_len;    /* Peer HelloRetryRequest cookie length */
+#if NOXTLS_FEATURE_DTLS12_CID
+    /* DTLS 1.2 Connection ID (RFC 9146). own_connection_id_len above is the local length. */
+    uint8_t cid12_enabled;      /* Application asked for the connection_id extension */
+    uint8_t cid12_negotiated;
+    uint8_t own_connection_id[NOXTLS_DTLS12_CID_MAX_LEN];  /* Expected in records we receive */
+    uint8_t peer_connection_id[NOXTLS_DTLS12_CID_MAX_LEN]; /* Put in records we send */
+    uint8_t peer_connection_id_len;
+    uint8_t cid12_record;       /* The record being sealed or opened uses the RFC 9146 format */
+    dtls_open_cid_record_fn open_cid_record;
+    uint8_t *cid12_opened_data; /* Content of the last tls12_cid record, already opened */
+    uint32_t cid12_opened_len;
+    uint8_t cid12_opened_type;
+    uint8_t cid12_newest_valid;
+    uint8_t cid12_last_newest;  /* The last record delivered was a newest tls12_cid record */
+    uint64_t cid12_newest_seq;  /* epoch || sequence number of the newest tls12_cid record */
+#endif
+    /** DTLS 1.3: next record number of the unprotected epoch. Kept apart from write_seq_num so
+     *  that a plaintext flight resent after the write epoch moved on still gets a new number. */
+    uint64_t plaintext_write_seq_num;
 #endif
 } dtls_context_t;
 NOXTLS_MSVC_WARNING_POP
 
-/* DTLS Functions */
+/**
+ * @brief DTLS Functions
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] role TLS endpoint role (client or server).
+ * @param[in] version Version.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_context_init(dtls_context_t *ctx, tls_role_t role, uint16_t version);
+/**
+ * @brief Handle DTLS context Release.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_context_free(dtls_context_t *ctx);
 
 /* Initialize / free the record-layer base embedded in the TLS 1.2 and 1.3 contexts. Without
@@ -357,30 +398,139 @@ noxtls_return_t noxtls_dtls_context_free(dtls_context_t *ctx);
 #define NOXTLS_DTLS_BASE_INIT(ctx, role, version) noxtls_tls_context_init(&(ctx)->base, (role), (version))
 #define NOXTLS_DTLS_BASE_FREE(ctx)                noxtls_tls_context_free(&(ctx)->base)
 #endif
+/**
+ * @brief Configure DTLS MTU.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] mtu MTU.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_set_mtu(dtls_context_t *ctx, uint16_t mtu);
+/**
+ * @brief Configure DTLS flight buffer.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] buffer Buffer.
+ * @param[in] capacity Maximum capacity of the output buffer in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_set_flight_buffer(dtls_context_t *ctx, uint8_t *buffer, uint32_t capacity);
+/**
+ * @brief Configure DTLS retransmit.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] timeout_ms Timeout ms.
+ * @param[in] backoff_ms Backoff ms.
+ * @param[in] max_attempts Max attempts.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls_set_retransmit(dtls_context_t *ctx, uint32_t timeout_ms,
                                     uint32_t backoff_ms, uint32_t max_attempts);
+/**
+ * @brief Configure DTLS anti amplification limit.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] factor Factor.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_set_anti_amplification_limit(dtls_context_t *ctx, uint8_t factor);
+/**
+ * @brief Handle DTLS anti amp allows.
+ *
+ * @param[in] ctx DTLS connection context.
+ * @param[in] len Length of the input data in bytes.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
 int noxtls_dtls_anti_amp_allows(const dtls_context_t *ctx, uint32_t len);
+/**
+ * @brief Handle DTLS flight acked.
+ *
+ * @param[in] ctx DTLS connection context.
+ * @return Computed value.
+ */
 uint8_t noxtls_dtls_flight_acked(const dtls_context_t *ctx);
+/**
+ * @brief DTLS 1.3: mark the flight record sent as (@p epoch, @p seq) acknowledged (RFC 9147 7). Returns 1 when the record was buffered and not yet marked; @p msg_type (may be NULL) then receives the handshake type of a protected record.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] epoch Epoch.
+ * @param[in] seq Sequence number.
+ * @param[in,out] msg_type Message type.
+ * @return Computed value.
+ */
+uint8_t noxtls_dtls_flight_ack_record(dtls_context_t *ctx, uint16_t epoch, uint64_t seq, uint8_t *msg_type);
+/**
+ * @brief DTLS 1.3: mark every buffered record of @p epoch acknowledged (implicit acknowledgement).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] epoch Epoch.
+ */
+void noxtls_dtls_flight_ack_epoch(dtls_context_t *ctx, uint16_t epoch);
+/**
+ * @brief Configure DTLS ACK range limit.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] max_ranges Max ranges.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_set_ack_range_limit(dtls_context_t *ctx, uint8_t max_ranges);
 
-/* DTLS Record Layer */
+/**
+ * @brief DTLS Record Layer
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] type Type.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_send_record(dtls_context_t *ctx, uint8_t type, const uint8_t *data, uint32_t len);
+/**
+ * @brief Receive DTLS record.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] record Input data buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_recv_record(dtls_context_t *ctx, dtls_record_t *record);
 
-/* DTLS 1.2: protect @p plaintext with ctx->protect_record under the current write epoch and send
- * it as one record; the plaintext is kept in the flight so a retransmission is re-protected with a
- * fresh record sequence number (RFC 6347 4.2.4). */
+/**
+ * @brief DTLS 1.2: protect @p plaintext with ctx->protect_record under the current write epoch and send it as one record; the plaintext is kept in the flight so a retransmission is re-protected with a fresh record sequence number (RFC 6347 4.2.4).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] type Type.
+ * @param[in] plaintext Plaintext.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_send_protected_record(dtls_context_t *ctx, uint8_t type,
                                                   const uint8_t *plaintext, uint32_t len);
-/* DTLS 1.2 64-bit sequence number used in MAC/AEAD input: epoch(16) || sequence_number(48). */
+/**
+ * @brief DTLS 1.2 64-bit sequence number used in MAC/AEAD input: epoch(16) || sequence_number(48).
+ *
+ * @param[in] epoch Epoch.
+ * @param[in] sequence_number Sequence number.
+ * @return Computed value.
+ */
 uint64_t noxtls_dtls_record_seq64(uint16_t epoch, uint64_t sequence_number);
-/* DTLS 1.2: switch the write / read state to the next epoch (ChangeCipherSpec sent / received). */
+/**
+ * @brief DTLS 1.2: switch the write / read state to the next epoch (ChangeCipherSpec sent / received).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_next_write_epoch(dtls_context_t *ctx);
+/**
+ * @brief Handle DTLS next read epoch.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_next_read_epoch(dtls_context_t *ctx);
-/* Retransmit the buffered flight now (peer retransmitted its previous flight). */
+/**
+ * @brief Retransmit the buffered flight now (peer retransmitted its previous flight).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx);
 /**
  * @brief DTLS 1.3: answer a retransmission of the peer's previous flight (RFC 9147 5.8.1).
@@ -389,16 +539,30 @@ noxtls_return_t noxtls_dtls_retransmit_flight(dtls_context_t *ctx);
  * and does not use the timer's attempt budget.
  *
  * @param[in,out] ctx The context value.
- *
  * @return NOXTLS_RETURN_SUCCESS when resent or nothing had to be sent, or a failure.
  */
 noxtls_return_t noxtls_dtls_answer_repeated_flight(dtls_context_t *ctx);
-/** Largest datagram @p ctx reads: its record budget plus DTLS_MAX_RECORD_EXPANSION
- *  (DTLS_MAX_RECORD_DATAGRAM without a budget). */
+/**
+ * @brief Largest datagram @p ctx reads: its record budget plus DTLS_MAX_RECORD_EXPANSION (DTLS_MAX_RECORD_DATAGRAM without a budget).
+ *
+ * @param[in] ctx DTLS connection context.
+ * @return Computed length or value, or 0 on error.
+ */
 uint32_t noxtls_dtls_datagram_max(const dtls_context_t *ctx);
-/** Queue a datagram the application already received; the next receive reads it first. */
+/**
+ * @brief Queue a datagram the application already received; the next receive reads it first.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] dgram Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_inject_datagram(dtls_context_t *ctx, const uint8_t *dgram, uint32_t len);
-/* Forget the buffered flight (the peer's next flight has arrived). */
+/**
+ * @brief Forget the buffered flight (the peer's next flight has arrived).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_flight_reset(dtls_context_t *ctx);
 /**
  * @brief Retain a DTLS 1.3 encrypted handshake inner plaintext in the existing flight.
@@ -406,37 +570,143 @@ void noxtls_dtls_flight_reset(dtls_context_t *ctx);
  * @param[in,out] ctx Owning DTLS 1.3 context, current write epoch/sequence.
  * @param[in] inner DTLSInnerPlaintext before encryption.
  * @param[in] length Inner plaintext bytes.
- *
  * @return SUCCESS or a binding, length or allocation failure.
  */
 noxtls_return_t noxtls_dtls_buffer_handshake(dtls_context_t *ctx,
     const uint8_t *inner, uint32_t length);
-/* A message of the peer's next flight arrived: the buffered flight is kept (and retransmitted on
- * timeout) until the peer's flight is complete, and is replaced when our next flight starts. */
+/**
+ * @brief A message of the peer's next flight arrived: the buffered flight is kept (and retransmitted on timeout) until the peer's flight is complete, and is replaced when our next flight starts.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_flight_peer_progress(dtls_context_t *ctx);
-/* Deliver a complete, previously queued handshake message whose message_seq is next. */
+/**
+ * @brief Deliver a complete, previously queued handshake message whose message_seq is next.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] msg_type Message type.
+ * @param[in,out] complete_msg Complete message.
+ * @param[in,out] complete_len Complete length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_take_queued_handshake(dtls_context_t *ctx, uint8_t *msg_type,
                                                   uint8_t **complete_msg, uint32_t *complete_len);
-/* DTLS 1.3: drop queued and partially reassembled handshake fragments (called when read keys are
- * first installed, so bytes that arrived unprotected never complete an authenticated message). */
+/**
+ * @brief DTLS 1.3: drop queued and partially reassembled handshake fragments (called when read keys are first installed, so bytes that arrived unprotected never complete an authenticated message).
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_reassembly_discard(dtls_context_t *ctx);
 
-/* DTLS Handshake Fragmentation */
+/**
+ * Internal: state an unverified ClientHello may change, saved so that a malformed or
+ * unnegotiable one can be dropped without a trace (RFC 9147 Section 5.1, RFC 6347 4.2.1).
+ */
+typedef struct
+{
+    uint64_t bytes_received;
+    uint16_t expected_message_seq;
+    uint16_t send_message_seq;
+    tls_state_t state;
+    dtls_replay_window_t replay_window;
+    noxtls_tls_alert_info_t last_alert_sent;
+    uint8_t active;
+} noxtls_dtls_hello_guard_t;
+
+/**
+ * @brief Internal: call before reading a ClientHello. Alerts are not sent while the peer is unverified.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] guard Guard.
+ */
+void noxtls_dtls_hello_guard_begin(dtls_context_t *ctx, noxtls_dtls_hello_guard_t *guard);
+/**
+ * @brief Internal: returns 1 when the failed ClientHello was discarded and the server keeps waiting.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] guard Guard.
+ * @param[in] rc Rc.
+ * @return Non-zero / status value on success, or 0 / negative on failure.
+ */
+int noxtls_dtls_hello_guard_end(dtls_context_t *ctx, const noxtls_dtls_hello_guard_t *guard,
+                                noxtls_return_t rc);
+
+/**
+ * @brief DTLS Handshake Fragmentation
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] msg_type Message type.
+ * @param[in] data Input data buffer.
+ * @param[in] len Length of the input data in bytes.
+ * @param[in] message_seq Message sequence number.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t dtls_send_handshake_fragment(dtls_context_t *ctx, 
                                                uint8_t msg_type,
                                                const uint8_t *data,
                                                uint32_t len,
                                                uint16_t message_seq);
+/**
+ * @brief Receive DTLS handshake fragment.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] fragment Fragment.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_recv_handshake_fragment(dtls_context_t *ctx, dtls_handshake_fragment_t *fragment);
+/**
+ * @brief Handle DTLS reassemble handshake.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in,out] fragment Fragment.
+ * @param[in,out] complete_msg Complete message.
+ * @param[in,out] complete_len Complete length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_reassemble_handshake(dtls_context_t *ctx, dtls_handshake_fragment_t *fragment, uint8_t **complete_msg, uint32_t *complete_len);
 
-/* DTLS Replay Protection */
+/**
+ * @brief DTLS Replay Protection
+ *
+ * @param[in] ctx DTLS connection context.
+ * @param[in] sequence_number Sequence number.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_check_replay(const dtls_context_t *ctx, uint64_t sequence_number);
+/**
+ * @brief Update DTLS replay window.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] sequence_number Sequence number.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_update_replay_window(dtls_context_t *ctx, uint64_t sequence_number);
 
-/* DTLS Cookie Functions */
+/**
+ * @brief DTLS Cookie Functions
+ *
+ * @param[in,out] ctx DTLS connection context.
+ * @param[in] client_hello Client hello.
+ * @param[in] client_hello_len Client hello length.
+ * @param[out] cookie Cookie.
+ * @param[in,out] cookie_len Cookie length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_generate_cookie(dtls_context_t *ctx, const uint8_t *client_hello, uint32_t client_hello_len, uint8_t *cookie, uint32_t *cookie_len);
+/**
+ * @brief Verify DTLS cookie.
+ *
+ * @param[in] ctx DTLS connection context.
+ * @param[in] cookie Cookie.
+ * @param[in] cookie_len Cookie length.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_dtls_verify_cookie(const dtls_context_t *ctx, const uint8_t *cookie, uint32_t cookie_len);
+/**
+ * @brief Handle DTLS mark validated.
+ *
+ * @param[in,out] ctx DTLS connection context.
+ */
 void noxtls_dtls_mark_validated(dtls_context_t *ctx);
 /**
  * @brief Bind the server's stateless cookie to the transport address of the current peer.
@@ -455,8 +725,7 @@ void noxtls_dtls_mark_validated(dtls_context_t *ctx);
  * @param[in,out] ctx DTLS context (server).
  * @param[in] identity Peer identity bytes, or NULL with @p identity_len 0 to clear it.
  * @param[in] identity_len 0 to DTLS_PEER_IDENTITY_MAX_LEN bytes.
- * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_INVALID_PARAM when
- *         @p identity_len is too long.
+ * @return NOXTLS_RETURN_SUCCESS, NOXTLS_RETURN_NULL, or NOXTLS_RETURN_INVALID_PARAM when @p identity_len is too long.
  */
 noxtls_return_t noxtls_dtls_set_peer_identity(dtls_context_t *ctx, const uint8_t *identity,
                                               uint32_t identity_len);

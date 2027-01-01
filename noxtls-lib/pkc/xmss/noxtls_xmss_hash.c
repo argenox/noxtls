@@ -35,6 +35,12 @@ static const uint8_t g_xmss_zero[64] = { 0U };
 
 /* ---- small helpers ----------------------------------------------------- */
 
+/**
+ * @brief XMSS load big-endian.
+ * @param in Input buffer or value.
+ * @param len Length in bytes or elements.
+ * @return Computed result or status value.
+ */
 uint64_t xmss_load_be(const uint8_t *in, uint32_t len)
 {
     uint64_t v = 0U;
@@ -46,6 +52,12 @@ uint64_t xmss_load_be(const uint8_t *in, uint32_t len)
     return v;
 }
 
+/**
+ * @brief XMSS store big-endian.
+ * @param out Output buffer or value.
+ * @param len Length in bytes or elements.
+ * @param v V parameter.
+ */
 void xmss_store_be(uint8_t *out, uint32_t len, uint64_t v)
 {
     uint32_t i = len;
@@ -58,11 +70,17 @@ void xmss_store_be(uint8_t *out, uint32_t len, uint64_t v)
     }
 }
 
+/**
+ * @brief XMSS copy.
+ * @param dst Dst output buffer.
+ * @param src Src input.
+ * @param len Length in bytes or elements.
+ */
 void xmss_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
 {
     uint32_t i = 0U;
 
-    if(dst == src) {
+    if((const uint8_t *)dst == src) {
         return;
     }
     for(i = 0U; i < len; i += 1U) {
@@ -70,16 +88,34 @@ void xmss_copy(uint8_t *dst, const uint8_t *src, uint32_t len)
     }
 }
 
+/**
+ * @brief XMSS hash address set word.
+ * @param adrs 32-byte hash address structure.
+ * @param word Word parameter.
+ * @param value Value parameter.
+ */
 void xmss_adrs_set_word(uint8_t adrs[XMSS_ADRS_LEN], uint32_t word, uint32_t value)
 {
     xmss_store_be(&adrs[word * 4U], 4U, (uint64_t)value);
 }
 
+/**
+ * @brief XMSS hash address set tree.
+ * @param adrs 32-byte hash address structure.
+ * @param tree Tree parameter.
+ */
 void xmss_adrs_set_tree(uint8_t adrs[XMSS_ADRS_LEN], uint64_t tree)
 {
     xmss_store_be(&adrs[4], 8U, tree);
 }
 
+/**
+ * @brief XMSS hash address init.
+ * @param adrs 32-byte hash address structure.
+ * @param layer Layer parameter.
+ * @param tree Tree parameter.
+ * @param type Type parameter.
+ */
 void xmss_adrs_init(uint8_t adrs[XMSS_ADRS_LEN], uint32_t layer, uint64_t tree, uint32_t type)
 {
     uint32_t i = 0U;
@@ -94,6 +130,13 @@ void xmss_adrs_init(uint8_t adrs[XMSS_ADRS_LEN], uint32_t layer, uint64_t tree, 
 
 /* ---- hash core --------------------------------------------------------- */
 
+/**
+ * @internal
+ * @brief XMSS h init.
+ * @param hs Hs parameter.
+ * @param hash Hash digest buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_h_init(noxtls_xmss_hash_state_t *hs, uint8_t hash)
 {
     hs->hash = hash;
@@ -117,6 +160,14 @@ static noxtls_return_t xmss_h_init(noxtls_xmss_hash_state_t *hs, uint8_t hash)
     }
 }
 
+/**
+ * @internal
+ * @brief XMSS h update.
+ * @param hs Hs parameter.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_h_update(noxtls_xmss_hash_state_t *hs, const uint8_t *data, uint32_t len)
 {
     if(len == 0U) {
@@ -143,6 +194,14 @@ static noxtls_return_t xmss_h_update(noxtls_xmss_hash_state_t *hs, const uint8_t
 }
 
 /* Finish and write the first n bytes of the digest (SHA-256/192 truncation). */
+/**
+ * @internal
+ * @brief XMSS h final.
+ * @param hs Hs parameter.
+ * @param n N parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_h_final(noxtls_xmss_hash_state_t *hs, uint32_t n, uint8_t *out)
 {
     noxtls_return_t rc = NOXTLS_RETURN_NOT_SUPPORTED;
@@ -187,6 +246,11 @@ static noxtls_return_t xmss_h_final(noxtls_xmss_hash_state_t *hs, uint32_t n, ui
 }
 
 /* Remove what a finished hash keeps of its (possibly secret) input. */
+/**
+ * @internal
+ * @brief XMSS h wipe.
+ * @param hs Hs parameter.
+ */
 static void xmss_h_wipe(noxtls_xmss_hash_state_t *hs)
 {
     switch(hs->hash) {
@@ -207,6 +271,14 @@ static void xmss_h_wipe(noxtls_xmss_hash_state_t *hs)
 }
 
 /* Absorb toByte(x, pad). */
+/**
+ * @internal
+ * @brief XMSS h pad.
+ * @param hs Hs parameter.
+ * @param p P input.
+ * @param x X parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_h_pad(noxtls_xmss_hash_state_t *hs, const xmss_params_t *p, uint8_t x)
 {
     noxtls_return_t rc = xmss_h_update(hs, g_xmss_zero, (uint32_t)p->pad - 1U);
@@ -219,6 +291,13 @@ static noxtls_return_t xmss_h_pad(noxtls_xmss_hash_state_t *hs, const xmss_param
 
 #if NOXTLS_XMSS_ENABLE_SHA2
 /* Save / restore the chaining value after exactly one block (SHA-256 or SHA-512). */
+/**
+ * @internal
+ * @brief XMSS mid save.
+ * @param hs Hs input.
+ * @param hc Hc parameter.
+ * @param which Which parameter.
+ */
 static void xmss_mid_save(const noxtls_xmss_hash_state_t *hs, xmss_hctx_t *hc, uint8_t which)
 {
     uint32_t i = 0U;
@@ -237,6 +316,14 @@ static void xmss_mid_save(const noxtls_xmss_hash_state_t *hs, xmss_hctx_t *hc, u
     }
 }
 
+/**
+ * @internal
+ * @brief XMSS mid start.
+ * @param hs Hs parameter.
+ * @param hc Hc input.
+ * @param which Which parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t xmss_mid_start(noxtls_xmss_hash_state_t *hs, const xmss_hctx_t *hc, uint8_t which)
 {
     uint32_t i = 0U;
@@ -262,6 +349,14 @@ static noxtls_return_t xmss_mid_start(noxtls_xmss_hash_state_t *hs, const xmss_h
 }
 #endif
 
+/**
+ * @brief XMSS hctx init.
+ * @param hc Hc parameter.
+ * @param p P input.
+ * @param pub_seed Pub seed input.
+ * @param sk_seed Sk seed input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_hctx_init(xmss_hctx_t *hc, const xmss_params_t *p, const uint8_t *pub_seed, const uint8_t *sk_seed)
 {
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -306,6 +401,10 @@ noxtls_return_t xmss_hctx_init(xmss_hctx_t *hc, const xmss_params_t *p, const ui
     return rc;
 }
 
+/**
+ * @brief XMSS hctx wipe.
+ * @param hc Hc parameter.
+ */
 void xmss_hctx_wipe(xmss_hctx_t *hc)
 {
     noxtls_secure_zero(hc, sizeof(*hc));
@@ -315,6 +414,15 @@ void xmss_hctx_wipe(xmss_hctx_t *hc)
  * PRF(PUB_SEED, ADRS) = H_n(toByte(3, pad) || PUB_SEED || ADRS).  hs is the
  * caller's hash state, reused so that only one hash context is live on the
  * stack at a time.
+ */
+/**
+ * @internal
+ * @brief XMSS PRF seed.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param out Output buffer or value.
+ * @param hs Hs parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t xmss_prf_seed(const xmss_hctx_t *hc, const uint8_t adrs[XMSS_ADRS_LEN], uint8_t *out,
                                      noxtls_xmss_hash_state_t *hs)
@@ -345,6 +453,14 @@ static noxtls_return_t xmss_prf_seed(const xmss_hctx_t *hc, const uint8_t adrs[X
     return rc;
 }
 
+/**
+ * @brief XMSS tweakable hash f.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param in Input buffer or value.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_thash_f(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN], const uint8_t *in, uint8_t *out)
 {
     noxtls_xmss_hash_state_t hs;
@@ -386,6 +502,15 @@ noxtls_return_t xmss_thash_f(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN],
     return rc;
 }
 
+/**
+ * @brief XMSS tweakable hash h.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param left Left input.
+ * @param right Right input.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_thash_h(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN],
                              const uint8_t *left, const uint8_t *right, uint8_t *out)
 {
@@ -429,6 +554,13 @@ noxtls_return_t xmss_thash_h(const xmss_hctx_t *hc, uint8_t adrs[XMSS_ADRS_LEN],
     return rc;
 }
 
+/**
+ * @brief XMSS PRF keygen.
+ * @param hc Hc input.
+ * @param adrs 32-byte hash address structure.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_prf_keygen(const xmss_hctx_t *hc, const uint8_t adrs[XMSS_ADRS_LEN], uint8_t *out)
 {
     noxtls_xmss_hash_state_t hs;
@@ -465,6 +597,14 @@ noxtls_return_t xmss_prf_keygen(const xmss_hctx_t *hc, const uint8_t adrs[XMSS_A
     return rc;
 }
 
+/**
+ * @brief XMSS PRF idx.
+ * @param p P input.
+ * @param key Cryptographic key structure.
+ * @param idx Idx parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_prf_idx(const xmss_params_t *p, const uint8_t *key, uint64_t idx, uint8_t *out)
 {
     noxtls_xmss_hash_state_t hs;
@@ -490,6 +630,15 @@ noxtls_return_t xmss_prf_idx(const xmss_params_t *p, const uint8_t *key, uint64_
     return rc;
 }
 
+/**
+ * @brief XMSS hmsg init.
+ * @param hs Hs parameter.
+ * @param p P input.
+ * @param r R input.
+ * @param root Root input.
+ * @param idx Idx parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_hmsg_init(noxtls_xmss_hash_state_t *hs, const xmss_params_t *p,
                                const uint8_t *r, const uint8_t *root, uint64_t idx)
 {
@@ -516,11 +665,25 @@ noxtls_return_t xmss_hmsg_init(noxtls_xmss_hash_state_t *hs, const xmss_params_t
     return rc;
 }
 
+/**
+ * @brief XMSS hmsg update.
+ * @param hs Hs parameter.
+ * @param data Data input.
+ * @param len Length in bytes or elements.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_hmsg_update(noxtls_xmss_hash_state_t *hs, const uint8_t *data, uint32_t len)
 {
     return xmss_h_update(hs, data, len);
 }
 
+/**
+ * @brief XMSS hmsg final.
+ * @param hs Hs parameter.
+ * @param p P input.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t xmss_hmsg_final(noxtls_xmss_hash_state_t *hs, const xmss_params_t *p, uint8_t *out)
 {
     noxtls_return_t rc = xmss_h_final(hs, p->n, out);

@@ -41,6 +41,7 @@
 *
 *****************************************************************************/
 
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -152,6 +153,12 @@ static const double falcon_p2_tab[11] = {
 /* Parameter sets                                                            */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Falcon internal get param spec.
+ * @param param Algorithm parameter set identifier.
+ * @param spec Parameter specification.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_get_param_spec(noxtls_falcon_param_t param,
                                                       noxtls_falcon_param_spec_t *spec)
 {
@@ -191,6 +198,13 @@ noxtls_return_t noxtls_falcon_internal_get_param_spec(noxtls_falcon_param_t para
 /* Bit streams and encodings                                                 */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @internal
+ * @brief Falcon bit writer init.
+ * @param bw Bw parameter.
+ * @param buf Buf parameter.
+ * @param buf_len Buf len in bytes.
+ */
 static void falcon_bit_writer_init(falcon_bit_writer_t *bw, uint8_t *buf, uint32_t buf_len)
 {
     noxtls_secure_zero(buf, (size_t)buf_len);
@@ -199,6 +213,14 @@ static void falcon_bit_writer_init(falcon_bit_writer_t *bw, uint8_t *buf, uint32
     bw->bit_pos = 0U;
 }
 
+/**
+ * @internal
+ * @brief Falcon bit write.
+ * @param bw Bw parameter.
+ * @param value Value parameter.
+ * @param bits Bits parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_bit_write(falcon_bit_writer_t *bw, uint32_t value, uint32_t bits)
 {
     uint32_t i = 0U;
@@ -217,6 +239,13 @@ static noxtls_return_t falcon_bit_write(falcon_bit_writer_t *bw, uint32_t value,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon bit reader init.
+ * @param br Br parameter.
+ * @param buf Buf input.
+ * @param buf_len Buf len in bytes.
+ */
 static void falcon_bit_reader_init(falcon_bit_reader_t *br, const uint8_t *buf, uint32_t buf_len)
 {
     br->buf = buf;
@@ -224,6 +253,14 @@ static void falcon_bit_reader_init(falcon_bit_reader_t *br, const uint8_t *buf, 
     br->bit_pos = 0U;
 }
 
+/**
+ * @internal
+ * @brief Falcon bit read.
+ * @param br Br parameter.
+ * @param bits Bits parameter.
+ * @param value Value parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_bit_read(falcon_bit_reader_t *br, uint32_t bits, uint32_t *value)
 {
     uint32_t i = 0U;
@@ -243,6 +280,12 @@ static noxtls_return_t falcon_bit_read(falcon_bit_reader_t *br, uint32_t bits, u
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon bit reader check tail zero.
+ * @param br Br input.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_bit_reader_check_tail_zero(const falcon_bit_reader_t *br)
 {
     uint32_t pos = 0U;
@@ -255,6 +298,14 @@ static noxtls_return_t falcon_bit_reader_check_tail_zero(const falcon_bit_reader
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Falcon encode public key.
+ * @param spec Parameter specification.
+ * @param h H input.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_encode_public_key(const noxtls_falcon_param_spec_t *spec,
                                                 const uint16_t *h,
                                                 uint8_t *encoded,
@@ -284,6 +335,14 @@ noxtls_return_t noxtls_falcon_encode_public_key(const noxtls_falcon_param_spec_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Falcon decode public key.
+ * @param spec Parameter specification.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param h H parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_decode_public_key(const noxtls_falcon_param_spec_t *spec,
                                                 const uint8_t *encoded,
                                                 uint32_t encoded_len,
@@ -315,13 +374,23 @@ noxtls_return_t noxtls_falcon_decode_public_key(const noxtls_falcon_param_spec_t
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon encode small.
+ * @param bw Bw parameter.
+ * @param x X input.
+ * @param n N parameter.
+ * @param bits Bits parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_encode_small(falcon_bit_writer_t *bw,
                                            const int8_t *x,
                                            uint32_t n,
                                            uint32_t bits)
 {
-    int32_t lim = (int32_t)(1U << (bits - 1U)) - 1;
-    uint32_t mask = (1U << bits) - 1U;
+    uint32_t half = (uint32_t)1U << (bits - 1U);
+    int32_t lim = (int32_t)half - 1;
+    uint32_t mask = ((uint32_t)1U << bits) - 1U;
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
 
@@ -339,12 +408,22 @@ static noxtls_return_t falcon_encode_small(falcon_bit_writer_t *bw,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon decode small.
+ * @param br Br parameter.
+ * @param x X parameter.
+ * @param n N parameter.
+ * @param bits Bits parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_decode_small(falcon_bit_reader_t *br,
                                            int8_t *x,
                                            uint32_t n,
                                            uint32_t bits)
 {
-    uint32_t sign_bit = 1U << (bits - 1U);
+    uint32_t sign_bit = (uint32_t)1U << (bits - 1U);
+    uint32_t span = (uint32_t)1U << bits;
     uint32_t i = 0U;
     uint32_t raw = 0U;
 
@@ -359,13 +438,23 @@ static noxtls_return_t falcon_decode_small(falcon_bit_reader_t *br,
         }
         v = (int32_t)raw;
         if((raw & sign_bit) != 0U) {
-            v -= (int32_t)(1U << bits);
+            v -= (int32_t)span;
         }
         x[i] = (int8_t)v;
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Falcon encode private key.
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_encode_private_key(const noxtls_falcon_param_spec_t *spec,
                                                  const int8_t *f,
                                                  const int8_t *g,
@@ -397,6 +486,16 @@ noxtls_return_t noxtls_falcon_encode_private_key(const noxtls_falcon_param_spec_
     return rc;
 }
 
+/**
+ * @brief Falcon decode private key.
+ * @param spec Parameter specification.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param f F parameter.
+ * @param g G parameter.
+ * @param F F parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_decode_private_key(const noxtls_falcon_param_spec_t *spec,
                                                  const uint8_t *encoded,
                                                  uint32_t encoded_len,
@@ -427,6 +526,15 @@ noxtls_return_t noxtls_falcon_decode_private_key(const noxtls_falcon_param_spec_
     return rc;
 }
 
+/**
+ * @brief Falcon comp encode.
+ * @param s2 S2 input.
+ * @param coeff_count Coeff count.
+ * @param encoded Encoded parameter.
+ * @param encoded_len Encoded len in bytes.
+ * @param used_len Used len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_comp_encode(const int16_t *s2,
                                           uint32_t coeff_count,
                                           uint8_t *encoded,
@@ -489,6 +597,14 @@ noxtls_return_t noxtls_falcon_comp_encode(const int16_t *s2,
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Falcon comp decode.
+ * @param encoded Encoded input.
+ * @param encoded_len Encoded len in bytes.
+ * @param s2 S2 parameter.
+ * @param coeff_count Coeff count.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_comp_decode(const uint8_t *encoded,
                                           uint32_t encoded_len,
                                           int16_t *s2,
@@ -535,6 +651,15 @@ noxtls_return_t noxtls_falcon_comp_decode(const uint8_t *encoded,
 /* Hash to point                                                             */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @internal
+ * @brief Falcon hash init.
+ * @param shake Shake parameter.
+ * @param salt Salt buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_hash_init(noxtls_sha3_ctx_t *shake,
                                         const uint8_t *salt,
                                         const uint8_t *message,
@@ -554,7 +679,13 @@ static noxtls_return_t falcon_hash_init(noxtls_sha3_ctx_t *shake,
     return rc;
 }
 
-/** Next hash-to-point coefficient (rejection sampling on 16-bit words < 61445). */
+/**
+ * @internal
+ * @brief Next hash-to-point coefficient (rejection sampling on 16-bit words < 61445).
+ * @param shake Shake parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_hash_next(noxtls_sha3_ctx_t *shake, uint16_t *out)
 {
     for(;;) {
@@ -573,6 +704,15 @@ static noxtls_return_t falcon_hash_next(noxtls_sha3_ctx_t *shake, uint16_t *out)
     }
 }
 
+/**
+ * @brief Falcon hash to point.
+ * @param salt Salt buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param c C parameter.
+ * @param n N parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_hash_to_point(const uint8_t *salt,
                                             const uint8_t *message,
                                             uint32_t message_len,
@@ -598,6 +738,13 @@ noxtls_return_t noxtls_falcon_hash_to_point(const uint8_t *salt,
 /* Arithmetic modulo q and NTT                                               */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @internal
+ * @brief Falcon mq add.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_mq_add(uint32_t a, uint32_t b)
 {
     uint32_t r = a + b - NOXTLS_FALCON_Q;
@@ -606,6 +753,13 @@ static uint32_t falcon_mq_add(uint32_t a, uint32_t b)
     return r;
 }
 
+/**
+ * @internal
+ * @brief Falcon mq sub.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_mq_sub(uint32_t a, uint32_t b)
 {
     uint32_t r = a - b;
@@ -618,10 +772,14 @@ static uint32_t falcon_mq_sub(uint32_t a, uint32_t b)
 #define FALCON_MQ_BARRETT_M UINT64_C(89471204)
 
 /**
- * (a * b) mod q for a, b < q without a division instruction: compilers emit
+ * @internal
+ * @brief (a * b) mod q for a, b < q without a division instruction: compilers emit
  * UDIV for `%`, whose latency is operand dependent on Cortex-M3/M4. The
  * Barrett quotient is off by at most one for every 32-bit product (checked
  * exhaustively), corrected by a branch-free conditional subtraction.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
  */
 static uint32_t falcon_mq_mul(uint32_t a, uint32_t b)
 {
@@ -634,7 +792,12 @@ static uint32_t falcon_mq_mul(uint32_t a, uint32_t b)
     return r;
 }
 
-/** x^(q-2) mod q (fixed exponent, so the operation sequence is data independent). */
+/**
+ * @internal
+ * @brief x^(q-2) mod q (fixed exponent, so the operation sequence is data independent).
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_mq_inv(uint32_t x)
 {
     uint32_t r = 1U;
@@ -652,7 +815,12 @@ static uint32_t falcon_mq_inv(uint32_t x)
     return r;
 }
 
-/** Map a signed small value into [0, q). */
+/**
+ * @internal
+ * @brief Map a signed small value into [0, q).
+ * @param v V parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_mq_from_signed(int32_t v)
 {
     uint32_t w = (uint32_t)v;
@@ -661,9 +829,15 @@ static uint32_t falcon_mq_from_signed(int32_t v)
     return w;
 }
 
+/**
+ * @internal
+ * @brief Falcon mq NTT.
+ * @param a A parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_mq_ntt(uint16_t *a, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t len = 0U;
     uint32_t k = 1U;
 
@@ -685,9 +859,15 @@ static void falcon_mq_ntt(uint16_t *a, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon mq inverse NTT.
+ * @param a A parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_mq_intt(uint16_t *a, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t len = 0U;
     uint32_t ninv = falcon_mq_inv(n);
     uint32_t i = 0U;
@@ -715,6 +895,15 @@ static void falcon_mq_intt(uint16_t *a, uint32_t logn)
     }
 }
 
+/**
+ * @brief Falcon internal compute public.
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param h H parameter.
+ * @param tmp Tmp parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_compute_public(const noxtls_falcon_param_spec_t *spec,
                                                       const int8_t *f,
                                                       const int8_t *g,
@@ -740,6 +929,16 @@ noxtls_return_t noxtls_falcon_internal_compute_public(const noxtls_falcon_param_
     return (zero != 0U) ? NOXTLS_RETURN_FAILED : NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @brief Falcon internal complete private.
+ * @param spec Parameter specification.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G parameter.
+ * @param tmp Tmp parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_complete_private(const noxtls_falcon_param_spec_t *spec,
                                                         const int8_t *f,
                                                         const int8_t *g,
@@ -772,7 +971,9 @@ noxtls_return_t noxtls_falcon_internal_complete_private(const noxtls_falcon_para
     for(i = 0U; i < n; i += 1U) {
         int32_t w = (int32_t)t1[i];
 
-        w -= (int32_t)(NOXTLS_FALCON_Q & (0U - (((NOXTLS_FALCON_Q >> 1U) - (uint32_t)w) >> 31U)));
+        uint32_t adj = NOXTLS_FALCON_Q & (0U - (((NOXTLS_FALCON_Q >> 1U) - (uint32_t)w) >> 31U));
+
+        w -= (int32_t)adj;
         bad |= (uint32_t)((w < -127) || (w > 127));
         G[i] = (int8_t)w;
     }
@@ -791,25 +992,48 @@ typedef uint64_t falcon_fpr_t;
 #define FALCON_FPR_ONE    (0x3FF0000000000000ULL)
 #define FALCON_FPR_PTWO63 (0x43E0000000000000ULL)
 
+/**
+ * @internal
+ * @brief Falcon d2f.
+ * @param x X parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_d2f(double x)
 {
     falcon_fpr_t u = 0ULL;
 
-    (void)memcpy(&u, &x, sizeof(u));
+    /* MISRA 21.15: copy the object representation as bytes. */
+    (void)memcpy((uint8_t *)&u, (const uint8_t *)&x, sizeof(u));
     return u;
 }
 
+/**
+ * @internal
+ * @brief Falcon f2d.
+ * @param u U parameter.
+ * @return Result value.
+ */
 static double falcon_f2d(falcon_fpr_t u)
 {
     double x = 0.0;
 
-    (void)memcpy(&x, &u, sizeof(x));
+    /* MISRA 21.15: copy the object representation as bytes. */
+    (void)memcpy((uint8_t *)&x, (const uint8_t *)&u, sizeof(x));
     return x;
 }
 
+/**
+ * @internal
+ * @brief Falcon constant-time barrier 64-bit unsigned.
+ * @param v V parameter.
+ * @return Computed result or status value.
+ */
 static uint64_t falcon_ct_barrier_u64(uint64_t v)
 {
 #if defined(__GNUC__) || defined(__clang__)
+    /* MISRA C:2025 Dir 4.3 deviation DEV-DIR4.3-FALCON-01 (misra/analysis-notes.md):
+     * empty value barrier that keeps the compiler from turning this
+     * constant-time code into secret-dependent branches. */
     __asm__ volatile("" : "+r"(v));
     return v;
 #else
@@ -818,41 +1042,123 @@ static uint64_t falcon_ct_barrier_u64(uint64_t v)
 #endif
 }
 
+/*
+ * 64-bit shifts by a secret amount. On 32-bit cores without a 64-bit barrel
+ * shifter (ARMv6-M, RV32) the compiler expands `uint64_t << n` into code that
+ * branches on n >= 32 (inline or in __aeabi_llsl), so the shifts below work on
+ * the two 32-bit halves with a mask instead. 32-bit shifts by a register are
+ * data independent on those cores. n must be in [0, 63].
+ */
+/**
+ * @internal
+ * @brief Falcon constant-time barrier 32-bit unsigned.
+ * @param v V parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t falcon_ct_barrier_u32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    /* MISRA C:2025 Dir 4.3 deviation DEV-DIR4.3-FALCON-01 (misra/analysis-notes.md):
+     * empty value barrier that keeps the compiler from turning this
+     * constant-time code into secret-dependent branches. */
+    __asm__ volatile("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
+/**
+ * @internal
+ * @brief Falcon constant-time shl64.
+ * @param x X parameter.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
+static uint64_t falcon_ct_shl64(uint64_t x, uint32_t n)
+{
+    uint32_t lo = (uint32_t)x;
+    uint32_t hi = (uint32_t)(x >> 32U);
+    uint32_t s = n & 31U;
+    uint32_t big = falcon_ct_barrier_u32(0U - ((n >> 5U) & 1U));
+    /* (lo >> 1) >> (31 - s) is lo >> (32 - s) without an out-of-range shift at s = 0. */
+    uint32_t out_hi = (hi << s) | ((lo >> 1U) >> (31U - s));
+    uint32_t out_lo = lo << s;
+
+    out_hi = (out_hi & ~big) | (out_lo & big);
+    out_lo &= ~big;
+    return ((uint64_t)out_hi << 32U) | (uint64_t)out_lo;
+}
+
+/**
+ * @internal
+ * @brief Falcon constant-time shr64.
+ * @param x X parameter.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
+static uint64_t falcon_ct_shr64(uint64_t x, uint32_t n)
+{
+    uint32_t lo = (uint32_t)x;
+    uint32_t hi = (uint32_t)(x >> 32U);
+    uint32_t s = n & 31U;
+    uint32_t big = falcon_ct_barrier_u32(0U - ((n >> 5U) & 1U));
+    uint32_t out_lo = (lo >> s) | ((hi << 1U) << (31U - s));
+    uint32_t out_hi = hi >> s;
+
+    out_lo = (out_lo & ~big) | (out_hi & big);
+    out_hi &= ~big;
+    return ((uint64_t)out_hi << 32U) | (uint64_t)out_lo;
+}
+
+/**
+ * @internal
+ * @brief Falcon fpr norm64.
+ * @param xp Xp parameter.
+ * @param ep Ep parameter.
+ */
 static void falcon_fpr_norm64(uint64_t *xp, int32_t *ep)
 {
     uint64_t x = *xp;
     int32_t e = *ep;
     uint64_t w = 0ULL;
     uint32_t s = 0U;
+    uint32_t sh = 0U;
 
     w = x >> 32U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= (s << 5U);
-    e -= (int32_t)(s << 5U);
+    sh = s << 5U;
+    x = falcon_ct_shl64(x, sh);
+    e -= (int32_t)sh;
 
     w = x >> 48U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= (s << 4U);
-    e -= (int32_t)(s << 4U);
+    sh = s << 4U;
+    x = falcon_ct_shl64(x, sh);
+    e -= (int32_t)sh;
 
     w = x >> 56U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= (s << 3U);
-    e -= (int32_t)(s << 3U);
+    sh = s << 3U;
+    x = falcon_ct_shl64(x, sh);
+    e -= (int32_t)sh;
 
     w = x >> 60U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= (s << 2U);
-    e -= (int32_t)(s << 2U);
+    sh = s << 2U;
+    x = falcon_ct_shl64(x, sh);
+    e -= (int32_t)sh;
 
     w = x >> 62U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= (s << 1U);
-    e -= (int32_t)(s << 1U);
+    sh = s << 1U;
+    x = falcon_ct_shl64(x, sh);
+    e -= (int32_t)sh;
 
     w = x >> 63U;
     s = 1U ^ (uint32_t)((w | (0ULL - w)) >> 63U);
-    x <<= s;
+    x = falcon_ct_shl64(x, s);
     e -= (int32_t)s;
 
     *xp = x;
@@ -860,23 +1166,35 @@ static void falcon_fpr_norm64(uint64_t *xp, int32_t *ep)
 }
 
 /**
- * Pack sign s (0/1), exponent e, and normalized 55-bit mantissa m in [2^54, 2^55)
+ * @internal
+ * @brief Pack sign s (0/1), exponent e, and normalized 55-bit mantissa m in [2^54, 2^55)
  * (bit 0 = sticky, bit 1 = round, bit 2 = LSB of 53-bit significand) with exact
  * IEEE-754 round-to-nearest-even.
+ * @param s S parameter.
+ * @param e E parameter.
+ * @param m M parameter.
+ * @return Result value.
  */
 static falcon_fpr_t falcon_fpr_pack(uint64_t s, int32_t e, uint64_t m)
 {
     uint64_t nz = (m | (0ULL - m)) >> 63U;
     uint64_t m53 = (m + ((m >> 2U) & 1ULL) + 1ULL) >> 2U;
     int32_t e_stored = e + 1077;
-    uint64_t under = (uint64_t)(int64_t)(e_stored - 1) >> 63U;
+    int32_t e_biased = e_stored - 1;
+    uint64_t under = (uint64_t)(int64_t)e_biased >> 63U;
     uint64_t valid = falcon_ct_barrier_u64(nz & (1ULL ^ under));
     uint64_t valid_mask = 0ULL - valid;
-    uint64_t f = (((uint64_t)(uint32_t)(e_stored - 1) << 52U) + m53) & valid_mask;
+    uint64_t f = (((uint64_t)(uint32_t)e_biased << 52U) + m53) & valid_mask;
 
     return f | ((s & 1ULL) << 63U);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr of.
+ * @param i I parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_of(int64_t i)
 {
     uint64_t s = (uint64_t)i >> 63U;
@@ -891,11 +1209,37 @@ static falcon_fpr_t falcon_fpr_of(int64_t i)
     return falcon_fpr_pack(s, e, u);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr neg.
+ * @param x X parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_neg(falcon_fpr_t x)
 {
     return x ^ (1ULL << 63U);
 }
 
+/**
+ * @internal
+ * @brief Biased exponent field of x, as a signed value in [0, 2047].
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
+static int32_t falcon_fpr_exp_field(falcon_fpr_t x)
+{
+    uint64_t field = (x >> 52U) & 0x7FFULL;
+
+    return (int32_t)field;
+}
+
+/**
+ * @internal
+ * @brief Falcon fpr add.
+ * @param x X parameter.
+ * @param y Y parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_add(falcon_fpr_t x, falcon_fpr_t y)
 {
     uint64_t ax = x & 0x7FFFFFFFFFFFFFFFULL;
@@ -912,6 +1256,7 @@ static falcon_fpr_t falcon_fpr_add(falcon_fpr_t x, falcon_fpr_t y)
     uint64_t xu = 0ULL;
     uint64_t yu = 0ULL;
     int32_t cc = 0;
+    int32_t cc_margin = 0;
     uint64_t big = 0ULL;
     uint64_t small_mask = 0ULL;
     uint32_t shift = 0U;
@@ -927,19 +1272,20 @@ static falcon_fpr_t falcon_fpr_add(falcon_fpr_t x, falcon_fpr_t y)
 
     sx = x >> 63U;
     sy = y >> 63U;
-    ex = (int32_t)((x >> 52U) & 0x7FFULL);
-    ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    ex = falcon_fpr_exp_field(x);
+    ey = falcon_fpr_exp_field(y);
     ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
     ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
     xu = ((x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U)) << 3U;
     yu = ((y & 0x000FFFFFFFFFFFFFULL) | (ey_nz << 52U)) << 3U;
 
     cc = ex - ey;
-    big = (uint64_t)(int64_t)(60 - cc) >> 63U;
+    cc_margin = 60 - cc;
+    big = (uint64_t)(int64_t)cc_margin >> 63U;
     small_mask = 0ULL - (1ULL ^ big);
     shift = (uint32_t)((uint64_t)(uint32_t)cc & small_mask);
-    lo = yu & ((1ULL << shift) - 1ULL);
-    yu_shifted = (yu >> shift) | ((lo | (0ULL - lo)) >> 63U);
+    lo = yu & (falcon_ct_shl64(1ULL, shift) - 1ULL);
+    yu_shifted = falcon_ct_shr64(yu, shift) | ((lo | (0ULL - lo)) >> 63U);
     y_sticky_big = (yu | (0ULL - yu)) >> 63U;
     yu = (yu_shifted & small_mask) | (y_sticky_big & ~small_mask);
 
@@ -953,29 +1299,43 @@ static falcon_fpr_t falcon_fpr_add(falcon_fpr_t x, falcon_fpr_t y)
     return falcon_fpr_pack(sx, e + 9, zu);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr sub.
+ * @param x X parameter.
+ * @param y Y parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_sub(falcon_fpr_t x, falcon_fpr_t y)
 {
     return falcon_fpr_add(x, falcon_fpr_neg(y));
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr mul.
+ * @param x X parameter.
+ * @param y Y parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_mul(falcon_fpr_t x, falcon_fpr_t y)
 {
     uint64_t sx = x >> 63U;
     uint64_t sy = y >> 63U;
-    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
-    int32_t ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    int32_t ex = falcon_fpr_exp_field(x);
+    int32_t ey = falcon_fpr_exp_field(y);
     uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
     uint64_t ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
     uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
     uint64_t yu = (y & 0x000FFFFFFFFFFFFFULL) | (ey_nz << 52U);
-    uint64_t x0 = xu & 0xFFFFFFFFULL;
-    uint64_t x1 = xu >> 32U;
-    uint64_t y0 = yu & 0xFFFFFFFFULL;
-    uint64_t y1 = yu >> 32U;
-    uint64_t p00 = x0 * y0;
-    uint64_t p01 = x0 * y1;
-    uint64_t p10 = x1 * y0;
-    uint64_t p11 = x1 * y1;
+    uint64_t x_lo = xu & 0xFFFFFFFFULL;
+    uint64_t x_hi = xu >> 32U;
+    uint64_t y_lo = yu & 0xFFFFFFFFULL;
+    uint64_t y_hi = yu >> 32U;
+    uint64_t p00 = x_lo * y_lo;
+    uint64_t p01 = x_lo * y_hi;
+    uint64_t p10 = x_hi * y_lo;
+    uint64_t p11 = x_hi * y_hi;
     uint64_t mid = (p00 >> 32U) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
     uint64_t lo = (p00 & 0xFFFFFFFFULL) | (mid << 32U);
     uint64_t hi = p11 + (p01 >> 32U) + (p10 >> 32U) + (mid >> 32U);
@@ -983,16 +1343,23 @@ static falcon_fpr_t falcon_fpr_mul(falcon_fpr_t x, falcon_fpr_t y)
     uint64_t zu = (hi << 14U) | (lo >> 50U) | ((rem | (0ULL - rem)) >> 63U);
     uint64_t w = zu >> 55U;
 
-    zu = (zu >> w) | (zu & w);
+    zu = falcon_ct_shr64(zu, (uint32_t)w) | (zu & w);
     return falcon_fpr_pack(sx ^ sy, ex + ey - 2100 + (int32_t)w, zu);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr div.
+ * @param x X parameter.
+ * @param y Y parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_div(falcon_fpr_t x, falcon_fpr_t y)
 {
     uint64_t sx = x >> 63U;
     uint64_t sy = y >> 63U;
-    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
-    int32_t ey = (int32_t)((y >> 52U) & 0x7FFULL);
+    int32_t ex = falcon_fpr_exp_field(x);
+    int32_t ey = falcon_fpr_exp_field(y);
     uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
     uint64_t ey_nz = ((uint64_t)(uint32_t)ey | (0ULL - (uint64_t)(uint32_t)ey)) >> 63U;
     uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
@@ -1002,12 +1369,12 @@ static falcon_fpr_t falcon_fpr_div(falcon_fpr_t x, falcon_fpr_t y)
     int32_t e = ex - ey - 54 - (int32_t)lt;
     uint32_t k = 0U;
 
-    xu <<= lt;
+    xu = falcon_ct_shl64(xu, (uint32_t)lt);
     for(k = 54U; k >= 1U; k -= 1U) {
         uint64_t ge = falcon_ct_barrier_u64(1ULL ^ ((xu - yu) >> 63U));
 
         xu -= yu & (0ULL - ge);
-        q |= ge << k;
+        q |= falcon_ct_shl64(ge, k);
         xu <<= 1U;
     }
     q |= (xu | (0ULL - xu)) >> 63U;
@@ -1015,15 +1382,21 @@ static falcon_fpr_t falcon_fpr_div(falcon_fpr_t x, falcon_fpr_t y)
     return falcon_fpr_pack(sx ^ sy, e, q);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr sqrt.
+ * @param x X parameter.
+ * @return Result value.
+ */
 static falcon_fpr_t falcon_fpr_sqrt(falcon_fpr_t x)
 {
-    int32_t ex = (int32_t)((x >> 52U) & 0x7FFULL);
+    int32_t ex = falcon_fpr_exp_field(x);
     uint64_t ex_nz = ((uint64_t)(uint32_t)ex | (0ULL - (uint64_t)(uint32_t)ex)) >> 63U;
     uint64_t xu = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
     int32_t eu = ex - 1023;
     uint32_t odd = (uint32_t)eu & 1U;
-    int32_t e_half = (eu - (int32_t)odd) >> 1;
-    uint64_t r = (xu << odd) << 1U;
+    int32_t e_half = (eu - (int32_t)odd) / 2;
+    uint64_t r = falcon_ct_shl64(xu, odd) << 1U;
     uint64_t q = 0ULL;
     uint64_t b = 1ULL << 53U;
     uint32_t i = 0U;
@@ -1042,6 +1415,12 @@ static falcon_fpr_t falcon_fpr_sqrt(falcon_fpr_t x)
     return falcon_fpr_pack(0ULL, e_half - 54, m);
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr trunc 64-bit unsigned.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
 static int64_t falcon_fpr_trunc_u64(falcon_fpr_t x)
 {
     uint64_t s = x >> 63U;
@@ -1049,21 +1428,30 @@ static int64_t falcon_fpr_trunc_u64(falcon_fpr_t x)
     uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
     uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
     int32_t e = (int32_t)ex - 1075;
-    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t neg_e = falcon_ct_barrier_u64((uint64_t)(int64_t)e >> 63U);
     uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
     uint64_t neg_mask = 0ULL - neg_e;
     uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
-    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
-    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    int32_t lsh_margin = 11 - (int32_t)lsh;
+    uint64_t lsh_ok = falcon_ct_barrier_u64(1ULL ^ ((uint64_t)(int64_t)lsh_margin >> 63U));
+    uint64_t lval = falcon_ct_shl64(m, lsh & 15U) & (0ULL - lsh_ok);
     uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
-    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 64) >> 63U;
-    uint64_t rval = (m >> (rsh & 63U)) & (0ULL - rsh_ok);
+    int32_t rsh_margin = (int32_t)rsh - 64;
+    uint64_t rsh_ok = falcon_ct_barrier_u64((uint64_t)(int64_t)rsh_margin >> 63U);
+    uint64_t rval = falcon_ct_shr64(m, rsh & 63U) & (0ULL - rsh_ok);
     uint64_t u = (lval & pos_mask) | (rval & neg_mask);
     uint64_t smask = 0ULL - s;
 
-    return (int64_t)((u ^ smask) - smask);
+    u = (u ^ smask) - smask;
+    return (int64_t)u;
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr floor 64-bit unsigned.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
 static int64_t falcon_fpr_floor_u64(falcon_fpr_t x)
 {
     uint64_t s = x >> 63U;
@@ -1071,17 +1459,19 @@ static int64_t falcon_fpr_floor_u64(falcon_fpr_t x)
     uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
     uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
     int32_t e = (int32_t)ex - 1075;
-    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t neg_e = falcon_ct_barrier_u64((uint64_t)(int64_t)e >> 63U);
     uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
     uint64_t neg_mask = 0ULL - neg_e;
     uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
-    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
-    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    int32_t lsh_margin = 11 - (int32_t)lsh;
+    uint64_t lsh_ok = falcon_ct_barrier_u64(1ULL ^ ((uint64_t)(int64_t)lsh_margin >> 63U));
+    uint64_t lval = falcon_ct_shl64(m, lsh & 15U) & (0ULL - lsh_ok);
     uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
-    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 64) >> 63U;
+    int32_t rsh_margin = (int32_t)rsh - 64;
+    uint64_t rsh_ok = falcon_ct_barrier_u64((uint64_t)(int64_t)rsh_margin >> 63U);
     uint32_t rsh_safe = rsh & 63U;
-    uint64_t rval = (m >> rsh_safe) & (0ULL - rsh_ok);
-    uint64_t rem_small = m & ((1ULL << rsh_safe) - 1ULL);
+    uint64_t rval = falcon_ct_shr64(m, rsh_safe) & (0ULL - rsh_ok);
+    uint64_t rem_small = m & (falcon_ct_shl64(1ULL, rsh_safe) - 1ULL);
     uint64_t rem_nz_small = (rem_small | (0ULL - rem_small)) >> 63U;
     uint64_t m_nz = (m | (0ULL - m)) >> 63U;
     uint64_t rem_nz = neg_e & ((rem_nz_small & rsh_ok) | (m_nz & (1ULL ^ rsh_ok)));
@@ -1089,9 +1479,16 @@ static int64_t falcon_fpr_floor_u64(falcon_fpr_t x)
     uint64_t smask = 0ULL - s;
 
     u += s & rem_nz;
-    return (int64_t)((u ^ smask) - smask);
+    u = (u ^ smask) - smask;
+    return (int64_t)u;
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr rint 64-bit unsigned.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
 static int64_t falcon_fpr_rint_u64(falcon_fpr_t x)
 {
     uint64_t s = x >> 63U;
@@ -1099,40 +1496,51 @@ static int64_t falcon_fpr_rint_u64(falcon_fpr_t x)
     uint64_t ex_nz = (ex | (0ULL - ex)) >> 63U;
     uint64_t m = (x & 0x000FFFFFFFFFFFFFULL) | (ex_nz << 52U);
     int32_t e = (int32_t)ex - 1075;
-    uint64_t neg_e = (uint64_t)(int64_t)e >> 63U;
+    uint64_t neg_e = falcon_ct_barrier_u64((uint64_t)(int64_t)e >> 63U);
     uint64_t pos_mask = 0ULL - (1ULL ^ neg_e);
     uint64_t neg_mask = 0ULL - neg_e;
     uint32_t lsh = (uint32_t)((uint64_t)(uint32_t)e & pos_mask);
-    uint64_t lsh_ok = 1ULL ^ ((uint64_t)(int64_t)(11 - (int32_t)lsh) >> 63U);
-    uint64_t lval = (m << (lsh & 15U)) & (0ULL - lsh_ok);
+    int32_t lsh_margin = 11 - (int32_t)lsh;
+    uint64_t lsh_ok = falcon_ct_barrier_u64(1ULL ^ ((uint64_t)(int64_t)lsh_margin >> 63U));
+    uint64_t lval = falcon_ct_shl64(m, lsh & 15U) & (0ULL - lsh_ok);
     uint32_t rsh = (uint32_t)((uint64_t)(uint32_t)(-e) & neg_mask);
-    uint64_t rsh_ok = (uint64_t)(int64_t)((int32_t)rsh - 55) >> 63U; /* 1 iff rsh <= 54 */
+    int32_t rsh_margin = (int32_t)rsh - 55;
+    uint64_t rsh_ok = falcon_ct_barrier_u64((uint64_t)(int64_t)rsh_margin >> 63U); /* 1 iff rsh <= 54 */
     uint32_t rsh_safe = (uint32_t)((uint64_t)rsh & (0ULL - rsh_ok));
-    uint32_t hm1 = (rsh_safe > 0U) ? (rsh_safe - 1U) : 0U;
-    uint64_t int_part = m >> rsh_safe;
-    uint64_t half_bit = (m >> hm1) & 1ULL;
-    uint64_t sticky_raw = m & ((1ULL << hm1) - 1ULL);
+    /* max(rsh_safe - 1, 0) without a compare: (0 - rsh_safe) has its top bit set iff rsh_safe > 0. */
+    uint32_t hm1 = (rsh_safe - 1U) & (0U - falcon_ct_barrier_u32((0U - rsh_safe) >> 31U));
+    uint64_t int_part = falcon_ct_shr64(m, rsh_safe);
+    uint64_t half_bit = falcon_ct_shr64(m, hm1) & 1ULL;
+    uint64_t sticky_raw = m & (falcon_ct_shl64(1ULL, hm1) - 1ULL);
     uint64_t sticky = (sticky_raw | (0ULL - sticky_raw)) >> 63U;
     uint64_t round_up = half_bit & (sticky | (int_part & 1ULL));
     uint64_t rval = (int_part + round_up) & (0ULL - rsh_ok);
     uint64_t u = (lval & pos_mask) | (rval & neg_mask);
     uint64_t smask = 0ULL - s;
 
-    return (int64_t)((u ^ smask) - smask);
+    u = (u ^ smask) - smask;
+    return (int64_t)u;
 }
 
+/**
+ * @internal
+ * @brief Falcon fpr lt 64-bit unsigned.
+ * @param x X parameter.
+ * @param y Y parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_fpr_lt_u64(falcon_fpr_t x, falcon_fpr_t y)
 {
     uint64_t ax = x & 0x7FFFFFFFFFFFFFFFULL;
     uint64_t ay = y & 0x7FFFFFFFFFFFFFFFULL;
-    uint64_t x_nan = (0x7FF0000000000000ULL - ax) >> 63U;
-    uint64_t y_nan = (0x7FF0000000000000ULL - ay) >> 63U;
+    uint64_t x_nan = falcon_ct_barrier_u64((0x7FF0000000000000ULL - ax) >> 63U);
+    uint64_t y_nan = falcon_ct_barrier_u64((0x7FF0000000000000ULL - ay) >> 63U);
     uint64_t sx = 0ULL - (x >> 63U);
     uint64_t sy = 0ULL - (y >> 63U);
     uint64_t ux = ((ax ^ sx) - sx) ^ (1ULL << 63U);
     uint64_t uy = ((ay ^ sy) - sy) ^ (1ULL << 63U);
     /* Unsigned borrow (ux < uy) without branching: */
-    uint64_t lt = ((~ux & uy) | ((~(ux ^ uy)) & (ux - uy))) >> 63U;
+    uint64_t lt = falcon_ct_barrier_u64(((~ux & uy) | ((~(ux ^ uy)) & (ux - uy))) >> 63U);
 
     return (uint32_t)(lt & (1ULL ^ (x_nan | y_nan)));
 }
@@ -1141,7 +1549,12 @@ static uint32_t falcon_fpr_lt_u64(falcon_fpr_t x, falcon_fpr_t y)
 /* Floating-point helpers and FFT (backed by CT software fpr)                */
 /* ------------------------------------------------------------------------- */
 
-/** Round to nearest (ties to even) using constant-time software fpr. */
+/**
+ * @internal
+ * @brief Round to nearest (ties to even) using constant-time software fpr.
+ * @param x X parameter.
+ * @return Computed result or status value.
+ */
 static int64_t falcon_fpr_rint(double x)
 {
     return falcon_fpr_rint_u64(falcon_d2f(x));
@@ -1153,6 +1566,15 @@ typedef struct
     double im;
 } falcon_cpx_t;
 
+/**
+ * @internal
+ * @brief Falcon cmul.
+ * @param a_re A re parameter.
+ * @param a_im A im parameter.
+ * @param b_re B re parameter.
+ * @param b_im B im parameter.
+ * @return Result value.
+ */
 static falcon_cpx_t falcon_cmul(double a_re, double a_im, double b_re, double b_im)
 {
     falcon_fpr_t ar = falcon_d2f(a_re);
@@ -1166,6 +1588,15 @@ static falcon_cpx_t falcon_cmul(double a_re, double a_im, double b_re, double b_
     return d;
 }
 
+/**
+ * @internal
+ * @brief Falcon cdiv.
+ * @param a_re A re parameter.
+ * @param a_im A im parameter.
+ * @param b_re B re parameter.
+ * @param b_im B im parameter.
+ * @return Result value.
+ */
 static falcon_cpx_t falcon_cdiv(double a_re, double a_im, double b_re, double b_im)
 {
     falcon_fpr_t br0 = falcon_d2f(b_re);
@@ -1178,9 +1609,15 @@ static falcon_cpx_t falcon_cdiv(double a_re, double a_im, double b_re, double b_
     return falcon_cmul(a_re, a_im, br, bi);
 }
 
+/**
+ * @internal
+ * @brief Falcon fft.
+ * @param f F parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_fft(double *f, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t hn = n >> 1U;
     uint32_t t = hn;
     uint32_t u = 0U;
@@ -1190,14 +1627,14 @@ static void falcon_fft(double *f, uint32_t logn)
         uint32_t ht = t >> 1U;
         uint32_t hm = m >> 1U;
         uint32_t i1 = 0U;
-        uint32_t j1 = 0U;
+        uint32_t jbase = 0U;
 
         for(i1 = 0U; i1 < hm; i1 += 1U) {
             double s_re = falcon_gm_tab[((m + i1) << 1U)];
             double s_im = falcon_gm_tab[((m + i1) << 1U) + 1U];
             uint32_t j = 0U;
 
-            for(j = j1; j < (j1 + ht); j += 1U) {
+            for(j = jbase; j < (jbase + ht); j += 1U) {
                 falcon_fpr_t x_re = falcon_d2f(f[j]);
                 falcon_fpr_t x_im = falcon_d2f(f[j + hn]);
                 falcon_cpx_t y = falcon_cmul(f[j + ht], f[j + ht + hn], s_re, s_im);
@@ -1209,16 +1646,22 @@ static void falcon_fft(double *f, uint32_t logn)
                 f[j + ht] = falcon_f2d(falcon_fpr_sub(x_re, y_re));
                 f[j + ht + hn] = falcon_f2d(falcon_fpr_sub(x_im, y_im));
             }
-            j1 += t;
+            jbase += t;
         }
         t = ht;
         m <<= 1U;
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon ifft.
+ * @param f F parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_ifft(double *f, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t hn = n >> 1U;
     uint32_t t = 1U;
     uint32_t m = n;
@@ -1228,14 +1671,14 @@ static void falcon_ifft(double *f, uint32_t logn)
         uint32_t hm = m >> 1U;
         uint32_t dt = t << 1U;
         uint32_t i1 = 0U;
-        uint32_t j1 = 0U;
+        uint32_t jbase = 0U;
 
-        for(j1 = 0U; j1 < hn; j1 += dt) {
+        for(jbase = 0U; jbase < hn; jbase += dt) {
             double s_re = falcon_gm_tab[((hm + i1) << 1U)];
             double s_im = falcon_f2d(falcon_fpr_neg(falcon_d2f(falcon_gm_tab[((hm + i1) << 1U) + 1U])));
             uint32_t j = 0U;
 
-            for(j = j1; j < (j1 + t); j += 1U) {
+            for(j = jbase; j < (jbase + t); j += 1U) {
                 falcon_fpr_t x_re = falcon_d2f(f[j]);
                 falcon_fpr_t x_im = falcon_d2f(f[j + hn]);
                 falcon_fpr_t y_re = falcon_d2f(f[j + t]);
@@ -1255,7 +1698,7 @@ static void falcon_ifft(double *f, uint32_t logn)
         t = dt;
         m = hm;
     }
-    if(logn > 0U) {
+    if((logn > 0U) && (logn <= 10U)) {
         falcon_fpr_t ni = falcon_d2f(falcon_p2_tab[logn]);
         uint32_t i = 0U;
 
@@ -1265,9 +1708,16 @@ static void falcon_ifft(double *f, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly add.
+ * @param a A parameter.
+ * @param b B input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_add(double *a, const double *b, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
@@ -1275,9 +1725,16 @@ static void falcon_poly_add(double *a, const double *b, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly sub.
+ * @param a A parameter.
+ * @param b B input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_sub(double *a, const double *b, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
@@ -1285,9 +1742,15 @@ static void falcon_poly_sub(double *a, const double *b, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly neg.
+ * @param a A parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_neg(double *a, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
@@ -1295,9 +1758,16 @@ static void falcon_poly_neg(double *a, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly mul fft.
+ * @param a A parameter.
+ * @param b B input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_mul_fft(double *a, const double *b, uint32_t logn)
 {
-    uint32_t hn = (1U << logn) >> 1U;
+    uint32_t hn = ((uint32_t)1U << logn) >> 1U;
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
@@ -1308,9 +1778,16 @@ static void falcon_poly_mul_fft(double *a, const double *b, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly muladj fft.
+ * @param a A parameter.
+ * @param b B input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_muladj_fft(double *a, const double *b, uint32_t logn)
 {
-    uint32_t hn = (1U << logn) >> 1U;
+    uint32_t hn = ((uint32_t)1U << logn) >> 1U;
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
@@ -1322,9 +1799,15 @@ static void falcon_poly_muladj_fft(double *a, const double *b, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly mulselfadj fft.
+ * @param a A parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_mulselfadj_fft(double *a, uint32_t logn)
 {
-    uint32_t hn = (1U << logn) >> 1U;
+    uint32_t hn = ((uint32_t)1U << logn) >> 1U;
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
@@ -1336,9 +1819,16 @@ static void falcon_poly_mulselfadj_fft(double *a, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly mulconst.
+ * @param a A parameter.
+ * @param x X parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_mulconst(double *a, double x, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     falcon_fpr_t xf = falcon_d2f(x);
     uint32_t u = 0U;
 
@@ -1347,9 +1837,17 @@ static void falcon_poly_mulconst(double *a, double x, uint32_t logn)
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly ldl fft.
+ * @param g00 G00 input.
+ * @param g01 G01 parameter.
+ * @param g11 G11 parameter.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_ldl_fft(const double *g00, double *g01, double *g11, uint32_t logn)
 {
-    uint32_t hn = (1U << logn) >> 1U;
+    uint32_t hn = ((uint32_t)1U << logn) >> 1U;
     uint32_t u = 0U;
 
     for(u = 0U; u < hn; u += 1U) {
@@ -1364,9 +1862,17 @@ static void falcon_poly_ldl_fft(const double *g00, double *g01, double *g11, uin
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly split fft.
+ * @param f0 F0 parameter.
+ * @param f1 F1 parameter.
+ * @param f F input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_split_fft(double *f0, double *f1, const double *f, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t hn = n >> 1U;
     uint32_t qn = hn >> 1U;
     uint32_t u = 0U;
@@ -1391,9 +1897,17 @@ static void falcon_poly_split_fft(double *f0, double *f1, const double *f, uint3
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon poly merge fft.
+ * @param f F parameter.
+ * @param f0 F0 input.
+ * @param f1 F1 input.
+ * @param logn Logn parameter.
+ */
 static void falcon_poly_merge_fft(double *f, const double *f0, const double *f1, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t hn = n >> 1U;
     uint32_t qn = hn >> 1U;
     uint32_t u = 0U;
@@ -1416,9 +1930,16 @@ static void falcon_poly_merge_fft(double *f, const double *f0, const double *f1,
     }
 }
 
+/**
+ * @internal
+ * @brief Falcon smallints to fpr.
+ * @param r R parameter.
+ * @param t T input.
+ * @param logn Logn parameter.
+ */
 static void falcon_smallints_to_fpr(double *r, const int8_t *t, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t u = 0U;
 
     for(u = 0U; u < n; u += 1U) {
@@ -1447,11 +1968,27 @@ typedef struct
     double sigma_min;
 } falcon_sampler_ctx_t;
 
+/**
+ * @internal
+ * @brief Falcon rotl32.
+ * @param x X parameter.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_rotl32(uint32_t x, uint32_t n)
 {
     return (x << n) | (x >> (32U - n));
 }
 
+/**
+ * @internal
+ * @brief Falcon chacha qround.
+ * @param s S parameter.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @param c C parameter.
+ * @param d D parameter.
+ */
 static void falcon_chacha_qround(uint32_t *s, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
     s[a] += s[b];
@@ -1464,6 +2001,11 @@ static void falcon_chacha_qround(uint32_t *s, uint32_t a, uint32_t b, uint32_t c
     s[b] = falcon_rotl32(s[b] ^ s[c], 7U);
 }
 
+/**
+ * @internal
+ * @brief Falcon prng refill.
+ * @param p P parameter.
+ */
 static void falcon_prng_refill(falcon_prng_t *p)
 {
     static const uint32_t cw[4] = { 0x61707865U, 0x3320646eU, 0x79622d32U, 0x6b206574U };
@@ -1517,6 +2059,13 @@ static void falcon_prng_refill(falcon_prng_t *p)
     p->ptr = 0U;
 }
 
+/**
+ * @internal
+ * @brief Falcon prng init.
+ * @param p P parameter.
+ * @param src Src parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_prng_init(falcon_prng_t *p, noxtls_sha3_ctx_t *src)
 {
     uint8_t tmp[56];
@@ -1543,6 +2092,12 @@ static noxtls_return_t falcon_prng_init(falcon_prng_t *p, noxtls_sha3_ctx_t *src
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon prng get 64-bit unsigned.
+ * @param p P parameter.
+ * @return Computed result or status value.
+ */
 static uint64_t falcon_prng_get_u64(falcon_prng_t *p)
 {
     uint32_t u = p->ptr;
@@ -1560,6 +2115,12 @@ static uint64_t falcon_prng_get_u64(falcon_prng_t *p)
     return r;
 }
 
+/**
+ * @internal
+ * @brief Falcon prng get 8-bit unsigned.
+ * @param p P parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_prng_get_u8(falcon_prng_t *p)
 {
     uint32_t v = p->buf[p->ptr];
@@ -1571,7 +2132,12 @@ static uint32_t falcon_prng_get_u8(falcon_prng_t *p)
     return v;
 }
 
-/** Half-Gaussian base sampler (RCDT table of the specification, 72-bit precision). */
+/**
+ * @internal
+ * @brief Half-Gaussian base sampler (RCDT table of the specification, 72-bit precision).
+ * @param p P parameter.
+ * @return Computed result or status value.
+ */
 static int32_t falcon_gaussian0(falcon_prng_t *p)
 {
     static const uint32_t dist[54] = {
@@ -1612,22 +2178,34 @@ static int32_t falcon_gaussian0(falcon_prng_t *p)
     return z;
 }
 
-/** High 64 bits of the 128-bit product (32-bit multiplications only). */
+/**
+ * @internal
+ * @brief High 64 bits of the 128-bit product (32-bit multiplications only).
+ * @param z Z parameter.
+ * @param y Y parameter.
+ * @return Computed result or status value.
+ */
 static uint64_t falcon_mulhi64(uint64_t z, uint64_t y)
 {
-    uint64_t z0 = (uint32_t)z;
-    uint64_t z1 = z >> 32U;
-    uint64_t y0 = (uint32_t)y;
-    uint64_t y1 = y >> 32U;
-    uint64_t a = (z0 * y1) + ((z0 * y0) >> 32U);
-    uint64_t b = z1 * y0;
+    uint64_t z_lo = (uint32_t)z;
+    uint64_t z_hi = z >> 32U;
+    uint64_t y_lo = (uint32_t)y;
+    uint64_t y_hi = y >> 32U;
+    uint64_t a = (z_lo * y_hi) + ((z_lo * y_lo) >> 32U);
+    uint64_t b = z_hi * y_lo;
     uint64_t c = (a >> 32U) + (b >> 32U);
 
     c += (((uint64_t)(uint32_t)a + (uint64_t)(uint32_t)b) >> 32U);
-    c += z1 * y1;
+    c += z_hi * y_hi;
     return c;
 }
 
+/**
+ * @brief Falcon internal expm p63.
+ * @param x X parameter.
+ * @param ccs Ccs parameter.
+ * @return Computed result or status value.
+ */
 uint64_t noxtls_falcon_internal_expm_p63(double x, double ccs)
 {
     /* ApproxExp polynomial coefficients (Falcon specification, Algorithm 13). */
@@ -1649,6 +2227,14 @@ uint64_t noxtls_falcon_internal_expm_p63(double x, double ccs)
     return falcon_mulhi64(z, y);
 }
 
+/**
+ * @internal
+ * @brief Falcon berexp.
+ * @param p P parameter.
+ * @param x X parameter.
+ * @param ccs Ccs parameter.
+ * @return Computed result or status value.
+ */
 static int32_t falcon_berexp(falcon_prng_t *p, falcon_fpr_t x, falcon_fpr_t ccs)
 {
     int32_t s = (int32_t)falcon_fpr_trunc_u64(falcon_fpr_mul(x, falcon_d2f(FALCON_INV_LOG2)));
@@ -1659,14 +2245,23 @@ static int32_t falcon_berexp(falcon_prng_t *p, falcon_fpr_t x, falcon_fpr_t ccs)
     uint32_t w = 0U;
 
     sw ^= (sw ^ 63U) & (0U - ((63U - sw) >> 31U));
-    z = ((noxtls_falcon_internal_expm_p63(falcon_f2d(r), falcon_f2d(ccs)) << 1U) - 1U) >> sw;
+    z = falcon_ct_shr64((noxtls_falcon_internal_expm_p63(falcon_f2d(r), falcon_f2d(ccs)) << 1U) - 1U, sw);
     do {
         i -= 8U;
-        w = falcon_prng_get_u8(p) - ((uint32_t)(z >> i) & 0xFFU);
+        w = falcon_prng_get_u8(p) - ((uint32_t)falcon_ct_shr64(z, i) & 0xFFU);
     } while((w == 0U) && (i > 0U));
-    return (int32_t)(w >> 31U);
+    w >>= 31U;
+    return (int32_t)w;
 }
 
+/**
+ * @internal
+ * @brief Falcon sampler.
+ * @param spc Spc parameter.
+ * @param mu Mu parameter.
+ * @param isigma Isigma parameter.
+ * @return Computed result or status value.
+ */
 static int32_t falcon_sampler(falcon_sampler_ctx_t *spc, falcon_fpr_t mu, falcon_fpr_t isigma)
 {
     int32_t s = (int32_t)falcon_fpr_floor_u64(mu);
@@ -1678,12 +2273,14 @@ static int32_t falcon_sampler(falcon_sampler_ctx_t *spc, falcon_fpr_t mu, falcon
 
     for(iter = 0U; (iter < FALCON_SAMPLER_MAX_ITER) && (spc->p.fail == 0U); iter += 1U) {
         int32_t z0 = falcon_gaussian0(&spc->p);
-        int32_t b = (int32_t)(falcon_prng_get_u8(&spc->p) & 1U);
+        uint32_t b_bit = (uint32_t)falcon_prng_get_u8(&spc->p) & 1U;
+        int32_t b = (int32_t)b_bit;
         int32_t z = b + (((2 * b) - 1) * z0);
+        int32_t z0_sq = z0 * z0;
         falcon_fpr_t x = falcon_fpr_sub(falcon_fpr_of((int64_t)z), r);
 
         x = falcon_fpr_mul(falcon_fpr_mul(x, x), dss);
-        x = falcon_fpr_sub(x, falcon_fpr_mul(falcon_fpr_of((int64_t)(z0 * z0)), inv_2sqrsigma0));
+        x = falcon_fpr_sub(x, falcon_fpr_mul(falcon_fpr_of((int64_t)z0_sq), inv_2sqrsigma0));
         if(falcon_berexp(&spc->p, x, ccs) != 0) {
             return s + z;
         }
@@ -1697,58 +2294,145 @@ static int32_t falcon_sampler(falcon_sampler_ctx_t *spc, falcon_fpr_t mu, falcon
 /* Fast Fourier sampling over the dynamic LDL tree                           */
 /* ------------------------------------------------------------------------- */
 
+typedef struct {
+    double *t0;
+    double *t1;
+    double *g00;
+    double *g01;
+    double *g11;
+    double *tmp;
+    uint32_t logn;
+    uint32_t n;
+    uint32_t stage;
+} falcon_ffsamp_frame_t;
+
+/**
+ * @internal
+ * @brief Falcon ffsampling dyn.
+ * @param spc Spc parameter.
+ * @param t0 T0 parameter.
+ * @param t1 T1 parameter.
+ * @param g00 G00 parameter.
+ * @param g01 G01 parameter.
+ * @param g11 G11 parameter.
+ * @param orig_logn Orig logn parameter.
+ * @param logn Logn parameter.
+ * @param tmp Tmp parameter.
+ */
 static void falcon_ffsampling_dyn(falcon_sampler_ctx_t *spc,
                                   double *t0, double *t1,
                                   double *g00, double *g01, double *g11,
                                   uint32_t orig_logn, uint32_t logn, double *tmp)
 {
-    uint32_t n = 0U;
-    uint32_t hn = 0U;
-    double *z0 = NULL;
-    double *z1 = NULL;
+    falcon_ffsamp_frame_t stack[NOXTLS_FALCON_MAX_LOGN + 1U];
+    uint32_t sp = 1U;
 
-    if(logn == 0U) {
-        falcon_fpr_t leaf = falcon_fpr_mul(falcon_fpr_sqrt(falcon_d2f(g00[0])),
-                                           falcon_d2f(falcon_inv_sigma[orig_logn]));
-
-        t0[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(t0[0]), leaf)));
-        t1[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(t1[0]), leaf)));
+    if(logn > NOXTLS_FALCON_MAX_LOGN) {
+        spc->p.fail = 1U;
         return;
     }
-    n = 1U << logn;
-    hn = n >> 1U;
 
-    falcon_poly_ldl_fft(g00, g01, g11, logn);
-    falcon_poly_split_fft(tmp, &tmp[hn], g00, logn);
-    (void)memcpy(g00, tmp, (size_t)n * sizeof(double));
-    falcon_poly_split_fft(tmp, &tmp[hn], g11, logn);
-    (void)memcpy(g11, tmp, (size_t)n * sizeof(double));
-    (void)memcpy(tmp, g01, (size_t)n * sizeof(double));
-    (void)memcpy(g01, g00, (size_t)hn * sizeof(double));
-    (void)memcpy(&g01[hn], g11, (size_t)hn * sizeof(double));
+    stack[0].t0 = t0;
+    stack[0].t1 = t1;
+    stack[0].g00 = g00;
+    stack[0].g01 = g01;
+    stack[0].g11 = g11;
+    stack[0].tmp = tmp;
+    stack[0].logn = logn;
+    stack[0].n = (uint32_t)1U << logn;
+    stack[0].stage = 0U;
 
-    z1 = &tmp[n];
-    falcon_poly_split_fft(z1, &z1[hn], t1, logn);
-    falcon_ffsampling_dyn(spc, z1, &z1[hn], g11, &g11[hn], &g01[hn], orig_logn, logn - 1U, &z1[n]);
-    falcon_poly_merge_fft(&tmp[n << 1U], z1, &z1[hn], logn);
+    while(sp > 0U) {
+        falcon_ffsamp_frame_t *f = &stack[sp - 1U];
 
-    (void)memcpy(z1, t1, (size_t)n * sizeof(double));
-    falcon_poly_sub(z1, &tmp[n << 1U], logn);
-    (void)memcpy(t1, &tmp[n << 1U], (size_t)n * sizeof(double));
-    falcon_poly_mul_fft(tmp, z1, logn);
-    falcon_poly_add(t0, tmp, logn);
+        if(f->stage == 0U) {
+            if(f->logn == 0U) {
+                falcon_fpr_t leaf = falcon_fpr_mul(falcon_fpr_sqrt(falcon_d2f(f->g00[0])),
+                                                   falcon_d2f(falcon_inv_sigma[orig_logn]));
 
-    z0 = tmp;
-    falcon_poly_split_fft(z0, &z0[hn], t0, logn);
-    falcon_ffsampling_dyn(spc, z0, &z0[hn], g00, &g00[hn], g01, orig_logn, logn - 1U, &z0[n]);
-    falcon_poly_merge_fft(t0, z0, &z0[hn], logn);
+                f->t0[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(f->t0[0]), leaf)));
+                f->t1[0] = falcon_f2d(falcon_fpr_of((int64_t)falcon_sampler(spc, falcon_d2f(f->t1[0]), leaf)));
+                sp -= 1U;
+            } else {
+                uint32_t n = f->n;
+                uint32_t hn = n >> 1U;
+                double *z1 = &f->tmp[n];
+
+                falcon_poly_ldl_fft(f->g00, f->g01, f->g11, f->logn);
+                falcon_poly_split_fft(f->tmp, &f->tmp[hn], f->g00, f->logn);
+                (void)memcpy(f->g00, f->tmp, (size_t)n * sizeof(double));
+                falcon_poly_split_fft(f->tmp, &f->tmp[hn], f->g11, f->logn);
+                (void)memcpy(f->g11, f->tmp, (size_t)n * sizeof(double));
+                (void)memcpy(f->tmp, f->g01, (size_t)n * sizeof(double));
+                (void)memcpy(f->g01, f->g00, (size_t)hn * sizeof(double));
+                (void)memcpy(&f->g01[hn], f->g11, (size_t)hn * sizeof(double));
+
+                falcon_poly_split_fft(z1, &z1[hn], f->t1, f->logn);
+                f->stage = 1U;
+
+                stack[sp].t0 = z1;
+                stack[sp].t1 = &z1[hn];
+                stack[sp].g00 = f->g11;
+                stack[sp].g01 = &f->g11[hn];
+                stack[sp].g11 = &f->g01[hn];
+                stack[sp].tmp = &z1[n];
+                stack[sp].logn = f->logn - 1U;
+                stack[sp].n = hn;
+                stack[sp].stage = 0U;
+                sp += 1U;
+            }
+        } else if(f->stage == 1U) {
+            uint32_t n = f->n;
+            uint32_t hn = n >> 1U;
+            double *z1 = &f->tmp[n];
+            double *z0 = f->tmp;
+
+            falcon_poly_merge_fft(&f->tmp[n << 1U], z1, &z1[hn], f->logn);
+
+            (void)memcpy(z1, f->t1, (size_t)n * sizeof(double));
+            falcon_poly_sub(z1, &f->tmp[n << 1U], f->logn);
+            (void)memcpy(f->t1, &f->tmp[n << 1U], (size_t)n * sizeof(double));
+            falcon_poly_mul_fft(f->tmp, z1, f->logn);
+            falcon_poly_add(f->t0, f->tmp, f->logn);
+
+            falcon_poly_split_fft(z0, &z0[hn], f->t0, f->logn);
+            f->stage = 2U;
+
+            stack[sp].t0 = z0;
+            stack[sp].t1 = &z0[hn];
+            stack[sp].g00 = f->g00;
+            stack[sp].g01 = &f->g00[hn];
+            stack[sp].g11 = f->g01;
+            stack[sp].tmp = &z0[n];
+            stack[sp].logn = f->logn - 1U;
+            stack[sp].n = hn;
+            stack[sp].stage = 0U;
+            sp += 1U;
+        } else {
+            uint32_t n = f->n;
+            uint32_t hn = n >> 1U;
+            double *z0 = f->tmp;
+
+            falcon_poly_merge_fft(f->t0, z0, &z0[hn], f->logn);
+            sp -= 1U;
+        }
+    }
 }
 
-/** Basis B = [[g, -f], [G, -F]] in FFT form into tmp[0..4n). */
+/**
+ * @internal
+ * @brief Basis B = [[g, -f], [G, -F]] in FFT form into tmp[0..4n).
+ * @param tmp Tmp parameter.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G input.
+ * @param logn Logn parameter.
+ */
 static void falcon_load_basis(double *tmp, const int8_t *f, const int8_t *g,
                               const int8_t *F, const int8_t *G, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     double *b00 = tmp;
     double *b01 = &tmp[n];
     double *b10 = &tmp[2U * n];
@@ -1767,7 +2451,8 @@ static void falcon_load_basis(double *tmp, const int8_t *f, const int8_t *g,
 }
 
 /**
- * Check the NTRU equation f*G - g*F = q mod (x^n + 1) on the FFT basis in tmp
+ * @internal
+ * @brief Check the NTRU equation f*G - g*F = q mod (x^n + 1) on the FFT basis in tmp
  * (as written by falcon_load_basis: b00 = g, b01 = -f, b10 = G, b11 = -F).
  *
  * det = b00*b11 - b01*b10 = f*G - g*F. For a nonzero integer polynomial
@@ -1775,11 +2460,13 @@ static void falcon_load_basis(double *tmp, const int8_t *f, const int8_t *g,
  * requiring |det(w) - q|^2 < 1/4 everywhere is exact (FFT error is far below
  * that for these small coefficients). NaN values fail the comparison.
  *
+ * @param tmp Tmp input.
+ * @param logn Logn parameter.
  * @return 1 when the key satisfies the NTRU equation, 0 otherwise.
  */
 static uint32_t falcon_basis_is_ntru(const double *tmp, uint32_t logn)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t hn = n >> 1U;
     const double *b00 = tmp;
     const double *b01 = &tmp[n];
@@ -1801,14 +2488,28 @@ static uint32_t falcon_basis_is_ntru(const double *tmp, uint32_t logn)
     return ok;
 }
 
-/** One signing attempt; returns 1 when (s1, s2) is short enough (s2 then written). */
+/**
+ * @internal
+ * @brief One signing attempt; returns 1 when (s1, s2) is short enough (s2 then written).
+ * @param spc Spc parameter.
+ * @param s2 S2 parameter.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G input.
+ * @param hm Hm input.
+ * @param logn Logn parameter.
+ * @param l2bound L2bound parameter.
+ * @param tmp Tmp parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
                                    const int8_t *f, const int8_t *g,
                                    const int8_t *F, const int8_t *G,
                                    const uint16_t *hm, uint32_t logn,
                                    uint32_t l2bound, double *tmp)
 {
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     double *b00 = tmp;
     double *b01 = &tmp[n];
     double *b10 = &tmp[2U * n];
@@ -1868,8 +2569,7 @@ static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
 
     falcon_ffsampling_dyn(spc, t0, t1, g00, g01, g11, logn, logn, &t1[n]);
 
-    /* Back to: b00 b01 b10 b11 t0 t1 tx ty */
-    b00 = tmp;
+    /* Back to: b00 (already tmp) b01 b10 b11 t0 t1 tx ty */
     b01 = &b00[n];
     b10 = &b01[n];
     b11 = &b10[n];
@@ -1898,7 +2598,7 @@ static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
     for(u = 0U; u < n; u += 1U) {
         int32_t z = (int32_t)hm[u] - (int32_t)falcon_fpr_rint(t0[u]);
 
-        sqn += (uint32_t)(z * z);
+        sqn += (uint32_t)z * (uint32_t)z;
         ng |= sqn;
         s1tmp[u] = (int16_t)z;
     }
@@ -1913,7 +2613,7 @@ static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
     for(u = 0U; u < n; u += 1U) {
         int32_t z = (int32_t)s2tmp[u];
 
-        sqn += (uint32_t)(z * z);
+        sqn += (uint32_t)z * (uint32_t)z;
         ng |= sqn;
     }
     sqn |= 0U - (ng >> 31U);
@@ -1924,6 +2624,19 @@ static uint32_t falcon_do_sign_dyn(falcon_sampler_ctx_t *spc, int16_t *s2,
     return 0U;
 }
 
+/**
+ * @brief Falcon internal sign dyn.
+ * @param spec Parameter specification.
+ * @param rng Random number generator / XOF context.
+ * @param f F input.
+ * @param g G input.
+ * @param F F input.
+ * @param G G input.
+ * @param hm Hm input.
+ * @param s2 S2 parameter.
+ * @param ws Scratch workspace buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_sign_dyn(const noxtls_falcon_param_spec_t *spec,
                                                 noxtls_sha3_ctx_t *rng,
                                                 const int8_t *f,
@@ -1988,17 +2701,42 @@ noxtls_return_t noxtls_falcon_internal_sign_dyn(const noxtls_falcon_param_spec_t
  */
 #define FALCON_SAMPLER_WS_LEN ((uint32_t)((sizeof(falcon_sampler_ctx_t) + 7U) & ~(size_t)7U))
 
+/**
+ * @brief Falcon internal sign ws len.
+ * @param logn Logn parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_internal_sign_ws_len(uint8_t logn)
 {
-    return (80U * (1U << logn)) + FALCON_SAMPLER_WS_LEN;
+    return (80U * ((uint32_t)1U << logn)) + FALCON_SAMPLER_WS_LEN;
 }
 
 /* Verification workspace: h (2n) | s2 / product (2n) | spare (2n). */
+/**
+ * @brief Falcon internal verify ws len.
+ * @param logn Logn parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_internal_verify_ws_len(uint8_t logn)
 {
-    return 6U * (1U << logn);
+    return 6U * ((uint32_t)1U << logn);
 }
 
+/**
+ * @brief Falcon internal sign seeded.
+ * @param spec Parameter specification.
+ * @param secret_key Secret key buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param salt Salt buffer.
+ * @param seed Seed buffer.
+ * @param seed_len Seed length in bytes.
+ * @param comp Comp parameter.
+ * @param comp_cap Comp cap in bytes.
+ * @param comp_len Comp len in bytes.
+ * @param ws Scratch workspace buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_sign_seeded(const noxtls_falcon_param_spec_t *spec,
                                                    const uint8_t *secret_key,
                                                    const uint8_t *message,
@@ -2066,6 +2804,17 @@ noxtls_return_t noxtls_falcon_internal_sign_seeded(const noxtls_falcon_param_spe
 /* Verification                                                              */
 /* ------------------------------------------------------------------------- */
 
+/**
+ * @brief Falcon internal verify.
+ * @param spec Parameter specification.
+ * @param public_key Public key buffer.
+ * @param salt Salt buffer.
+ * @param message Input message buffer.
+ * @param message_len Input message length in bytes.
+ * @param s2 S2 input.
+ * @param ws Scratch workspace buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_verify(const noxtls_falcon_param_spec_t *spec,
                                               const uint8_t *public_key,
                                               const uint8_t *salt,
@@ -2096,7 +2845,7 @@ noxtls_return_t noxtls_falcon_internal_verify(const noxtls_falcon_param_spec_t *
     for(i = 0U; i < n; i += 1U) {
         int32_t z = (int32_t)s2[i];
 
-        sqn += (uint32_t)(z * z);
+        sqn += (uint32_t)z * (uint32_t)z;
         ng |= sqn;
         tt[i] = (uint16_t)falcon_mq_from_signed(z);
     }
@@ -2115,8 +2864,12 @@ noxtls_return_t noxtls_falcon_internal_verify(const noxtls_falcon_param_spec_t *
         rc = falcon_hash_next(&shake, &c);
         /* s1 = c - s2*h mod q, centered into [-q/2, q/2]. */
         w = (int32_t)falcon_mq_sub(c, tt[i]);
-        w -= (int32_t)(NOXTLS_FALCON_Q & (0U - (((NOXTLS_FALCON_Q >> 1U) - (uint32_t)w) >> 31U)));
-        sqn += (uint32_t)(w * w);
+        {
+            uint32_t adj = NOXTLS_FALCON_Q & (0U - (((NOXTLS_FALCON_Q >> 1U) - (uint32_t)w) >> 31U));
+
+            w -= (int32_t)adj;
+        }
+        sqn += (uint32_t)w * (uint32_t)w;
         ng |= sqn;
     }
     noxtls_secure_zero(&shake, sizeof(shake));
@@ -2152,6 +2905,13 @@ typedef struct
     uint32_t L;
 } falcon_bpoly_t;
 
+/**
+ * @internal
+ * @brief Falcon arena alloc.
+ * @param a A parameter.
+ * @param words Words parameter.
+ * @return Pointer to the resulting object, or NULL on failure.
+ */
 static uint32_t *falcon_arena_alloc(falcon_arena_t *a, uint32_t words)
 {
     uint32_t *p = NULL;
@@ -2168,12 +2928,25 @@ static uint32_t *falcon_arena_alloc(falcon_arena_t *a, uint32_t words)
     return p;
 }
 
+/**
+ * @internal
+ * @brief Falcon bignum sign.
+ * @param x X input.
+ * @param L L parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_bn_sign(const uint32_t *x, uint32_t L)
 {
     return x[L - 1U] >> 31U;
 }
 
-/** Signed bit length: bits needed besides the sign bit. */
+/**
+ * @internal
+ * @brief Signed bit length: bits needed besides the sign bit.
+ * @param x X input.
+ * @param L L parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_bn_sbitlen(const uint32_t *x, uint32_t L)
 {
     uint32_t m = 0U - falcon_bn_sign(x, L);
@@ -2196,6 +2969,12 @@ static uint32_t falcon_bn_sbitlen(const uint32_t *x, uint32_t L)
     return 0U;
 }
 
+/**
+ * @internal
+ * @brief Falcon bpoly sbitlen.
+ * @param p P input.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_bpoly_sbitlen(const falcon_bpoly_t *p)
 {
     uint32_t mx = 0U;
@@ -2211,7 +2990,11 @@ static uint32_t falcon_bpoly_sbitlen(const falcon_bpoly_t *p)
     return mx;
 }
 
-/** Repack a polynomial in place to the minimal limb count. */
+/**
+ * @internal
+ * @brief Repack a polynomial in place to the minimal limb count.
+ * @param p P parameter.
+ */
 static void falcon_bpoly_shrink(falcon_bpoly_t *p)
 {
     uint32_t nl = (falcon_bpoly_sbitlen(p) + 1U + 31U) >> 5U;
@@ -2232,24 +3015,40 @@ static void falcon_bpoly_shrink(falcon_bpoly_t *p)
     p->L = nl;
 }
 
-/** x[0..Lx) += sign-extended y[0..Ly) (Ly <= Lx), or -= when neg != 0. */
+/**
+ * @internal
+ * @brief x[0..Lx) += sign-extended y[0..Ly) (Ly <= Lx), or -= when neg != 0.
+ * @param x X parameter.
+ * @param Lx Lx parameter.
+ * @param y Y input.
+ * @param Ly Ly parameter.
+ * @param neg Neg parameter.
+ */
 static void falcon_bn_addsub(uint32_t *x, uint32_t Lx, const uint32_t *y, uint32_t Ly, uint32_t neg)
 {
     uint32_t ext = 0U - falcon_bn_sign(y, Ly);
     uint32_t nm = 0U - (neg & 1U);
-    uint64_t carry = (uint64_t)(neg & 1U);
+    uint64_t carry = (uint64_t)neg & 1ULL;
     uint32_t i = 0U;
 
     for(i = 0U; i < Lx; i += 1U) {
         uint32_t yw = (i < Ly) ? y[i] : ext;
-        uint64_t s = (uint64_t)x[i] + (uint64_t)(yw ^ nm) + carry;
+        uint64_t s = (uint64_t)x[i] + ((uint64_t)yw ^ (uint64_t)nm) + carry;
 
         x[i] = (uint32_t)s;
         carry = s >> 32U;
     }
 }
 
-/** t[0..La+Lb) = a * b (signed two's complement operands). */
+/**
+ * @internal
+ * @brief t[0..La+Lb) = a * b (signed two's complement operands).
+ * @param t T parameter.
+ * @param a A input.
+ * @param La La parameter.
+ * @param b B input.
+ * @param Lb Lb parameter.
+ */
 static void falcon_bn_mul_signed(uint32_t *t, const uint32_t *a, uint32_t La,
                                  const uint32_t *b, uint32_t Lb)
 {
@@ -2307,6 +3106,18 @@ typedef struct
     uint32_t off;  /* source index offset */
 } falcon_bview_t;
 
+/**
+ * @internal
+ * @brief Falcon bpoly muladd.
+ * @param out Output buffer or value.
+ * @param a A input.
+ * @param aspread Aspread parameter.
+ * @param b B input.
+ * @param bconj Bconj parameter.
+ * @param shift Shift parameter.
+ * @param neg Neg parameter.
+ * @param t T parameter.
+ */
 static void falcon_bpoly_muladd(falcon_bpoly_t *out,
                                 const falcon_bview_t *a, uint32_t aspread,
                                 const falcon_bview_t *b, uint32_t bconj,
@@ -2337,26 +3148,67 @@ static void falcon_bpoly_muladd(falcon_bpoly_t *out,
     }
 }
 
-/** Arithmetic right shift by sh bits, saturated into an int64 (|result| < 2^62 expected). */
+/**
+ * @internal
+ * @brief All ones when a == b, else zero, without a branch.
+ * @param a A parameter.
+ * @param b B parameter.
+ * @return Computed result or status value.
+ */
+static uint32_t falcon_ct_eq_mask(uint32_t a, uint32_t b)
+{
+    uint32_t d = a ^ b;
+
+    return falcon_ct_barrier_u32(((d | (0U - d)) >> 31U) - 1U);
+}
+
+/**
+ * @internal
+ * @brief Arithmetic right shift by sh bits, saturated into an int64 (|result| < 2^62 expected).
+ * @param x X input.
+ * @param L L parameter.
+ * @param sh Sh parameter.
+ * @return Computed result or status value.
+ */
 static int64_t falcon_bn_shr_i64(const uint32_t *x, uint32_t L, uint32_t sh)
 {
     uint32_t ext = 0U - falcon_bn_sign(x, L);
     uint32_t w = sh >> 5U;
     uint32_t b = sh & 31U;
-    uint32_t lo = (w < L) ? x[w] : ext;
-    uint32_t mid = ((w + 1U) < L) ? x[w + 1U] : ext;
-    uint32_t hi = ((w + 2U) < L) ? x[w + 2U] : ext;
+    uint32_t lo = ext;
+    uint32_t mid = ext;
+    uint32_t hi = ext;
+    uint32_t out_lo = 0U;
+    uint32_t out_hi = 0U;
+    uint32_t i = 0U;
     uint64_t r = 0U;
 
-    if(b == 0U) {
-        r = (uint64_t)lo | ((uint64_t)mid << 32U);
-    } else {
-        r = ((uint64_t)lo >> b) | ((uint64_t)mid << (32U - b)) | ((uint64_t)hi << (64U - b));
+    /* sh follows the secret coefficient size: read every limb and select with masks. */
+    for(i = 0U; i < L; i += 1U) {
+        uint32_t at_lo = falcon_ct_eq_mask(i, w);
+        uint32_t at_mid = falcon_ct_eq_mask(i, w + 1U);
+        uint32_t at_hi = falcon_ct_eq_mask(i, w + 2U);
+
+        lo = (lo & ~at_lo) | (x[i] & at_lo);
+        mid = (mid & ~at_mid) | (x[i] & at_mid);
+        hi = (hi & ~at_hi) | (x[i] & at_hi);
     }
+    /* 32-bit shifts only; (v << 1) << (31 - b) is v << (32 - b) and 0 for b = 0. */
+    out_lo = (lo >> b) | ((mid << 1U) << (31U - b));
+    out_hi = (mid >> b) | ((hi << 1U) << (31U - b));
+    r = ((uint64_t)out_hi << 32U) | (uint64_t)out_lo;
     return (int64_t)r;
 }
 
-/** x[0..L) -= (y[0..Ly) << sh) modulo 2^(32L), y signed. */
+/**
+ * @internal
+ * @brief x[0..L) -= (y[0..Ly) << sh) modulo 2^(32L), y signed.
+ * @param x X parameter.
+ * @param L L parameter.
+ * @param y Y input.
+ * @param Ly Ly parameter.
+ * @param sh Sh parameter.
+ */
 static void falcon_bn_sub_shifted(uint32_t *x, uint32_t L, const uint32_t *y, uint32_t Ly, uint32_t sh)
 {
     uint32_t ext = 0U - falcon_bn_sign(y, Ly);
@@ -2369,7 +3221,7 @@ static void falcon_bn_sub_shifted(uint32_t *x, uint32_t L, const uint32_t *y, ui
         uint32_t k = i - w;
         uint32_t cur = (k < Ly) ? y[k] : ext;
         uint32_t prev = (k == 0U) ? 0U : (((k - 1U) < Ly) ? y[k - 1U] : ext);
-        uint32_t yw = (b == 0U) ? cur : ((cur << b) | (prev >> (32U - b)));
+        uint32_t yw = (cur << b) | ((prev >> 1U) >> (31U - b));
         uint64_t s = (uint64_t)x[i] - (uint64_t)yw - br;
 
         x[i] = (uint32_t)s;
@@ -2381,7 +3233,14 @@ static void falcon_bn_sub_shifted(uint32_t *x, uint32_t L, const uint32_t *y, ui
 /* Key generation: NTRUSolve                                                 */
 /* ------------------------------------------------------------------------- */
 
-/** Field norm N(f)(x) = f0(x)^2 - x*f1(x)^2 for f = f0(x^2) + x*f1(x^2). */
+/**
+ * @internal
+ * @brief Field norm N(f)(x) = f0(x)^2 - x*f1(x)^2 for f = f0(x^2) + x*f1(x^2).
+ * @param ar Ar parameter.
+ * @param f F input.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_field_norm(falcon_arena_t *ar, const falcon_bpoly_t *f,
                                          falcon_bpoly_t *out)
 {
@@ -2422,6 +3281,13 @@ static noxtls_return_t falcon_field_norm(falcon_arena_t *ar, const falcon_bpoly_
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon bignum is zero.
+ * @param x X input.
+ * @param L L parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_bn_is_zero(const uint32_t *x, uint32_t L)
 {
     uint32_t acc = 0U;
@@ -2433,7 +3299,12 @@ static uint32_t falcon_bn_is_zero(const uint32_t *x, uint32_t L)
     return (uint32_t)(acc == 0U);
 }
 
-/** Arithmetic shift right by one bit. */
+/**
+ * @internal
+ * @brief Arithmetic shift right by one bit.
+ * @param x X parameter.
+ * @param L L parameter.
+ */
 static void falcon_bn_sar1(uint32_t *x, uint32_t L)
 {
     uint32_t i = 0U;
@@ -2441,10 +3312,18 @@ static void falcon_bn_sar1(uint32_t *x, uint32_t L)
     for(i = 0U; i < (L - 1U); i += 1U) {
         x[i] = (x[i] >> 1U) | (x[i + 1U] << 31U);
     }
-    x[L - 1U] = (uint32_t)((int32_t)x[L - 1U] >> 1);
+    /* Arithmetic shift of the top word: keep the sign bit, using unsigned operations only. */
+    x[L - 1U] = (x[L - 1U] >> 1U) | (x[L - 1U] & 0x80000000U);
 }
 
-/** Unsigned compare of non-negative values: 1 if a >= b. */
+/**
+ * @internal
+ * @brief Unsigned compare of non-negative values: 1 if a >= b.
+ * @param a A input.
+ * @param b B input.
+ * @param L L parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_bn_ge(const uint32_t *a, const uint32_t *b, uint32_t L)
 {
     uint32_t i = L;
@@ -2459,9 +3338,17 @@ static uint32_t falcon_bn_ge(const uint32_t *a, const uint32_t *b, uint32_t L)
 }
 
 /**
- * Binary extended GCD (HAC 14.61) for x, y > 0 (L limbs, top bit clear):
+ * @internal
+ * @brief Binary extended GCD (HAC 14.61) for x, y > 0 (L limbs, top bit clear):
  * finds A, B with A*x + B*y = gcd(x, y).  Returns 1 when gcd == 1.
  * A, B are written with L limbs (|A| <= y, |B| <= x).
+ * @param ar Ar parameter.
+ * @param x X input.
+ * @param y Y input.
+ * @param L L parameter.
+ * @param Aout Aout parameter.
+ * @param Bout Bout parameter.
+ * @return Computed result or status value.
  */
 static uint32_t falcon_bn_xgcd(falcon_arena_t *ar, const uint32_t *x, const uint32_t *y,
                                uint32_t L, uint32_t *Aout, uint32_t *Bout)
@@ -2536,7 +3423,13 @@ static uint32_t falcon_bn_xgcd(falcon_arena_t *ar, const uint32_t *x, const uint
     return ok;
 }
 
-/** Load the top 53 bits of each coefficient, shifted right by sh, as doubles. */
+/**
+ * @internal
+ * @brief Load the top 53 bits of each coefficient, shifted right by sh, as doubles.
+ * @param r R parameter.
+ * @param p P input.
+ * @param sh Sh parameter.
+ */
 static void falcon_bpoly_to_fpr(double *r, const falcon_bpoly_t *p, uint32_t sh)
 {
     uint32_t i = 0U;
@@ -2547,7 +3440,8 @@ static void falcon_bpoly_to_fpr(double *r, const falcon_bpoly_t *p, uint32_t sh)
 }
 
 /**
- * Babai reduction of (F, G) against (f, g) in Z[x]/(x^m + 1).
+ * @internal
+ * @brief Babai reduction of (F, G) against (f, g) in Z[x]/(x^m + 1).
  *
  * (f, g) and (F, G) are approximated by their top 53 bits as binary64; the
  * quotient k = (F adj(f) + G adj(g)) / (f adj(f) + g adj(g)) is evaluated in
@@ -2555,6 +3449,13 @@ static void falcon_bpoly_to_fpr(double *r, const falcon_bpoly_t *p, uint32_t sh)
  * inside the floating-point accuracy), then (F, G) -= (k f, k g) << t.  Each
  * round removes ~30 - log2(m) bits until the exact Babai step (t = 0) leaves
  * k = 0.
+ * @param ar Ar parameter.
+ * @param f F input.
+ * @param g G input.
+ * @param F F parameter.
+ * @param G G parameter.
+ * @param logm Logm parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t falcon_reduce(falcon_arena_t *ar,
                                      const falcon_bpoly_t *f, const falcon_bpoly_t *g,
@@ -2707,8 +3608,16 @@ static noxtls_return_t falcon_reduce(falcon_arena_t *ar,
 }
 
 /**
- * Solve f*G - g*F = q for (F, G) given (f, g) at depth 0 (degree n = 2^logn).
+ * @internal
+ * @brief Solve f*G - g*F = q for (F, G) given (f, g) at depth 0 (degree n = 2^logn).
  * F and G are returned as int8 (fails if any |coefficient| > 127).
+ * @param ar Ar parameter.
+ * @param f8 F8 input.
+ * @param g8 G8 input.
+ * @param logn Logn parameter.
+ * @param F8 F8 parameter.
+ * @param G8 G8 parameter.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 static noxtls_return_t falcon_ntru_solve(falcon_arena_t *ar, const int8_t *f8, const int8_t *g8,
                                          uint32_t logn, int8_t *F8, int8_t *G8)
@@ -2717,7 +3626,7 @@ static noxtls_return_t falcon_ntru_solve(falcon_arena_t *ar, const int8_t *f8, c
     falcon_bpoly_t gl[NOXTLS_FALCON_MAX_LOGN + 1U];
     falcon_bpoly_t F;
     falcon_bpoly_t G;
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t d = 0U;
     uint32_t i = 0U;
     noxtls_return_t rc = NOXTLS_RETURN_SUCCESS;
@@ -2853,7 +3762,11 @@ static noxtls_return_t falcon_ntru_solve(falcon_arena_t *ar, const int8_t *f8, c
         vb.L = fl[d].L;
         vb.cnt = fl[d].m;
         falcon_bpoly_muladd(&Gn, &va, 2U, &vb, 1U, 0U, 0U, t);
-        ar->used = (uint32_t)(t - ar->base);
+        {
+            ptrdiff_t words = t - ar->base;
+
+            ar->used = (uint32_t)words;
+        }
 
         rc = falcon_reduce(ar, &fl[d], &gl[d], &Fn, &Gn, logn - d);
         if(rc != NOXTLS_RETURN_SUCCESS) {
@@ -2863,7 +3776,11 @@ static noxtls_return_t falcon_ntru_solve(falcon_arena_t *ar, const int8_t *f8, c
         falcon_bpoly_shrink(&Gn);
 
         /* Compact: move Fn, Gn down over f_{d+1} (everything above is now dead). */
-        base = (uint32_t)(fl[d + 1U].d - ar->base);
+        {
+            ptrdiff_t offset = fl[d + 1U].d - ar->base;
+
+            base = (uint32_t)offset;
+        }
         (void)memmove(&ar->base[base], Fn.d, (size_t)Fn.m * Fn.L * sizeof(uint32_t));
         F.d = &ar->base[base];
         F.m = Fn.m;
@@ -2904,6 +3821,12 @@ uint32_t noxtls_falcon_keygen_stats_rc = 0U;
 
 /* Arena budget (32-bit words) per log2(n): measured NTRUSolve peaks are 9222 (n = 512)
  * and 18438 (n = 1024) words over 300 / 100 keys; a candidate needing more is rejected. */
+/**
+ * @internal
+ * @brief Falcon keygen arena words.
+ * @param logn Logn parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_keygen_arena_words(uint8_t logn)
 {
 #if defined(NOXTLS_FALCON_KEYGEN_ARENA_WORDS)
@@ -2914,22 +3837,36 @@ static uint32_t falcon_keygen_arena_words(uint8_t logn)
 #endif
 }
 
+/**
+ * @brief Falcon internal keygen ws len.
+ * @param logn Logn parameter.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_falcon_internal_keygen_ws_len(uint8_t logn)
 {
     return falcon_keygen_arena_words(logn) * 4U;
 }
 
-/** Sample n coefficients from D_{Z,sigma_fg} using the generated CDT table. */
+/**
+ * @internal
+ * @brief Sample n coefficients from D_{Z,sigma_fg} using the generated CDT table.
+ * @param rng Random number generator / XOF context.
+ * @param logn Logn parameter.
+ * @param out Output buffer or value.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 static noxtls_return_t falcon_keygen_gauss(noxtls_sha3_ctx_t *rng, uint32_t logn, int8_t *out)
 {
     const uint64_t *cdt = (logn >= 10U) ? falcon_keygen_cdt_1024 : falcon_keygen_cdt_512;
     uint32_t cdt_len = (logn >= 10U) ? (uint32_t)(sizeof(falcon_keygen_cdt_1024) / sizeof(uint64_t))
                                      : (uint32_t)(sizeof(falcon_keygen_cdt_512) / sizeof(uint64_t));
-    uint32_t n = 1U << logn;
+    uint32_t n = (uint32_t)1U << logn;
     uint32_t i = 0U;
 
     for(i = 0U; i < n; i += 1U) {
         uint8_t b[8];
+        uint32_t lo = 0U;
+        uint32_t hi = 0U;
         uint64_t v = 0U;
         uint64_t u = 0U;
         uint32_t a = 0U;
@@ -2940,20 +3877,31 @@ static noxtls_return_t falcon_keygen_gauss(noxtls_sha3_ctx_t *rng, uint32_t logn
         if(rc != NOXTLS_RETURN_SUCCESS) {
             return rc;
         }
-        for(k = 0U; k < 8U; k += 1U) {
-            v |= (uint64_t)b[k] << (8U * k);
+        /* Assembled from 32-bit halves: no variable 64-bit shift or helper call. */
+        for(k = 0U; k < 4U; k += 1U) {
+            lo |= (uint32_t)b[k] << (8U * k);
+            hi |= (uint32_t)b[k + 4U] << (8U * k);
         }
+        v = ((uint64_t)hi << 32U) | (uint64_t)lo;
         s = (uint32_t)(v >> 63U);
         u = v & 0x7FFFFFFFFFFFFFFFULL;
         for(k = 0U; k < cdt_len; k += 1U) {
             a += (uint32_t)((u - cdt[k]) >> 63U);
         }
-        out[i] = (int8_t)(int32_t)((a ^ (0U - s)) + s);
+        a = (a ^ (0U - s)) + s; /* apply the sign, constant time */
+        out[i] = (int8_t)(int32_t)a;
         noxtls_secure_zero(b, sizeof(b));
     }
     return NOXTLS_RETURN_SUCCESS;
 }
 
+/**
+ * @internal
+ * @brief Falcon sum parity.
+ * @param x X input.
+ * @param n N parameter.
+ * @return Computed result or status value.
+ */
 static uint32_t falcon_sum_parity(const int8_t *x, uint32_t n)
 {
     uint32_t s = 0U;
@@ -2965,6 +3913,19 @@ static uint32_t falcon_sum_parity(const int8_t *x, uint32_t n)
     return s & 1U;
 }
 
+/**
+ * @brief Falcon internal keygen.
+ * @param spec Parameter specification.
+ * @param rng Random number generator / XOF context.
+ * @param f F parameter.
+ * @param g G parameter.
+ * @param F F parameter.
+ * @param G G parameter.
+ * @param h H parameter.
+ * @param ws Scratch workspace buffer.
+ * @param ws_len Workspace buffer length in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
+ */
 noxtls_return_t noxtls_falcon_internal_keygen(const noxtls_falcon_param_spec_t *spec,
                                               noxtls_sha3_ctx_t *rng,
                                               int8_t *f,

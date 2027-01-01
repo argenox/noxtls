@@ -48,6 +48,13 @@
 /** @brief Bits per byte. */
 #define NOXTLS_EFR32_PORT_BITS_PER_BYTE 8U
 
+/**
+ * @brief Sha256 blocks accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @param block_count Parameter block_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uint8_t *input, uint32_t block_count)
 {
     uint8_t st[NOXTLS_EFR32_SE_STATE_256];
@@ -79,11 +86,24 @@ noxtls_return_t noxtls_sha256_blocks_accel_port(noxtls_sha_ctx_t *ctx, const uin
     return rc;
 }
 
+/**
+ * @brief Sha256 round accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha256_round_accel_port(noxtls_sha_ctx_t *ctx, const uint8_t *input)
 {
     return noxtls_sha256_blocks_accel_port(ctx, input, 1U);
 }
 
+/**
+ * @brief Sha512 blocks accel port.
+ * @param ctx Parameter ctx.
+ * @param input Parameter input.
+ * @param block_count Parameter block_count.
+ * @return Operation result or status value.
+ */
 noxtls_return_t noxtls_sha512_blocks_accel_port(noxtls_sha512_ctx_t *ctx, const uint8_t *input, uint32_t block_count)
 {
     uint8_t st[NOXTLS_EFR32_SE_STATE_512];

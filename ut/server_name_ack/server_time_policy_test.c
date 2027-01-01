@@ -35,6 +35,8 @@ static noxtls_return_t receive_certificate(const noxtls_x509_verify_policy_t *po
     noxtls_return_t rc=noxtls_tls13_context_init(&client,TLS_ROLE_CLIENT);
     if(rc!=NOXTLS_RETURN_SUCCESS) return rc;
     if(client.server_verify_policy!=NULL) return NOXTLS_RETURN_FAILED;
+    /* Chain policy only: no server name is involved. */
+    noxtls_tls13_set_no_hostname_check(&client,1);
     noxtls_tls13_set_server_verify_policy(&client,policy);
     noxtls_tls13_set_verify_crl(&client,crl);
     uint32_t bytes=13U+length;

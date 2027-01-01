@@ -31,6 +31,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @defgroup noxtls_ed25519 NoxTLS Ed25519
  * @brief Ed25519 signatures and field/group arithmetic (RFC 8032).
@@ -139,16 +143,43 @@
      NOXTLS_ED25519_PRECOMP_BYTES)
 
 /**
- * Public-domain GNU-syntax Cortex-M4 packed fe25519 mul/sqr assembly (opt-in).
- * When NOXTLS_ED25519_FE_USE_PACKED_ASM is defined on ARMv7E-M / ARMv8-M
- * Mainline with GCC, native_mul/sq/sq2 use asm/ after converting the 10-limb
- * representation to 8 packed words and back. Not enabled by default: the
- * conversion must produce the canonical encoding (the limbs are signed after
- * add / sub) and fold bit 255 of the asm result, and with those exact
- * conversions the path measured slower than the portable 10-limb SMULL path
- * on an nRF54LM20 (Cortex-M33, 128 MHz, -O2): Ed25519 verify 260 ms vs 113 ms.
+ * Public-domain GNU-syntax Cortex-M4 packed fe25519 mul/sqr assembly.
+ * Enabled by default on ARMv7E-M / ARMv8-M Mainline with DSP (Cortex-M4/M7/M33)
+ * under GCC: fe25519_native_t stays natively in packed uint32_t[8] throughout
+ * all field and group arithmetic (zero per-multiply 10-limb conversion).
+ * Override with -DNOXTLS_ED25519_FE_USE_PACKED_ASM=0 to force 10-limb C.
  * Clang cannot use it (its integrated assembler rejects the divided syntax).
  */
+#ifndef NOXTLS_ED25519_FE_USE_PACKED_ASM
+#if (defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__)) && \
+    defined(__ARM_FEATURE_DSP) && defined(__arm__) && defined(__thumb2__) && \
+    !defined(__clang__) && !defined(NOXTLS_ED25519_DUMP_BASE)
+#define NOXTLS_ED25519_FE_USE_PACKED_ASM 1
+#else
+#define NOXTLS_ED25519_FE_USE_PACKED_ASM 0
+#endif
+#endif
+
+/**
+ * 5x51-bit unsigned __int128 field backend for 64-bit targets.
+ * Enabled by default when __SIZEOF_INT128__ is available (x86_64, ARM64, RV64)
+ * and neither packed ARM assembly nor offline 10-limb table dumping is active.
+ * Override with -DNOXTLS_ED25519_USE_FE51=0 to force the 10-limb 32-bit path.
+ */
+#ifndef NOXTLS_ED25519_USE_FE51
+#if !NOXTLS_ED25519_FE_USE_PACKED_ASM && defined(__SIZEOF_INT128__) && \
+    !defined(NOXTLS_ED25519_DUMP_BASE)
+#define NOXTLS_ED25519_USE_FE51 1
+#else
+#define NOXTLS_ED25519_USE_FE51 0
+#endif
+#endif
+
+#if NOXTLS_ED25519_FE_USE_PACKED_ASM || NOXTLS_ED25519_USE_FE51
+#define NOXTLS_ED25519_FE_IS_REF10 0
+#else
+#define NOXTLS_ED25519_FE_IS_REF10 1
+#endif
 
 /**
  * Sliding-window odd-multiple count of the base-point (B) verify table.
@@ -248,6 +279,10 @@
 #define NOXTLS_ED25519_READONLY_TABLES 1
 #else
 #define NOXTLS_ED25519_READONLY_TABLES 0
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* NOXTLS_ED25519_CONFIG_H_ */

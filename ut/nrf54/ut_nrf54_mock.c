@@ -59,9 +59,10 @@ uint32_t g_ut_waits;
 uint32_t g_ut_locks;
 uint32_t g_ut_unlocks;
 
-/** Job streams (data type 0 and 1). */
+/** Job streams (data type 0, 1, 2). */
 static uint8_t s_stream0[UT_STREAM_MAX];
 static uint8_t s_stream1[256];
+static uint8_t s_stream2[256];
 /** Engine output. */
 static uint8_t s_out[UT_STREAM_MAX + 64U];
 /** AEAD header stream. */
@@ -266,21 +267,27 @@ static uint32_t ut_aes_model(uint32_t cfg, const uint8_t *key, uint32_t keylen, 
  *
  * @return Output bytes, 0 on a rule violation.
  */
-static uint32_t ut_hash_model(uint32_t cfg, const uint8_t *state_in, uint32_t state_len, uint32_t len)
+static uint32_t ut_hash_model(uint32_t cfg, const uint8_t *state_in, uint32_t state_len,
+                              const uint8_t *key_in, uint32_t key_len, uint32_t len, uint32_t ign)
 {
+    uint32_t algo = cfg & NOXTLS_NRF54_BA413_ALGO_MSK;
     uint32_t bits;
     uint32_t bsz;
     uint32_t ssz;
     uint8_t state[64];
     uint32_t off;
 
-    if ((cfg & g_ut.core[UT_IDX(NOXTLS_NRF54_HW_BA413_CFG)] & NOXTLS_NRF54_BA413_ALGO_MSK) != cfg) {
+    if ((algo & g_ut.core[UT_IDX(NOXTLS_NRF54_HW_BA413_CFG)] & NOXTLS_NRF54_BA413_ALGO_MSK) != algo) {
         ut_fail("hash: algorithm not in the engine");
         return 0U;
     }
-    if (cfg == NOXTLS_NRF54_HASH_ALGO_SHA256) {
+    if (algo == NOXTLS_NRF54_HASH_ALGO_SHA224) {
+        bits = 224U;
+    } else if (algo == NOXTLS_NRF54_HASH_ALGO_SHA256) {
         bits = 256U;
-    } else if (cfg == NOXTLS_NRF54_HASH_ALGO_SHA512) {
+    } else if (algo == NOXTLS_NRF54_HASH_ALGO_SHA384) {
+        bits = 384U;
+    } else if (algo == NOXTLS_NRF54_HASH_ALGO_SHA512) {
         bits = 512U;
     } else {
         ut_fail("hash: bad config word");
@@ -288,12 +295,44 @@ static uint32_t ut_hash_model(uint32_t cfg, const uint8_t *state_in, uint32_t st
     }
     bsz = (bits > 256U) ? 128U : 64U;
     ssz = ut_sha_iv(bits, state);
+    if ((cfg & (NOXTLS_NRF54_HASH_CFG_HWPAD | NOXTLS_NRF54_HASH_CFG_FINAL)) ==
+        (NOXTLS_NRF54_HASH_CFG_HWPAD | NOXTLS_NRF54_HASH_CFG_FINAL)) {
+        uint32_t mlen = (ign <= len) ? (len - ign) : 0U;
+
+        if ((cfg & NOXTLS_NRF54_HASH_CFG_HMAC) != 0U) {
+            uint8_t ipad[128];
+            uint8_t opad[128];
+            uint8_t inner[64];
+            uint32_t dlen = bits / 8U;
+            uint32_t i;
+
+            if ((key_in == NULL) || (key_len > bsz)) {
+                ut_fail("hash: bad HMAC key");
+                return 0U;
+            }
+            (void)memset(ipad, 0x36, bsz);
+            (void)memset(opad, 0x5C, bsz);
+            for (i = 0U; i < key_len; i++) {
+                ipad[i] ^= key_in[i];
+                opad[i] ^= key_in[i];
+            }
+            (void)memmove(&s_stream0[bsz], s_stream0, mlen);
+            (void)memcpy(s_stream0, ipad, bsz);
+            ut_sha(bits, s_stream0, bsz + mlen, inner);
+            (void)memcpy(s_stream0, opad, bsz);
+            (void)memcpy(&s_stream0[bsz], inner, dlen);
+            ut_sha(bits, s_stream0, bsz + dlen, s_out);
+            return dlen;
+        }
+        ut_sha(bits, s_stream0, mlen, s_out);
+        return bits / 8U;
+    }
     if ((state_in == NULL) || (state_len != ssz)) {
         ut_fail("hash: state missing or of the wrong size");
         return 0U;
     }
     (void)memcpy(state, state_in, ssz);
-    if ((len == 0U) || ((len % bsz) != 0U)) {
+    if ((len == 0U) || ((len % bsz) != 0U) || (ign != 0U)) {
         ut_fail("hash: stream is not whole blocks");
         return 0U;
     }
@@ -499,6 +538,8 @@ static uint8_t ut_cm_execute(void)
     uint32_t ivlen = 0U;
     uint32_t len0 = 0U;
     uint32_t len1 = 0U;
+    uint32_t len2 = 0U;
+    uint32_t ign0 = 0U;
     uint32_t out_len;
     uint32_t pos = 0U;
 
@@ -529,7 +570,8 @@ static uint8_t ut_cm_execute(void)
             return 0U;
         }
         if ((((tag & NOXTLS_NRF54_TAG_LAST) != 0U) != (last != 0U)) &&
-            !((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) && (dtype == NOXTLS_NRF54_DTYPE_HEADER))) {
+            !((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) &&
+              ((dtype == NOXTLS_NRF54_DTYPE_HEADER) || (dtype == NOXTLS_NRF54_DTYPE_KEY)))) {
             ut_fail("LAST tag misplaced");
             return 0U;
         }
@@ -548,8 +590,13 @@ static uint8_t ut_cm_execute(void)
                 return 0U;
             }
         } else {
-            if ((tag & ~(NOXTLS_NRF54_TAG_ENGINE_MSK | NOXTLS_NRF54_TAG_LAST |
-                         (NOXTLS_NRF54_TAG_DTYPE_MSK << NOXTLS_NRF54_TAG_DTYPE_POS))) != 0U) {
+            uint32_t allowed = NOXTLS_NRF54_TAG_ENGINE_MSK | NOXTLS_NRF54_TAG_LAST |
+                               (NOXTLS_NRF54_TAG_DTYPE_MSK << NOXTLS_NRF54_TAG_DTYPE_POS);
+
+            if ((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) && ((cfg & NOXTLS_NRF54_HASH_CFG_HWPAD) != 0U)) {
+                allowed |= (NOXTLS_NRF54_TAG_IGN_MSK << NOXTLS_NRF54_TAG_IGN_POS);
+            }
+            if ((tag & ~allowed) != 0U) {
                 ut_fail("unexpected data tag bits");
                 return 0U;
             }
@@ -560,9 +607,15 @@ static uint8_t ut_cm_execute(void)
                 }
                 (void)memcpy(&s_stream0[len0], src, len);
                 len0 += len;
-            } else if ((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) && (len <= sizeof(s_stream1))) {
+                ign0 += UT_TAG_IGN(tag);
+            } else if ((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) && (dtype == NOXTLS_NRF54_DTYPE_HEADER) &&
+                       (len <= sizeof(s_stream1))) {
                 (void)memcpy(s_stream1, src, len);
                 len1 = len;
+            } else if ((engine == NOXTLS_NRF54_TAG_ENGINE_HASH) && (dtype == NOXTLS_NRF54_DTYPE_KEY) &&
+                       (len <= sizeof(s_stream2))) {
+                (void)memcpy(s_stream2, src, len);
+                len2 = len - UT_TAG_IGN(tag);
             } else {
                 ut_fail("unexpected data type");
                 return 0U;
@@ -585,7 +638,8 @@ static uint8_t ut_cm_execute(void)
         }
     } else if (engine == NOXTLS_NRF54_TAG_ENGINE_HASH) {
         g_ut.last_had_state = (len1 != 0U) ? 1U : 0U;
-        out_len = ut_hash_model(cfg, (len1 != 0U) ? s_stream1 : NULL, len1, len0);
+        out_len = ut_hash_model(cfg, (len1 != 0U) ? s_stream1 : NULL, len1,
+                                (len2 != 0U) ? s_stream2 : NULL, len2, len0, ign0);
     } else {
         ut_fail("unknown engine");
         out_len = 0U;

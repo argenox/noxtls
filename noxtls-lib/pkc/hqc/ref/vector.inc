@@ -21,8 +21,18 @@ static inline uint32_t is_less(const uint32_t v1, const uint32_t v2);
  * @param[in] v1
  * @param[in] v2
  */
+static inline uint32_t hqc_ct_barrier_u32(uint32_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(v));
+    return v;
+#else
+    volatile uint32_t tmp = v;
+    return tmp;
+#endif
+}
+
 static inline uint32_t is_equal(const uint32_t v1, const uint32_t v2) {
-    return 1 ^ (((v1 - v2) | (v2 - v1)) >> 31);
+    return hqc_ct_barrier_u32(1U ^ (((v1 - v2) | (v2 - v1)) >> 31));
 }
 
 /**
@@ -35,7 +45,7 @@ static inline uint32_t is_equal(const uint32_t v1, const uint32_t v2) {
  * @param[in] v2 Value below 2^31
  */
 static inline uint32_t is_less(const uint32_t v1, const uint32_t v2) {
-    return (v1 - v2) >> 31;
+    return hqc_ct_barrier_u32((v1 - v2) >> 31);
 }
 
 /**
@@ -98,7 +108,7 @@ static void vect_generate_random_support2(shake256_xof_ctx *ctx, uint32_t *suppo
  * @param[in]  support Array of bit indices to set.
  * @param[in]  weight  Number of positions to set.
  */
-static void vect_write_support_to_vector(uint64_t *v, uint32_t *support, uint16_t weight) {
+static void vect_write_support_to_vector(uint64_t *v, const uint32_t *support, uint16_t weight) {
     uint32_t index_tab[PARAM_OMEGA_R] = {0};
     uint64_t bit_tab[PARAM_OMEGA_R] = {0};
 

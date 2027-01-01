@@ -62,8 +62,7 @@ noxtls_return_t noxtls_aria_encrypt_cfb(const uint8_t* key,
     /* Initialize feedback register with IV */
     noxtls_copy_u8(feedback, (size_t)block_sz, iv, (size_t)block_sz);
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 
@@ -120,8 +119,7 @@ noxtls_return_t noxtls_aria_decrypt_cfb(const uint8_t* key,
     /* Initialize feedback register with IV */
     noxtls_copy_u8(feedback, (size_t)block_sz, iv, (size_t)block_sz);
 
-    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz)
-    {
+    for (cur_block = 0U; cur_block < data_len; cur_block += block_sz) {
         uint32_t remain = (uint32_t)(data_len - cur_block);
         uint32_t block_len = (uint32_t)((remain < block_sz) ? remain : block_sz);
 

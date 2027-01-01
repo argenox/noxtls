@@ -1,7 +1,7 @@
 ---
 sidebar_position: 1
 title: AES utility
-description: "NoxTLS AES command-line utility: encrypt data with AES-128, AES-192 or AES-256 in ECB, CBC, CTR, CFB, OFB, XTS or GCM mode."
+description: "NoxTLS AES utility sample application: build, usage, and command-line options."
 ---
 
 # AES utility
@@ -44,7 +44,7 @@ cd build
 ninja aes
 ```
 
-The executable is written to `binary/noxtls-aes` in the repository root (`binary/noxtls-aes.exe` on Windows). The CMake target is `aes`.
+The executable will be generated at: `build/applications/aes/aes.exe` (Windows) or `build/applications/aes/aes` (Linux/macOS)
 
 ## Usage
 
@@ -200,7 +200,7 @@ When debug mode is enabled (`-d` flag), the utility prints:
 
 ### Current Status
 
-The utility now performs actual AES encryption using the AES code in the `noxtls_encryption` library. It supports:
+The utility now performs actual AES encryption using the `NOXTLS_aes` library. It supports:
 - **AES encryption** with AES-128, AES-192, and AES-256
 - **Multiple cipher modes**: ECB, CBC, CTR, CFB, OFB, XTS, and GCM
 - **Key validation** - ensures key length matches the selected algorithm (16/24/32 bytes)
@@ -225,9 +225,9 @@ Potential future improvements could include:
 ### Integration with NoxTLS Library
 
 The utility links against the following NoxTLS libraries:
-- `noxtls_common`: common utilities and string functions
-- `noxtls_hash`: hash functions (MD5, SHA variants)
-- `noxtls_encryption`: AES implementation
+- `NOXTLS_common` - Common utilities and string functions
+- `NOXTLS_hash` - Hash functions (MD5, SHA variants)
+- `NOXTLS_encryption` - AES encryption implementation
 
 ## Copyright
 

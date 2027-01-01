@@ -85,41 +85,30 @@ typedef struct
 } noxtls_ed448_verify_stream_ctx_t;
 
 /**
- * @brief Generate an Ed448 key pair: draw a 57-byte seed from the PKC DRBG and derive the public key.
- *
- * @details Requires an entropy source (see noxtls_pkc_rng_generate()).
- * @param[out] private_key Receives the private seed, 57 bytes. Caller-allocated. Secret: wipe
- *            after use.
- * @param[out] public_key Receives the public key, 57 bytes (encoded point). Caller-allocated.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. The DRBG or
- *         entropy error, or NOXTLS_RETURN_FAILED, if random generation or derivation fails. On
- *         failure the seed is wiped.
+ * @brief Generate an Ed448 key pair using the library DRBG.
+ * @param private_key Output 57-byte seed.
+ * @param public_key Output 57-byte public key encoding.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_generate_key(uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
                                           uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE]);
 
 /**
  * @brief Derive the public key from a 57-byte private seed (RFC 8032).
- *
- * @param[in] private_key Private seed, 57 bytes.
- * @param[out] public_key Receives the public key, 57 bytes (encoded point). Caller-allocated.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
- *         code if hashing or the scalar multiplication fails.
+ * @param private_key Input 57-byte seed.
+ * @param public_key Output 57-byte public key encoding.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_public_key(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
                                         uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE]);
 
 /**
- * @brief Sign a message with Ed448 (PureEdDSA, RFC 8032).
- *
- * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
- * is recomputed from the seed on every call.
- * @param[in] private_key Private seed, 57 bytes.
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[out] signature Receives the signature R || S, 114 bytes. Caller-allocated.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another
- *         error code if hashing or the scalar arithmetic fails.
+ * @brief Sign a noxtls_message with Ed448 (PureEdDSA, RFC 8032).
+ * @param private_key 57-byte private key.
+ * @param noxtls_message Message bytes.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature Output 114-byte signature (R || S).
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
                                   const uint8_t *noxtls_message,
@@ -127,72 +116,53 @@ noxtls_return_t noxtls_ed448_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE
                                   uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 
 /**
- * @brief Verify an Ed448 signature (PureEdDSA, RFC 8032).
- *
- * @param[in] public_key Public key, 57 bytes (encoded point).
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[in] signature Signature R || S, 114 bytes.
- * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
- *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
+ * @brief Verify an Ed448 signature (RFC 8032).
+ * @param public_key 57-byte public key encoding.
+ * @param noxtls_message Message that was signed.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature 114-byte signature.
+ * @return NOXTLS_RETURN_SUCCESS if valid, otherwise an error code.
  */
 noxtls_return_t noxtls_ed448_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                     const uint8_t *noxtls_message,
                                     uint32_t message_len,
                                     const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 /**
- * @brief Start a streaming Ed448 verification when the message is not available in one buffer.
- *
- * @details Copies the public key and signature into the context and starts the SHAKE256 computation
- * over R, A and the message. Feed the message with noxtls_ed448_verify_stream_update() and get the
- * verdict from noxtls_ed448_verify_stream_final(). Only the pure variant is supported.
- * @param[out] ctx Verification context. Caller-allocated. Any previous content is overwritten.
- * @param[in] public_key Public key, 57 bytes. Copied.
- * @param[in] signature Signature R || S, 114 bytes. Copied.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another error
- *         code if the hash cannot be started.
+ * @brief Ed448 verify stream init.
+ * @param ctx Operation context.
+ * @param public_key Public key buffer.
+ * @param signature Signature buffer.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_verify_stream_init(noxtls_ed448_verify_stream_ctx_t *ctx,
                                                 const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                                 const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 /**
- * @brief Feed the next message bytes to a streaming Ed448 verification.
- *
- * @param[in,out] ctx Context started with noxtls_ed448_verify_stream_init().
- * @param[in] message_part Message bytes, in order. May be NULL only if message_part_len is 0.
- * @param[in] message_part_len Length of message_part in bytes. 0 is allowed and does nothing.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL or message_part is
- *         NULL with a non-zero length. NOXTLS_RETURN_FAILED if the context is not initialized.
- *         Otherwise the hash update error.
+ * @brief Ed448 verify stream update.
+ * @param ctx Operation context.
+ * @param message_part Message part input.
+ * @param message_part_len Message part len in bytes.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_verify_stream_update(noxtls_ed448_verify_stream_ctx_t *ctx,
                                                   const uint8_t *message_part,
                                                   uint32_t message_part_len);
 /**
- * @brief Finish a streaming Ed448 verification and return the verdict.
- *
- * @details Do not act on any of the streamed data before this function returns
- * NOXTLS_RETURN_SUCCESS. Start again with noxtls_ed448_verify_stream_init() to verify another message.
- * @param[in,out] ctx Context that has received the whole message.
- * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL if ctx is NULL.
- *         NOXTLS_RETURN_FAILED if the context is not initialized or the signature is invalid.
+ * @brief Ed448 verify stream final.
+ * @param ctx Operation context.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448_verify_stream_final(noxtls_ed448_verify_stream_ctx_t *ctx);
 
 /**
- * @brief Sign with Ed448ctx (RFC 8032): a context string is bound into the signature.
- *
- * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
- * is recomputed from the seed on every call.
- * @param[in] private_key Private seed, 57 bytes.
- * @param[in] context Context string. Must not be NULL.
- * @param[in] context_len Context length in bytes, 1 to NOXTLS_ED448_CONTEXT_MAX (255).
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[out] signature Receives the signature R || S, 114 bytes. Caller-allocated.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. NOXTLS_RETURN_FAILED if context_len is 0 or above NOXTLS_ED448_CONTEXT_MAX. Another
- *         error code if hashing or the scalar arithmetic fails.
+ * @brief Sign with Ed448ctx (RFC 8032); context length 1..NOXTLS_ED448_CONTEXT_MAX.
+ * @param private_key 57-byte private key.
+ * @param context Context string.
+ * @param context_len Length of @p context in bytes.
+ * @param noxtls_message Message to sign.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature Output 114-byte signature.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448ctx_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
                                      const uint8_t *context,
@@ -202,17 +172,14 @@ noxtls_return_t noxtls_ed448ctx_sign(const uint8_t private_key[NOXTLS_ED448_PRIV
                                      uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 
 /**
- * @brief Verify an Ed448ctx signature (RFC 8032) made with the same context string.
- *
- * @param[in] public_key Public key, 57 bytes (encoded point).
- * @param[in] context Context string. Must not be NULL.
- * @param[in] context_len Context length in bytes, 1 to NOXTLS_ED448_CONTEXT_MAX (255).
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[in] signature Signature R || S, 114 bytes.
- * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers. NOXTLS_RETURN_FAILED if context_len is 0 or above NOXTLS_ED448_CONTEXT_MAX.
- *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
- *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
+ * @brief Verify an Ed448ctx signature (RFC 8032).
+ * @param public_key 57-byte public key encoding.
+ * @param context Context string used when signing.
+ * @param context_len Length of @p context in bytes.
+ * @param noxtls_message Message that was signed.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature 114-byte signature.
+ * @return NOXTLS_RETURN_SUCCESS if valid, otherwise an error code.
  */
 noxtls_return_t noxtls_ed448ctx_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                        const uint8_t *context,
@@ -222,16 +189,12 @@ noxtls_return_t noxtls_ed448ctx_verify(const uint8_t public_key[NOXTLS_ED448_PUB
                                        const uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 
 /**
- * @brief Sign with Ed448ph (RFC 8032): the first 64 bytes of SHAKE256 of the message is signed with an empty context.
- *
- * @details Signing is deterministic (RFC 8032): no random number generator is used. The public key
- * is recomputed from the seed on every call.
- * @param[in] private_key Private seed, 57 bytes.
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[out] signature Receives the signature R || S, 114 bytes. Caller-allocated.
- * @return NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL for NULL pointers. Another
- *         error code if hashing or the scalar arithmetic fails.
+ * @brief Sign with Ed448ph: PH(M) is the first 64 bytes of SHAKE256(M) (RFC 8032).
+ * @param private_key 57-byte private key.
+ * @param noxtls_message Input to SHAKE256.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature Output 114-byte signature.
+ * @return NOXTLS_RETURN_SUCCESS on success, or an error code on failure.
  */
 noxtls_return_t noxtls_ed448ph_sign(const uint8_t private_key[NOXTLS_ED448_PRIVATE_KEY_SIZE],
                                     const uint8_t *noxtls_message,
@@ -239,15 +202,12 @@ noxtls_return_t noxtls_ed448ph_sign(const uint8_t private_key[NOXTLS_ED448_PRIVA
                                     uint8_t signature[NOXTLS_ED448_SIGNATURE_SIZE]);
 
 /**
- * @brief Verify an Ed448ph signature (RFC 8032) over the original message.
- *
- * @param[in] public_key Public key, 57 bytes (encoded point).
- * @param[in] noxtls_message Message bytes. May be NULL only if message_len is 0.
- * @param[in] message_len Message length in bytes.
- * @param[in] signature Signature R || S, 114 bytes.
- * @return NOXTLS_RETURN_SUCCESS if the signature is valid. NOXTLS_RETURN_NULL for NULL pointers.
- *         NOXTLS_RETURN_FAILED if the signature, public key encoding or S range is invalid. Treat
- *         every value other than NOXTLS_RETURN_SUCCESS as an invalid signature.
+ * @brief Verify an Ed448ph signature (RFC 8032).
+ * @param public_key 57-byte public key encoding.
+ * @param noxtls_message Same prehash input that was signed.
+ * @param message_len Length of @p noxtls_message in bytes.
+ * @param signature 114-byte signature.
+ * @return NOXTLS_RETURN_SUCCESS if valid, otherwise an error code.
  */
 noxtls_return_t noxtls_ed448ph_verify(const uint8_t public_key[NOXTLS_ED448_PUBLIC_KEY_SIZE],
                                       const uint8_t *noxtls_message,
@@ -257,5 +217,7 @@ noxtls_return_t noxtls_ed448ph_verify(const uint8_t public_key[NOXTLS_ED448_PUBL
 #ifdef __cplusplus
 }
 #endif
+
+/** @} */
 
 #endif /* NOXTLS_ED448_H_ */

@@ -94,13 +94,13 @@ int main(void)
 noxtls_return_t noxtls_blake2s_256_init(noxtls_blake2_ctx_t * ctx);
 ```
 
-Start a new BLAKE2s-256 computation (RFC 7693, unkeyed, 32-byte digest).
+Initialize BLAKE2s for a 256-bit (32-byte) digest (RFC 7693).
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: Context to initialize; must not be NULL.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
 
 ### `noxtls_blake2b_512_init`
 
@@ -108,13 +108,46 @@ Start a new BLAKE2s-256 computation (RFC 7693, unkeyed, 32-byte digest).
 noxtls_return_t noxtls_blake2b_512_init(noxtls_blake2_ctx_t * ctx);
 ```
 
-Start a new BLAKE2b-512 computation (RFC 7693, unkeyed, 64-byte digest).
+Initialize BLAKE2b for a 512-bit (64-byte) digest (RFC 7693).
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated BLAKE2 context. Previous contents are overwritten. Must not be NULL.
+- `ctx`: Context to initialize; must not be NULL.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL.
+
+### `noxtls_blake2s_init`
+
+```c
+noxtls_return_t noxtls_blake2s_init(noxtls_blake2_ctx_t * ctx, uint32_t outlen, const uint8_t * key, uint32_t key_len);
+```
+
+Initialize BLAKE2s with a chosen digest length and optional key (RFC 7693).
+
+**Parameters:**
+
+- `ctx`: Context to initialize.
+- `outlen`: Digest length, 1..32 bytes. noxtls_blake2_finish() writes exactly this many.
+- `key`: MAC key, or NULL for unkeyed hashing.
+- `key_len`: Key length, 0..32 bytes.
+
+**Returns:** SUCCESS, NULL or INVALID_PARAM.
+
+### `noxtls_blake2b_init`
+
+```c
+noxtls_return_t noxtls_blake2b_init(noxtls_blake2_ctx_t * ctx, uint32_t outlen, const uint8_t * key, uint32_t key_len);
+```
+
+Initialize BLAKE2b with a chosen digest length and optional key (RFC 7693). As noxtls_blake2s_init(), with outlen 1..64 and key_len 0..64.
+
+### `noxtls_blake2_self_test`
+
+```c
+noxtls_return_t noxtls_blake2_self_test(void);
+```
+
+Known-answer test (keyed BLAKE2s-128 of "abc").
 
 ### `noxtls_blake2_update`
 
@@ -122,17 +155,15 @@ Start a new BLAKE2b-512 computation (RFC 7693, unkeyed, 64-byte digest).
 noxtls_return_t noxtls_blake2_update(noxtls_blake2_ctx_t * ctx, const uint8_t * data, uint32_t len);
 ```
 
-Absorb message bytes into a BLAKE2s or BLAKE2b computation.
-
-May be called any number of times between init and noxtls_blake2_finish. The last block is always kept in the context until finish, as RFC 7693 requires.
+Feed data into the BLAKE2 (BLAKE2s or BLAKE2b) hash.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialised by noxtls_blake2s_256_init or noxtls_blake2b_512_init. Must not be NULL.
-- `data` (in): Message bytes, len readable bytes. Not retained. May be NULL only when len is 0.
-- `len` (in): Number of bytes in data. 0 is allowed and does nothing.
+- `ctx`: Initialized BLAKE2 context from noxtls_blake2s_256_init or noxtls_blake2b_512_init.
+- `data`: Input data; may be NULL only if len is 0.
+- `len`: Number of bytes to hash.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx is NULL, or data is NULL with len non-zero. NOXTLS_RETURN_INVALID_PARAM if the context is corrupt or was not initialised.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx is NULL or data is NULL with len non-zero.
 
 ### `noxtls_blake2_finish`
 
@@ -140,14 +171,20 @@ May be called any number of times between init and noxtls_blake2_finish. The las
 noxtls_return_t noxtls_blake2_finish(noxtls_blake2_ctx_t * ctx, uint8_t * hash);
 ```
 
-Finish a BLAKE2 computation and write the digest.
-
-Initialise the context again before reuse.
+Finalize BLAKE2 and write the digest.
 
 **Parameters:**
 
-- `ctx` (in, out): Context that received the whole message. Must not be NULL.
-- `hash` (out): Receives HASH_BLAKE2S_256_OUT_LEN (32) bytes for BLAKE2s-256 or HASH_BLAKE2B_512_OUT_LEN (64) bytes for BLAKE2b-512. Caller-allocated. Must not be NULL.
+- `ctx`: Initialized BLAKE2 context (from noxtls_blake2s_256_init or noxtls_blake2b_512_init).
+- `hash`: Output buffer; must hold at least 32 bytes for BLAKE2s-256 or 64 bytes for BLAKE2b-512.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or hash is NULL. NOXTLS_RETURN_INVALID_PARAM if the context is corrupt or was not initialised.
+**Returns:** NOXTLS_RETURN_SUCCESS on success, NOXTLS_RETURN_NULL if ctx or hash is NULL.
+
+### `noxtls_blake2_clone`
+
+```c
+noxtls_return_t noxtls_blake2_clone(noxtls_blake2_ctx_t * dst, const noxtls_blake2_ctx_t * src);
+```
+
+Copy a BLAKE2 context, including absorbed data.
 

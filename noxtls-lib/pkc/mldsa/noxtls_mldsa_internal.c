@@ -51,7 +51,7 @@ noxtls_return_t noxtls_mldsa_internal_get_param_spec(noxtls_mldsa_param_t param,
         spec->eta = 2U;
         spec->tau = 39U;
         spec->beta = 78;
-        spec->gamma1 = (int32_t)1 << 17;
+        spec->gamma1 = (int32_t)((uint32_t)1U << 17);
         spec->gamma2 = (NOXTLS_MLDSA_Q - 1) / 88;
         spec->omega = 80U;
         spec->ctilde_len = 32U;
@@ -61,7 +61,7 @@ noxtls_return_t noxtls_mldsa_internal_get_param_spec(noxtls_mldsa_param_t param,
         spec->eta = 4U;
         spec->tau = 49U;
         spec->beta = 196;
-        spec->gamma1 = (int32_t)1 << 19;
+        spec->gamma1 = (int32_t)((uint32_t)1U << 19);
         spec->gamma2 = (NOXTLS_MLDSA_Q - 1) / 32;
         spec->omega = 55U;
         spec->ctilde_len = 48U;
@@ -71,17 +71,18 @@ noxtls_return_t noxtls_mldsa_internal_get_param_spec(noxtls_mldsa_param_t param,
         spec->eta = 2U;
         spec->tau = 60U;
         spec->beta = 120;
-        spec->gamma1 = (int32_t)1 << 19;
+        spec->gamma1 = (int32_t)((uint32_t)1U << 19);
         spec->gamma2 = (NOXTLS_MLDSA_Q - 1) / 32;
         spec->omega = 75U;
         spec->ctilde_len = 64U;
     } else {
+        /* MISRA 15.7: reject unsupported ML-DSA parameter set. */
         return NOXTLS_RETURN_INVALID_PARAM;
     }
 
     spec->eta_bits = (spec->eta == 2U) ? 3U : 4U;
     spec->poly_eta_bytes = (NOXTLS_MLDSA_N * spec->eta_bits) / 8U;
-    spec->gamma1_bits = (spec->gamma1 == ((int32_t)1 << 17)) ? 18U : 20U;
+    spec->gamma1_bits = (spec->gamma1 == ((int32_t)((uint32_t)1U << 17))) ? 18U : 20U;
     spec->poly_z_bytes = (NOXTLS_MLDSA_N * spec->gamma1_bits) / 8U;
     spec->w1_bits = (spec->gamma2 == ((NOXTLS_MLDSA_Q - 1) / 88)) ? 6U : 4U;
     spec->poly_w1_bytes = (NOXTLS_MLDSA_N * spec->w1_bits) / 8U;

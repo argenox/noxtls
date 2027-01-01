@@ -385,6 +385,121 @@ static int t_ticket_bound_to_server_name(void)
     return 0;
 }
 
+/* Issue #123: the public ChangeCipherSpec functions must not restart the record sequence
+ * number (the AEAD nonce) once the handshake is over. */
+/* Per-connection client sessions: export, import, resume; the global slot stays unused. */
+static int t_session_export_import(void)
+{
+    static noxtls_tls12_session_t session;
+    static noxtls_tls12_session_t bad;
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    size_t base = lb_alloc_live_bytes();
+
+    LB_RUN(lb_trust_all_roots());
+    noxtls_tls12_session_stores_clear();
+    lb_cfg_default(&cfg, LB_PROTO_TLS12);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_EQ(noxtls_tls12_session_export(pair.client.t12, &session), NOXTLS_RETURN_BAD_STATE);
+    LB_CHECK_OK(noxtls_tls12_set_global_session_cache(pair.client.t12, 0));
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_CHECK_OK(noxtls_tls12_session_export(pair.client.t12, &session));
+    LB_CHECK(session.ticket_len > 0U);
+    LB_CHECK_EQ(noxtls_tls12_client_session_has_ticket(), 0);
+    LB_CHECK_EQ(noxtls_tls12_session_export(pair.server.t12, &bad), NOXTLS_RETURN_BAD_STATE);
+    LB_RUN(lb_close_and_observe(&pair, 1));
+    lb_pair_free(&pair);
+
+    /* Resume twice from the exported session. */
+    {
+        uint32_t round;
+        for(round = 0U; round < 2U; round++) {
+            LB_RUN(lb_pair_init(&pair, &cfg));
+            LB_CHECK_OK(noxtls_tls12_session_import(pair.client.t12, &session));
+            LB_RUN(lb_pair_handshake(&pair));
+            LB_CHECK_EQ(lb_field_tls12_resumed(pair.client.t12), 1);
+            LB_CHECK_EQ(lb_field_tls12_resumed(pair.server.t12), 1);
+            LB_CHECK_EQ(noxtls_tls12_client_session_has_ticket(), 0);
+            LB_RUN(small_exchange(&pair));
+            LB_CHECK_OK(noxtls_tls12_session_export(pair.client.t12, &session));
+            LB_RUN(lb_close_and_observe(&pair, 1));
+            lb_pair_free(&pair);
+        }
+    }
+
+    /* Another server_name: the session is not offered. */
+    bad = session;
+    bad.server_name_digest[0] ^= 1U;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(noxtls_tls12_session_import(pair.client.t12, &bad));
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_CHECK_EQ(lb_field_tls12_resumed(pair.client.t12), 0);
+    lb_pair_free(&pair);
+
+    /* A wrong master secret fails the handshake and drops the imported copy. */
+    bad = session;
+    bad.master_secret[0] ^= 1U;
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_CHECK_OK(noxtls_tls12_session_import(pair.client.t12, &bad));
+    LB_CHECK(lb_pair_handshake(&pair) != 0);
+    lb_pair_free(&pair);
+
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    bad = session;
+    bad.ticket_len = 0U;
+    LB_CHECK_EQ(noxtls_tls12_session_import(pair.client.t12, &bad), NOXTLS_RETURN_INVALID_PARAM);
+    bad = session;
+    bad.ticket_len = (uint16_t)(sizeof(bad.ticket) + 1U);
+    LB_CHECK_EQ(noxtls_tls12_session_import(pair.client.t12, &bad), NOXTLS_RETURN_INVALID_PARAM);
+    bad = session;
+    bad.version = TLS_VERSION_1_1;
+    LB_CHECK_EQ(noxtls_tls12_session_import(pair.client.t12, &bad), NOXTLS_RETURN_INVALID_PARAM);
+    LB_CHECK_EQ(noxtls_tls12_session_import(pair.server.t12, &session), NOXTLS_RETURN_INVALID_PARAM);
+    LB_CHECK_EQ(noxtls_tls12_session_import(pair.client.t12, NULL), NOXTLS_RETURN_NULL);
+    lb_pair_free(&pair);
+
+    noxtls_tls12_session_stores_clear();
+    lb_trust_clear();
+    return lb_expect_no_leak(base, "session export/import");
+}
+
+static int t_ccs_refused_after_handshake(void)
+{
+    lb_pair_t pair;
+    lb_cfg_t cfg;
+    uint64_t client_seq;
+    uint64_t server_seq;
+    size_t base = lb_alloc_live_bytes();
+
+    LB_RUN(lb_trust_all_roots());
+    lb_cfg_default(&cfg, LB_PROTO_TLS12);
+    LB_RUN(lb_pair_init(&pair, &cfg));
+    LB_RUN(lb_pair_handshake(&pair));
+    LB_RUN(small_exchange(&pair));
+    client_seq = pair.client.t12->client_seq_num;
+    server_seq = pair.client.t12->server_seq_num;
+    LB_CHECK(client_seq != 0U);
+
+    LB_CHECK_EQ(noxtls_tls12_send_change_cipher_spec(pair.client.t12), NOXTLS_RETURN_BAD_STATE);
+    LB_CHECK_EQ(noxtls_tls12_recv_change_cipher_spec(pair.client.t12), NOXTLS_RETURN_BAD_STATE);
+    LB_CHECK_EQ(noxtls_tls12_send_change_cipher_spec_server(pair.server.t12), NOXTLS_RETURN_BAD_STATE);
+    LB_CHECK_EQ(noxtls_tls12_recv_change_cipher_spec_client(pair.server.t12), NOXTLS_RETURN_BAD_STATE);
+
+    /* Once per set of keys, whatever the connection state says. */
+    pair.client.t12->base.base.state = TLS_STATE_HANDSHAKING;
+    LB_CHECK_EQ(noxtls_tls12_send_change_cipher_spec(pair.client.t12), NOXTLS_RETURN_BAD_STATE);
+    LB_CHECK_EQ(noxtls_tls12_recv_change_cipher_spec(pair.client.t12), NOXTLS_RETURN_BAD_STATE);
+    pair.client.t12->base.base.state = TLS_STATE_CONNECTED;
+
+    LB_CHECK(pair.client.t12->client_seq_num == client_seq);
+    LB_CHECK(pair.client.t12->server_seq_num == server_seq);
+    LB_RUN(small_exchange(&pair));
+    LB_RUN(lb_close_and_observe(&pair, 1));
+    lb_pair_free(&pair);
+    lb_trust_clear();
+    return lb_expect_no_leak(base, "ccs after handshake");
+}
+
 static int t_secure_renegotiation_info(void)
 {
     lb_pair_t pair;
@@ -584,6 +699,7 @@ static int ocsp_build_signed_ecdsa(const x509_certificate_t *leaf,
 
 static int t_ocsp_stapling(void)
 {
+#if NOXTLS_HAVE_CERT_WRITE
     static const uint8_t oid_ec_pk[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x02U, 0x01U };
     static const uint8_t oid_ecdsa_sha256[] = { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U };
     static const uint8_t ca_serial[] = { 0x01U, 0x01U };
@@ -666,6 +782,9 @@ static int t_ocsp_stapling(void)
     LB_RUN(small_exchange(&pair));
     lb_pair_free(&pair);
     return lb_expect_no_leak(base, "ocsp");
+#else
+    return LB_SKIP;
+#endif
 }
 
 static int t_max_fragment_length(void)
@@ -1684,6 +1803,8 @@ static const lb_test_case_t k_cases[] = {
     { "tls12_mtls_required_missing", t_mtls_required_missing },
     { "tls12_ticket_resumption", t_ticket_resumption },
     { "tls12_ticket_bound_to_server_name", t_ticket_bound_to_server_name },
+    { "tls12_ccs_refused_after_handshake", t_ccs_refused_after_handshake },
+    { "tls12_session_export_import", t_session_export_import },
     { "tls12_secure_renegotiation_info", t_secure_renegotiation_info },
     { "tls12_ocsp_stapling_handshake", t_ocsp_stapling },
     { "tls12_max_fragment_length", t_max_fragment_length },

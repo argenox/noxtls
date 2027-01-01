@@ -141,6 +141,8 @@ void lb_link_init(lb_link_t *link, uint32_t max_chunk, uint32_t block_every, int
 int32_t lb_io_send(void *user, const uint8_t *data, uint32_t len);
 int32_t lb_io_recv(void *user, uint8_t *data, uint32_t len);
 uint64_t lb_io_now_ms(void *user);
+/** Advance the time lb_io_now_ms() reports. */
+void lb_io_advance_ms(uint32_t ms);
 /** Bytes queued and not yet read in one direction. */
 uint32_t lb_link_pending(const lb_link_t *link, int to_client);
 
@@ -215,6 +217,7 @@ typedef struct
     uint16_t unified_server_version; /* LB_PROTO_UNIFIED: 0 auto, else fixed version */
     int server_proto_override;      /* 1: the server uses server_proto instead of proto */
     lb_proto_t server_proto;        /* e.g. a raw TLS 1.2 server for a unified client */
+    int dtls12_poll;                /* DTLS 1.2: caller-polled handshake instead of threads */
     /* Transport */
     uint32_t max_chunk;
     uint32_t block_every;
@@ -233,6 +236,7 @@ typedef struct
     noxtls_return_t last_rc;
     int done;
     int initialized;
+    int poll;              /* DTLS 1.2: drive with connect_poll/accept_poll */
 } lb_end_t;
 
 typedef struct

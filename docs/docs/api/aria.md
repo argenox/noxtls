@@ -134,15 +134,15 @@ int main(void)
 noxtls_return_t noxtls_aria_set_encrypt_key(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key);
 ```
 
-Expand an ARIA key into an encryption key schedule (RFC 5794 section 2.2).
+Set ARIA encryption key
 
 **Parameters:**
 
-- `user_key` (in): ARIA key: 16, 24 or 32 bytes as selected by key_type. Not retained.
-- `key_type` (in): NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `key` (out): Caller-allocated schedule. Holds key material: wipe it with noxtls_secure_zero after use.
+- `user_key` (in): The user key value.
+- `key_type` (in): The key type value.
+- `key` (out): The key value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if user_key or key is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown key_type.
+**Returns:** The return value.
 
 ### `noxtls_aria_set_decrypt_key`
 
@@ -150,15 +150,15 @@ Expand an ARIA key into an encryption key schedule (RFC 5794 section 2.2).
 noxtls_return_t noxtls_aria_set_decrypt_key(const uint8_t *user_key, noxtls_aria_type_t key_type, noxtls_aria_key_t *key);
 ```
 
-Expand an ARIA key into a decryption key schedule for noxtls_aria_decrypt_block.
+Set ARIA decryption key
 
 **Parameters:**
 
-- `user_key` (in): ARIA key: 16, 24 or 32 bytes as selected by key_type. Not retained.
-- `key_type` (in): NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `key` (out): Caller-allocated schedule. Holds key material: wipe it with noxtls_secure_zero after use.
+- `user_key` (in): The user key value.
+- `key_type` (in): The key type value.
+- `key` (out): The key value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if user_key or key is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown key_type.
+**Returns:** The return value.
 
 ### `noxtls_aria_encrypt_block`
 
@@ -166,15 +166,15 @@ Expand an ARIA key into a decryption key schedule for noxtls_aria_decrypt_block.
 void noxtls_aria_encrypt_block(const noxtls_aria_key_t *key, const uint8_t *in, uint8_t *out);
 ```
 
-Encrypt one 16-byte block with an expanded ARIA encryption schedule.
-
-Raw block primitive. Returns without writing if any pointer is NULL.
+ARIA block encryption
 
 **Parameters:**
 
-- `key` (in): Schedule from noxtls_aria_set_encrypt_key.
-- `in` (in): Input block, 16 bytes.
-- `out` (out): Output block, 16 bytes. May be exactly in.
+- `key` (in): The key value.
+- `in` (in): The in value.
+- `out` (out): The out value.
+
+**Returns:** void
 
 ### `noxtls_aria_decrypt_block`
 
@@ -182,15 +182,15 @@ Raw block primitive. Returns without writing if any pointer is NULL.
 void noxtls_aria_decrypt_block(const noxtls_aria_key_t *key, const uint8_t *in, uint8_t *out);
 ```
 
-Decrypt one 16-byte block with an expanded ARIA decryption schedule.
-
-Raw block primitive. Returns without writing if any pointer is NULL.
+ARIA block decryption
 
 **Parameters:**
 
-- `key` (in): Schedule from noxtls_aria_set_decrypt_key.
-- `in` (in): Input block, 16 bytes.
-- `out` (out): Output block, 16 bytes. May be exactly in.
+- `key` (in): The key value.
+- `in` (in): The in value.
+- `out` (out): The out value.
+
+**Returns:** void
 
 ### `noxtls_aria_encrypt_data`
 
@@ -198,21 +198,31 @@ Raw block primitive. Returns without writing if any pointer is NULL.
 noxtls_return_t noxtls_aria_encrypt_data(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type, noxtls_aria_mode_t mode);
 ```
 
-Encrypt a buffer with ARIA in the mode selected at run time.
-
-Dispatches to noxtls_aria_encrypt_ecb, noxtls_aria_encrypt_cbc, noxtls_aria_encrypt_ctr, noxtls_aria_encrypt_cfb or noxtls_aria_encrypt_ofb. Length, padding, IV and aliasing rules are those of the selected function.
+ARIA Encrypt Data
 
 **Parameters:**
 
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Input, data_len bytes.
-- `data_len` (in): Input length in bytes.
-- `iv` (in): 16-byte IV or initial counter block, as the mode requires. Ignored for ECB.
-- `output` (out): Caller-allocated output buffer, sized as the selected mode requires.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `mode` (in): NOXTLS_ARIA_ECB, NOXTLS_ARIA_CBC, NOXTLS_ARIA_CTR, NOXTLS_ARIA_CFB or NOXTLS_ARIA_OFB.
+- `key` (in): The key value.
+- `data` (in): The data value.
+- `data_len` (in): The data length value.
+- `iv` (in): The iv value.
+- `output` (out): The output value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_MODE for an unknown mode. Otherwise the error of the selected mode function.
+**Returns:** The return value.
+
+**Note:** The data length must be a multiple of the block size.
+
+**Note:** The data length must be greater than 0.
+
+**Note:** The data length must be less than the block size.
+
+**Note:** The data length must be less than the data length.
+
+**Note:** The data length must be less than the data length.
+
+**Note:** The data length must be less than the data length.
 
 ### `noxtls_aria_decrypt_data`
 
@@ -220,21 +230,29 @@ Dispatches to noxtls_aria_encrypt_ecb, noxtls_aria_encrypt_cbc, noxtls_aria_encr
 noxtls_return_t noxtls_aria_decrypt_data(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type, noxtls_aria_mode_t mode);
 ```
 
-Decrypt a buffer with ARIA in the mode selected at run time.
-
-Dispatches to noxtls_aria_decrypt_ecb, noxtls_aria_decrypt_cbc, noxtls_aria_decrypt_ctr, noxtls_aria_decrypt_cfb or noxtls_aria_decrypt_ofb. Length, padding, IV and aliasing rules are those of the selected function.
+ARIA Decrypt Data
 
 **Parameters:**
 
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Input, data_len bytes.
-- `data_len` (in): Input length in bytes.
-- `iv` (in): 16-byte IV or initial counter block, as the mode requires. Ignored for ECB.
-- `output` (out): Caller-allocated output buffer, sized as the selected mode requires.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `mode` (in): NOXTLS_ARIA_ECB, NOXTLS_ARIA_CBC, NOXTLS_ARIA_CTR, NOXTLS_ARIA_CFB or NOXTLS_ARIA_OFB.
+- `key` (in): The key value.
+- `data` (in): The data value.
+- `data_len` (in): The data length value.
+- `iv` (in): The iv value.
+- `output` (out): The output value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_MODE for an unknown mode. Otherwise the error of the selected mode function.
+**Returns:** The return value.
+
+**Note:** The data length must be a multiple of the block size.
+
+**Note:** The data length must be greater than 0.
+
+**Note:** The data length must be less than the block size.
+
+**Note:** The data length must be less than the data length.
+
+**Note:** The data length must be less than the data length.
 
 ### `noxtls_aria_init`
 
@@ -242,20 +260,18 @@ Dispatches to noxtls_aria_decrypt_ecb, noxtls_aria_decrypt_cbc, noxtls_aria_decr
 noxtls_return_t noxtls_aria_init(noxtls_aria_context_t *ctx, const uint8_t *key, const uint8_t *iv, noxtls_aria_type_t type, noxtls_aria_mode_t mode, noxtls_aria_operation_t op);
 ```
 
-Initialize a streaming ARIA context for ECB, CBC, CTR, CFB or OFB.
-
-The context is zeroed first. The key is expanded into ctx; the raw key is not stored. The IV is copied, so the caller's buffers can be released after the call.
+The ARIA init.
 
 **Parameters:**
 
-- `ctx` (out): Caller-allocated context. Holds key material until noxtls_aria_final wipes it. If you abandon the operation, wipe ctx with noxtls_secure_zero. One context serves one operation and must not be shared between threads.
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `iv` (in): 16-byte IV or initial counter block. Required for CTR, CFB and OFB. For CBC, NULL selects an all-zero IV. Ignored for ECB.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-- `mode` (in): NOXTLS_ARIA_ECB, NOXTLS_ARIA_CBC, NOXTLS_ARIA_CTR, NOXTLS_ARIA_CFB or NOXTLS_ARIA_OFB.
-- `op` (in): NOXTLS_ARIA_OP_ENCRYPT or NOXTLS_ARIA_OP_DECRYPT.
+- `ctx` (in): The ctx value.
+- `key` (in): The key value.
+- `iv` (in): The iv value.
+- `type` (in): The type value.
+- `mode` (in): The mode value.
+- `op` (in): The op value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or key is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type. NOXTLS_RETURN_INVALID_PARAM if iv is NULL for CTR, CFB or OFB. NOXTLS_RETURN_INVALID_MODE for an unknown mode.
+**Returns:** The return value.
 
 ### `noxtls_aria_update`
 
@@ -263,19 +279,17 @@ The context is zeroed first. The key is expanded into ctx; the raw key is not st
 noxtls_return_t noxtls_aria_update(noxtls_aria_context_t *ctx, const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t *output_len);
 ```
 
-Feed data through a streaming ARIA context.
-
-CTR, CFB and OFB write exactly input_len bytes. ECB and CBC buffer up to 15 bytes internally and write only complete 16-byte blocks, so a call can write up to 15 bytes more than input_len, or fewer. Size the output buffer as input_len + 15 for ECB and CBC.
+The ARIA update.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_aria_init.
-- `input` (in): Input bytes. May be NULL only when input_len is 0.
-- `input_len` (in): Input length in bytes.
-- `output` (out): Caller-allocated output buffer: input_len bytes for CTR, CFB and OFB, input_len + 15 bytes for ECB and CBC. Use a buffer separate from input.
-- `output_len` (out): Receives the number of bytes written to output.
+- `ctx` (in): The ctx value.
+- `input` (in): The input value.
+- `input_len` (in): The input length value.
+- `output` (out): The output value.
+- `output_len` (out): The output length value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or input or output is NULL with input_len greater than 0. NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. NOXTLS_RETURN_INVALID_MODE if the context holds an unknown mode.
+**Returns:** The return value.
 
 ### `noxtls_aria_final`
 
@@ -283,17 +297,15 @@ CTR, CFB and OFB write exactly input_len bytes. ECB and CBC buffer up to 15 byte
 noxtls_return_t noxtls_aria_final(noxtls_aria_context_t *ctx, uint8_t *output, uint32_t *output_len);
 ```
 
-Finish a streaming ARIA operation and wipe the context.
-
-CTR, CFB and OFB write nothing. ECB and CBC encryption write one final block if a partial block is buffered; the partial block is filled with bytes equal to the number of missing bytes (no padding block is added to block-aligned input). ECB and CBC decryption fail if the total ciphertext length was not a multiple of 16. On success the context is wiped; call noxtls_aria_init again before reuse. On an error return the context is not wiped: wipe it with noxtls_secure_zero.
+The ARIA final.
 
 **Parameters:**
 
-- `ctx` (in, out): Context initialized with noxtls_aria_init.
-- `output` (out): Caller-allocated buffer of at least 16 bytes for the final block. May be NULL when no partial block is pending.
-- `output_len` (out): Receives 0 or 16: the number of bytes written to output.
+- `ctx` (in): The ctx value.
+- `output` (out): The output value.
+- `output_len` (out): The output length value.
 
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if ctx or output_len is NULL, or output is NULL while a final block is pending. NOXTLS_RETURN_NOT_INITIALIZED if ctx is not initialized. NOXTLS_RETURN_INVALID_BLOCK_SIZE when decrypting ECB or CBC input that is not a whole number of blocks. NOXTLS_RETURN_INVALID_MODE if the context holds an unknown mode.
+**Returns:** The return value.
 
 ### `noxtls_aria_self_test`
 
@@ -301,9 +313,9 @@ CTR, CFB and OFB write nothing. ECB and CBC encryption write one final block if 
 noxtls_return_t noxtls_aria_self_test(void);
 ```
 
-Run the ARIA known-answer self-test (RFC 5794 test vectors).
+ARIA Self Test
 
-**Returns:** NOXTLS_RETURN_SUCCESS if every vector matches. NOXTLS_RETURN_FAILED otherwise.
+**Returns:** result code
 
 ### `noxtls_aria_encrypt_ecb`
 
@@ -311,20 +323,7 @@ Run the ARIA known-answer self-test (RFC 5794 test vectors).
 noxtls_return_t noxtls_aria_encrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Encrypt with ARIA-ECB.
-
-Each 16-byte block is encrypted independently. If data_len is not a multiple of 16, the final partial block is filled with bytes equal to the number of missing bytes and one full ciphertext block is written for it. An input that is already a whole number of blocks gets no padding block, so this is not complete PKCS#7 padding: pad the data yourself and pass whole blocks when the receiver must recover the exact length.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): Unused. Pass NULL.
-- `output` (out): Caller-allocated buffer of data_len rounded up to a multiple of 16 bytes. May be exactly data when data_len is a multiple of 16.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is within 15 bytes of UINT32_MAX. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Encrypt in ECB Mode
 
 ### `noxtls_aria_decrypt_ecb`
 
@@ -332,20 +331,7 @@ Each 16-byte block is encrypted independently. If data_len is not a multiple of 
 noxtls_return_t noxtls_aria_decrypt_ecb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Decrypt whole blocks with ARIA-ECB.
-
-No padding is removed.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): Unused. Pass NULL.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Decrypt in ECB Mode
 
 ### `noxtls_aria_encrypt_cbc`
 
@@ -353,20 +339,7 @@ No padding is removed.
 noxtls_return_t noxtls_aria_encrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Encrypt with ARIA-CBC.
-
-If data_len is not a multiple of 16, the final partial block is padded with zero bytes and one full ciphertext block is written for it. The padding length is not recorded: apply an unambiguous padding yourself and pass whole blocks when the receiver must recover the exact length.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Must be unpredictable and unique per message under one key. NULL selects an all-zero IV, which is only acceptable for single-use keys and test vectors.
-- `output` (out): Caller-allocated buffer of data_len rounded up to a multiple of 16 bytes. May be exactly data when data_len is a multiple of 16.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is within 15 bytes of UINT32_MAX. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Encrypt in CBC Mode
 
 ### `noxtls_aria_decrypt_cbc`
 
@@ -374,20 +347,7 @@ If data_len is not a multiple of 16, the final partial block is padded with zero
 noxtls_return_t noxtls_aria_decrypt_cbc(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Decrypt with ARIA-CBC.
-
-No padding is removed: the caller strips and validates padding. CBC gives no integrity protection, so authenticate the ciphertext before decrypting.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption. NULL selects an all-zero IV.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data or output is NULL. NOXTLS_RETURN_INVALID_BLOCK_SIZE if data_len is not a multiple of 16. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Decrypt in CBC Mode
 
 ### `noxtls_aria_encrypt_ctr`
 
@@ -395,20 +355,7 @@ No padding is removed: the caller strips and validates padding. CBC gives no int
 noxtls_return_t noxtls_aria_encrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Encrypt with ARIA-CTR.
-
-The 16-byte counter block is incremented as one 128-bit big-endian integer after each block. Any length is accepted and no padding is used.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte initial counter block. Required. A (key, counter block) pair must never be reused.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Encrypt/Decrypt in CTR Mode
 
 ### `noxtls_aria_decrypt_ctr`
 
@@ -416,20 +363,7 @@ The 16-byte counter block is incremented as one 128-bit big-endian integer after
 noxtls_return_t noxtls_aria_decrypt_ctr(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Decrypt with ARIA-CTR.
-
-CTR is its own inverse: this function calls noxtls_aria_encrypt_ctr with the same arguments.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte initial counter block used for encryption.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Decrypt in CTR Mode (same as encrypt)
 
 ### `noxtls_aria_encrypt_cfb`
 
@@ -437,20 +371,7 @@ CTR is its own inverse: this function calls noxtls_aria_encrypt_ctr with the sam
 noxtls_return_t noxtls_aria_encrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Encrypt with ARIA-CFB128 (128-bit feedback).
-
-Any length is accepted and no padding is used.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Required. Must be unique per message under one key.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Encrypt in CFB Mode
 
 ### `noxtls_aria_decrypt_cfb`
 
@@ -458,20 +379,7 @@ Any length is accepted and no padding is used.
 noxtls_return_t noxtls_aria_decrypt_cfb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Decrypt with ARIA-CFB128 (128-bit feedback).
-
-Inverse of noxtls_aria_encrypt_cfb.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption. Required.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_INVALID_PARAM if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Decrypt in CFB Mode
 
 ### `noxtls_aria_encrypt_ofb`
 
@@ -479,20 +387,7 @@ Inverse of noxtls_aria_encrypt_cfb.
 noxtls_return_t noxtls_aria_encrypt_ofb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Encrypt with ARIA-OFB.
-
-Any length is accepted and no padding is used.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Plaintext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV. Required. Must be unique per message under one key.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Encrypt/Decrypt in OFB Mode
 
 ### `noxtls_aria_decrypt_ofb`
 
@@ -500,18 +395,5 @@ Any length is accepted and no padding is used.
 noxtls_return_t noxtls_aria_decrypt_ofb(const uint8_t* key, const uint8_t* data, uint32_t data_len, const uint8_t * iv, uint8_t* output, noxtls_aria_type_t type);
 ```
 
-Decrypt with ARIA-OFB.
-
-OFB is its own inverse: this function calls noxtls_aria_encrypt_ofb with the same arguments.
-
-**Parameters:**
-
-- `key` (in): ARIA key: 16, 24 or 32 bytes for NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT. Not retained.
-- `data` (in): Ciphertext, data_len bytes.
-- `data_len` (in): Length of data in bytes.
-- `iv` (in): 16-byte IV used for encryption.
-- `output` (out): Caller-allocated buffer of data_len bytes. May be exactly data (in place). Partially overlapping buffers are not supported.
-- `type` (in): Key size selector: NOXTLS_ARIA_128_BIT, NOXTLS_ARIA_192_BIT or NOXTLS_ARIA_256_BIT.
-
-**Returns:** NOXTLS_RETURN_SUCCESS on success. NOXTLS_RETURN_NULL if key, data, output or iv is NULL. NOXTLS_RETURN_INVALID_KEY_SIZE for an unknown type.
+ARIA Decrypt in OFB Mode (same as encrypt)
 

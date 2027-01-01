@@ -31,41 +31,72 @@
 
 static uint32_t s_noxtls_ecc_accel_fallback_count;
 
+/**
+ * @brief ECC accel is ready.
+ * @return Computed result or status value.
+ */
 int noxtls_ecc_accel_is_ready(void)
 {
     return 0;
 }
 
+/**
+ * @brief ECC accel operation count.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_ecc_accel_operation_count(void)
 {
     return 0u;
 }
 
+/**
+ * @brief ECC accel fallback count.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_ecc_accel_fallback_count(void)
 {
     return s_noxtls_ecc_accel_fallback_count;
 }
 
+/**
+ * @brief ECC accel note fallback.
+ */
 void noxtls_ecc_accel_note_fallback(void)
 {
     ++s_noxtls_ecc_accel_fallback_count;
 }
 
+/**
+ * @brief ECC accel last rc.
+ * @return Computed result or status value.
+ */
 int32_t noxtls_ecc_accel_last_rc(void)
 {
     return (int32_t)NOXTLS_RETURN_NOT_SUPPORTED;
 }
 
+/**
+ * @brief ECC accel last status.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_ecc_accel_last_status(void)
 {
     return 0u;
 }
 
+/**
+ * @brief ECC accel last stage.
+ * @return Computed result or status value.
+ */
 uint32_t noxtls_ecc_accel_last_stage(void)
 {
     return 0u;
 }
 
+/**
+ * @brief ECC accel input echo ok.
+ * @return Computed result or status value.
+ */
 int noxtls_ecc_accel_input_echo_ok(void)
 {
     return 0;
@@ -85,8 +116,10 @@ noxtls_return_t noxtls_ecc_point_multiply_accel_port(ecc_point_t *result,
                                                       const ecc_point_t *point,
                                                       const ecc_curve_params_t *curve)
 {
-    /* cppcheck-suppress selfAssignment ; MISRA 8.13: marks the non-const parameter as used */
-    if(result != NULL) { result->size = result->size; }
+    if(result != NULL) {
+        /* cppcheck-suppress selfAssignment ; MISRA 8.13: marks the non-const parameter as used */
+        result->size = result->size;
+    }
     (void)scalar;
     (void)point;
     (void)curve;

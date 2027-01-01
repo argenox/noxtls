@@ -103,7 +103,9 @@ static int ssh_wifi_start_station(void)
     wifi_config_t cfg;
 
     g_wifi_event_group = xEventGroupCreate();
-    if(g_wifi_event_group == NULL) return -1;
+    if(g_wifi_event_group == NULL) {
+        return -1;
+    }
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -154,13 +156,19 @@ static int ssh_tcp_connect(const char *host, uint16_t port)
     hints.ai_protocol = IPPROTO_TCP;
 
     snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
-    if(getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) return -1;
+    if(getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) {
+        return -1;
+    }
 
     sock = -1;
     for(it = res; it != NULL; it = it->ai_next) {
         sock = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
-        if(sock < 0) continue;
-        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) break;
+        if(sock < 0) {
+            continue;
+        }
+        if(connect(sock, it->ai_addr, it->ai_addrlen) == 0) {
+            break;
+        }
         close(sock);
         sock = -1;
     }
@@ -183,7 +191,9 @@ static int32_t ssh_send_cb(void *user_data, const uint8_t *data, uint32_t len)
     ssh_conn_t *conn = (ssh_conn_t *)user_data;
     int sent;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     sent = send(conn->sock, data, len, 0);
     return (sent >= 0) ? (int32_t)sent : -1;
 }
@@ -201,7 +211,9 @@ static int32_t ssh_recv_cb(void *user_data, uint8_t *data, uint32_t len)
     ssh_conn_t *conn = (ssh_conn_t *)user_data;
     int received;
 
-    if(conn == NULL || data == NULL) return -1;
+    if(conn == NULL || data == NULL) {
+        return -1;
+    }
     received = recv(conn->sock, data, len, 0);
     return (received >= 0) ? (int32_t)received : -1;
 }

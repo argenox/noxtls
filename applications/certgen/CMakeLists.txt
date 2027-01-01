@@ -24,6 +24,7 @@ endif()
 
 add_executable(certgen
     main.c
+    ca_commands.c
 )
 
 # App-local noxtls_config.h takes precedence over top-level (per project policy).

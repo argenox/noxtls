@@ -1,6 +1,21 @@
-/**
+/*****************************************************************************
+* Copyright (c) [2019] - [2026], Argenox Technologies LLC
+* All rights reserved.
+* SPDX-License-Identifier: GPL-2.0-or-later OR NoxTLS-Commercial
+*
 * This file is part of the NoxTLS Library.
 *
+* Alternatively, this file may be used under the terms of a
+* commercial license from Argenox Technologies LLC.
+*
+* See the LICENSE file in the project root for full details.
+* CONTACT: info@argenox.com
+*
+* File:    tlscurl_app.h
+* Summary: Named limits and constants for the tlscurl HTTPS test utility.
+*
+*****************************************************************************/
+/**
  * @file tlscurl_app.h
  * @brief Named limits and constants for the tlscurl HTTPS test utility.
  */
@@ -37,7 +52,7 @@
 #define TLSCURL_PIN_SHA256_B64_LEN 44U
 /** Buffer size for base64 SHA-256 pin including terminating NUL. */
 #define TLSCURL_PIN_SHA256_B64_BUF_LEN (TLSCURL_PIN_SHA256_B64_LEN + 1U)
-/** Prefix accepted in pin values (e.g. sha256/<base64>). */
+/** Prefix accepted in pin values (e.g. `sha256/<base64>`). */
 #define TLSCURL_PIN_SHA256_PREFIX "sha256/"
 /** Prefix length for TLSCURL_PIN_SHA256_PREFIX. */
 #define TLSCURL_PIN_SHA256_PREFIX_LEN 7U

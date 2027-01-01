@@ -31,6 +31,69 @@
 
 #if NOXTLS_FEATURE_AES_ECB
 
+#if defined(__GNUC__) || defined(__clang__)
+#define NOXTLS_AES_ECB_NOINLINE __attribute__((noinline))
+#else
+#define NOXTLS_AES_ECB_NOINLINE
+#endif
+
+static NOXTLS_AES_ECB_NOINLINE noxtls_return_t noxtls_aes_ecb_sw_fallback(const uint8_t *key,
+                                                                           const uint8_t *data,
+                                                                           uint32_t data_len,
+                                                                           uint8_t *output,
+                                                                           noxtls_aes_type_t type,
+                                                                           uint8_t decrypt)
+{
+    noxtls_aes_context_t actx;
+    {
+        noxtls_return_t prep_rc = noxtls_aes_prepare_context(&actx, key, type);
+        if (prep_rc != NOXTLS_RETURN_SUCCESS) {
+            noxtls_secure_zero(&actx, sizeof(actx));
+            noxtls_secure_zero(output, (size_t)data_len);
+            return prep_rc;
+        }
+    }
+
+    {
+        uint32_t cur_block = (data_len + ((uint32_t)NOXTLS_AES_BLOCK_LENGTH - 1U)) / (uint32_t)NOXTLS_AES_BLOCK_LENGTH;
+        if (decrypt != 0U) {
+            NOXTLS_AES_CHECK_CTX(noxtls_aes_decrypt_blocks_ctx_internal(&actx, data, output, cur_block), &actx, output, data_len);
+        } else {
+            NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_blocks_ctx_internal(&actx, data, output, cur_block), &actx, output, data_len);
+        }
+    }
+
+    noxtls_secure_zero(&actx, sizeof(actx));
+    return NOXTLS_RETURN_SUCCESS;
+}
+
+static NOXTLS_AES_ECB_NOINLINE noxtls_return_t noxtls_aes_ecb_slow(const uint8_t *key,
+                                                                    const uint8_t *data,
+                                                                    uint32_t data_len,
+                                                                    uint8_t *output,
+                                                                    noxtls_aes_type_t type,
+                                                                    uint8_t decrypt)
+{
+    if ((data_len % NOXTLS_AES_BLOCK_LENGTH) != 0U) {
+        return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
+    }
+    if (data_len == 0U) {
+        return NOXTLS_RETURN_SUCCESS;
+    }
+#if NOXTLS_PORT_AES_MODE_ACCEL
+    {
+        noxtls_return_t port_rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_ECB, decrypt, key, type, NULL, data, data_len, output);
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            if (port_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, (size_t)data_len);
+            }
+            return port_rc;
+        }
+    }
+#endif
+    return noxtls_aes_ecb_sw_fallback(key, data, data_len, output, type, decrypt);
+}
+
 /**
  * @brief AES Encrypt in ECB Mode
  *
@@ -57,44 +120,27 @@ noxtls_return_t noxtls_aes_encrypt_ecb(const uint8_t* key,
         return NOXTLS_RETURN_NULL;
     }
 
-    if ((data_len % NOXTLS_AES_BLOCK_LENGTH) != 0U) {
-        return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
-    }
-
-    uint32_t cur_block = 0U;
-    
     (void)iv; /* IV not used in ECB mode */
+    if (data_len == NOXTLS_AES_BLOCK_LENGTH) {
 #if NOXTLS_PORT_AES_MODE_ACCEL
-    {
         noxtls_return_t port_rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_ECB, 0U, key, type, NULL, data, data_len, output);
-        if(port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            if (port_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, NOXTLS_AES_BLOCK_LENGTH);
+            }
             return port_rc;
         }
-    }
 #endif
-    
-    /* Expand the key once for the whole buffer (wiped on every exit). */
-    if (data_len == 0U) {
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    noxtls_aes_context_t actx;
-    {
-        noxtls_return_t prep_rc = noxtls_aes_prepare_context(&actx, key, type);
-        if (prep_rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_secure_zero(&actx, sizeof(actx));
-            noxtls_secure_zero(output, (size_t)data_len);
-            return prep_rc;
+        {
+            noxtls_return_t blk_rc = noxtls_aes_encrypt_block_internal(key, data, output, type);
+            if (blk_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, NOXTLS_AES_BLOCK_LENGTH);
+            }
+            return blk_rc;
         }
     }
 
-    for(cur_block = 0U; cur_block < data_len; cur_block += (uint32_t)NOXTLS_AES_BLOCK_LENGTH)
-    {
-        /* Electronic Codebook: Direct encryption of each block */
-        NOXTLS_AES_CHECK_CTX(noxtls_aes_encrypt_block_ctx_internal(&actx, &data[cur_block], &output[cur_block]), &actx, output, data_len);
-    }
-
-    noxtls_secure_zero(&actx, sizeof(actx));
-    return NOXTLS_RETURN_SUCCESS;
+    return noxtls_aes_ecb_slow(key, data, data_len, output, type, 0U);
 }
 
 /**
@@ -122,43 +168,27 @@ noxtls_return_t noxtls_aes_decrypt_ecb(const uint8_t* key,
         return NOXTLS_RETURN_NULL;
     }
 
-    if ((data_len % NOXTLS_AES_BLOCK_LENGTH) != 0U) {
-        return NOXTLS_RETURN_INVALID_BLOCK_SIZE;
-    }
-
-    uint32_t cur_block = 0U;
-
     (void)iv; /* IV not used in ECB mode */
+    if (data_len == NOXTLS_AES_BLOCK_LENGTH) {
 #if NOXTLS_PORT_AES_MODE_ACCEL
-    {
         noxtls_return_t port_rc = noxtls_aes_mode_accel_port(NOXTLS_AES_ACCEL_MODE_ECB, 1U, key, type, NULL, data, data_len, output);
-        if(port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+        if (port_rc != NOXTLS_RETURN_NOT_SUPPORTED) {
+            if (port_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, NOXTLS_AES_BLOCK_LENGTH);
+            }
             return port_rc;
         }
-    }
 #endif
-
-    /* Expand the key once for the whole buffer (wiped on every exit). */
-    if (data_len == 0U) {
-        return NOXTLS_RETURN_SUCCESS;
-    }
-    noxtls_aes_context_t actx;
-    {
-        noxtls_return_t prep_rc = noxtls_aes_prepare_context(&actx, key, type);
-        if (prep_rc != NOXTLS_RETURN_SUCCESS) {
-            noxtls_secure_zero(&actx, sizeof(actx));
-            noxtls_secure_zero(output, (size_t)data_len);
-            return prep_rc;
+        {
+            noxtls_return_t blk_rc = noxtls_aes_decrypt_block_internal(key, data, output, type);
+            if (blk_rc != NOXTLS_RETURN_SUCCESS) {
+                noxtls_secure_zero(output, NOXTLS_AES_BLOCK_LENGTH);
+            }
+            return blk_rc;
         }
     }
 
-    for(cur_block = 0U; cur_block < data_len; cur_block += (uint32_t)NOXTLS_AES_BLOCK_LENGTH)
-    {
-        NOXTLS_AES_CHECK_CTX(noxtls_aes_decrypt_block_ctx_internal(&actx, &data[cur_block], &output[cur_block]), &actx, output, data_len);
-    }
-
-    noxtls_secure_zero(&actx, sizeof(actx));
-    return NOXTLS_RETURN_SUCCESS;
+    return noxtls_aes_ecb_slow(key, data, data_len, output, type, 1U);
 }
 
 #endif /* NOXTLS_FEATURE_AES_ECB */

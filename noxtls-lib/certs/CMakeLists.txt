@@ -35,9 +35,17 @@ else()
     option(NOXTLS_HAVE_CERT_WRITE "Enable certificate writing and generation (write DER/PEM, generate self-signed)" OFF)
 endif()
 
-set(NOXTLS_CERT_SOURCES noxtls_x509.c noxtls_x509_ext.c noxtls_cert_api_refs.c)
+set(NOXTLS_CERT_SOURCES noxtls_x509.c noxtls_x509_ext.c noxtls_x509_pin.c noxtls_cert_api_refs.c)
+# Shared DER/verification/signing helpers and OCSP (used by TLS 1.2 stapling); the CA, CMS
+# and COSE files compile to nothing unless their NOXTLS_FEATURE_* macro is 1.
+list(APPEND NOXTLS_CERT_SOURCES noxtls_der_read.c noxtls_x509_verify_data.c noxtls_x509_signer.c noxtls_ocsp.c
+     noxtls_x509_ca.c noxtls_cms.c noxtls_cose.c noxtls_pkcs12.c)
 if(NOXTLS_HAVE_CERT_WRITE)
     list(APPEND NOXTLS_CERT_SOURCES noxtls_x509_write.c)
+endif()
+
+if(NOXTLS_CFG_FEATURE_KEY_WRITE)
+    list(APPEND NOXTLS_CERT_SOURCES noxtls_key_write.c)
 endif()
 
 add_library(noxtls_cert STATIC
