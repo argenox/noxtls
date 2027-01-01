@@ -15,10 +15,6 @@ keywords:
 Follow the [Start Here](./start-here/what-is-noxtls) guides for a guided path: quickstart, TLS client, HTTPS server, DTLS on embedded, certificates, and porting.
 :::
 
-:::info MISRA C:2025 in NoxTLS 0.3.0
-NoxTLS 0.3.0 is the first release built against **MISRA C:2025**. Mandatory and Required findings were fixed in the code, with no blanket exemptions. The release also adds fixed-width `uint8_t` text APIs, bounded copy helpers, a no-raw-allocator policy, and optional host stdio. Read [MISRA C:2025](./misra-c.md) for the analysis status, the conventions you will notice, and guidance for safety-related, automotive, and industrial projects.
-:::
-
 NoxTLS is a C cryptography and TLS/DTLS library for embedded and systems software. It is designed for low-footprint integration while still providing broad algorithm and protocol coverage.
 
 ## Features

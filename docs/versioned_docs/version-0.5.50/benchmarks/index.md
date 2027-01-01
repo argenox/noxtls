@@ -30,7 +30,7 @@ Benchmarks are only useful when they reflect reality rather than cherry-picked c
 
 ## Reference Library Legend (Anonymized)
 
-To avoid trademark issues while keeping comparisons transparent and apples-to-apples, third-party reference libraries are identified by consistent, neutral labels across all benchmark and footprint pages:
+To avoid trademark issues, third-party reference libraries are identified by consistent, neutral labels across all benchmark and footprint pages:
 
 | Label | Description |
 |---|---|
