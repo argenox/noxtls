@@ -354,10 +354,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/generate_sbom.py \
-            --root . \
+            --repo-root . \
             --version "${VERSION}" \
             --commit "${RELEASE_SHA}" \
-            --assets-dir release-assets \
+            --hashes release-assets \
             --output "release-assets/noxtls-v${VERSION}.cdx.json"
           (cd release-assets && LC_ALL=C sha256sum $(ls -1 | grep -v '^SHA256SUMS\.txt$' | sort) > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
