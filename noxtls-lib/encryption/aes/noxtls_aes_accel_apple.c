@@ -89,6 +89,67 @@ static void aes_arm_word_to_bytes_be(uint32_t word, uint8_t out[4])
     out[3] = (uint8_t)(word & 0xFFU);
 }
 
+static uint32_t aes_arm_bytes_be_to_word(const uint8_t in[4])
+{
+    return ((uint32_t)in[0] << 24U) |
+           ((uint32_t)in[1] << 16U) |
+           ((uint32_t)in[2] << 8U) |
+           (uint32_t)in[3];
+}
+
+/**
+ * @brief Hardware AES SubWord via ARMv8 AESE (zero S-box table lookups).
+ *
+ * Replicates the 4 bytes of @p word into all four columns of a 128-bit state
+ * so ShiftRows inside vaeseq_u8() preserves [S(b0), S(b1), S(b2), S(b3)] in
+ * every column without any shuffle table or memory index.
+ */
+static uint32_t aes_arm_subword(uint32_t word)
+{
+    uint8_t buf[16];
+    uint32_t c;
+    uint8x16_t state;
+    uint32_t result;
+
+    for (c = 0U; c < 4U; c += 1U) {
+        aes_arm_word_to_bytes_be(word, &buf[c * 4U]);
+    }
+    state = vaeseq_u8(vld1q_u8(buf), vdupq_n_u8(0U));
+    vst1q_u8(buf, state);
+    result = aes_arm_bytes_be_to_word(&buf[0U]);
+    noxtls_secure_zero(buf, sizeof(buf));
+    return result;
+}
+
+static void aes_arm_key_expansion_hw(const uint8_t *key, uint32_t *words, int nk, int rounds)
+{
+    const uint32_t nk_u = (uint32_t)nk;
+    const uint32_t total = 4U * ((uint32_t)rounds + 1U);
+    uint32_t rcon = 0x01000000U;
+    uint32_t i;
+
+    for (i = 0U; i < nk_u; i += 1U) {
+        words[i] = aes_arm_bytes_be_to_word(&key[i * 4U]);
+    }
+
+    for (i = nk_u; i < total; i += 1U) {
+        uint32_t temp = words[i - 1U];
+        if ((i % nk_u) == 0U) {
+            uint32_t rot = (temp << 8U) | (temp >> 24U);
+            uint32_t rcon_byte = (rcon >> 24U) & 0xFFU;
+            temp = aes_arm_subword(rot) ^ rcon;
+            /* GF(2^8) multiply by x modulo 0x11B for next round constant */
+            rcon_byte = ((rcon_byte << 1U) ^ ((0U - (rcon_byte >> 7U)) & 0x1BU)) & 0xFFU;
+            rcon = rcon_byte << 24U;
+        } else if ((nk_u == 8U) && ((i % nk_u) == 4U)) {
+            temp = aes_arm_subword(temp);
+        } else {
+            /* No transformation required for other word positions */
+        }
+        words[i] = words[i - nk_u] ^ temp;
+    }
+}
+
 /**
  * @brief Expand ARMv8 AES CE encryption and decryption round keys into cached context buffers.
  */
@@ -114,29 +175,27 @@ noxtls_return_t noxtls_aes_accel_apple_expand_ctx(const uint8_t *key,
         return rc;
     }
 
-    rc = noxtls_aes_key_expansion(key, words, nk, rounds);
-    if (rc == NOXTLS_RETURN_SUCCESS) {
-        for (r = 0U; r <= (uint32_t)rounds; r += 1U) {
-            uint32_t col = 0U;
-            for (col = 0U; col < 4U; col += 1U) {
-                aes_arm_word_to_bytes_be(words[(r * 4U) + col], &rk_bytes[col * 4U]);
-            }
-            aes_arm_store_rk(enc_rks, r, vld1q_u8(rk_bytes));
+    aes_arm_key_expansion_hw(key, words, nk, rounds);
+    for (r = 0U; r <= (uint32_t)rounds; r += 1U) {
+        uint32_t col = 0U;
+        for (col = 0U; col < 4U; col += 1U) {
+            aes_arm_word_to_bytes_be(words[(r * 4U) + col], &rk_bytes[col * 4U]);
         }
-
-        if (dec_rks != NULL) {
-            aes_arm_store_rk(dec_rks, 0U, aes_arm_load_rk(enc_rks, (uint32_t)rounds));
-            for (r = 1U; r < (uint32_t)rounds; r += 1U) {
-                aes_arm_store_rk(dec_rks, r, vaesimcq_u8(aes_arm_load_rk(enc_rks, (uint32_t)rounds - r)));
-            }
-            aes_arm_store_rk(dec_rks, (uint32_t)rounds, aes_arm_load_rk(enc_rks, 0U));
-        }
-        *rounds_out = (uint8_t)rounds;
+        aes_arm_store_rk(enc_rks, r, vld1q_u8(rk_bytes));
     }
+
+    if (dec_rks != NULL) {
+        aes_arm_store_rk(dec_rks, 0U, aes_arm_load_rk(enc_rks, (uint32_t)rounds));
+        for (r = 1U; r < (uint32_t)rounds; r += 1U) {
+            aes_arm_store_rk(dec_rks, r, vaesimcq_u8(aes_arm_load_rk(enc_rks, (uint32_t)rounds - r)));
+        }
+        aes_arm_store_rk(dec_rks, (uint32_t)rounds, aes_arm_load_rk(enc_rks, 0U));
+    }
+    *rounds_out = (uint8_t)rounds;
 
     noxtls_secure_zero(words, sizeof(words));
     noxtls_secure_zero(rk_bytes, sizeof(rk_bytes));
-    return rc;
+    return NOXTLS_RETURN_SUCCESS;
 }
 
 /**

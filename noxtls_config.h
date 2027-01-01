@@ -1475,17 +1475,22 @@
 #endif
 
 /* Software GHASH multiplier for AES-GCM.
- * 4 (default, every side-channel profile): Shoup 4-bit table, 256 B built on the
+ * 4 (default outside CONSTANT_TIME_STRICT): Shoup 4-bit table, 256 B built on the
  *              stack per GCM call and wiped on return (no static cache; reentrant).
  *              The table is indexed with secret-dependent nibbles of the GHASH
  *              accumulator.
- * 0: constant-time bit-serial multiply, no table (16 B key, ~8x slower GHASH);
+ * 0 (default under NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT):
+ *    constant-time bit-serial multiply, no table (16 B key, ~8x slower GHASH);
  *    for the smallest stacks or when table-lookup timing is a concern (CPUs with
- *    a data cache shared with an attacker). Explicit opt-in.
+ *    a data cache shared with an attacker).
  * Prereq: NOXTLS_FEATURE_AES_GCM=1.
  */
 #ifndef NOXTLS_GCM_TABLE_BITS
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
+#define NOXTLS_GCM_TABLE_BITS 0
+#else
 #define NOXTLS_GCM_TABLE_BITS 4
+#endif
 #endif
 
 /* With NOXTLS_GCM_TABLE_BITS=4: 1 (default) keeps a second 16-entry GHASH table
@@ -1599,23 +1604,28 @@
 #endif
 
 /* Software AES core.
- * 0 (default, every side-channel profile and every target): T-table core.
+ * 0 (default outside CONSTANT_TIME_STRICT): T-table core.
  *    Encryption with Te0..Te3 (or Te0 alone, NOXTLS_AES_COMPACT_TABLES),
  *    decryption with Td0 (equivalent inverse cipher), key schedule with the
  *    S-box table. Table indices are state and key bytes: on a CPU with a data
  *    cache that an attacker can observe this leaks through cache timing.
  *    NOXTLS_AES_ROM_TABLES and NOXTLS_AES_COMPACT_TABLES apply only here.
- * 1: table-free constant-time core, explicit opt-in. SubBytes is a bitsliced
- *    Boyar-Peralta circuit and MixColumns uses masked packed arithmetic, so no
- *    memory index or branch depends on the key or the data, including in the
- *    key expansion. Several times slower than the T-tables (see docs,
- *    Side-channel profiles) and needs no tables (about 5 KB less flash).
+ * 1 (default under NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT):
+ *    table-free constant-time core. SubBytes is a bitsliced Boyar-Peralta
+ *    circuit and MixColumns uses masked packed arithmetic, so no memory index
+ *    or branch depends on the key or the data, including in the key expansion.
+ *    Several times slower than the T-tables (see docs, Side-channel profiles)
+ *    and needs no tables (about 5 KB less flash).
  * Hardware block backends (ports, AES-NI, ARMv8) are used first when they are
  * compiled in.
  * Prereq: NOXTLS_FEATURE_AES=1.
  */
 #ifndef NOXTLS_AES_CONSTANT_TIME
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
+#define NOXTLS_AES_CONSTANT_TIME 1
+#else
 #define NOXTLS_AES_CONSTANT_TIME 0
+#endif
 #endif
 
 /* Constant-time table access for the legacy table ciphers ARIA, Camellia and
