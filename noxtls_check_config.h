@@ -1014,8 +1014,8 @@
 #if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT) && !NOXTLS_CT_COMPARE
 #error "NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT requires NOXTLS_CT_COMPARE=1."
 #endif
-/* AES and GHASH use tables by default under every side-channel profile; the table-free
- * cores are explicit options (NOXTLS_AES_CONSTANT_TIME=1, NOXTLS_GCM_TABLE_BITS=0). */
+/* Under NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT, NOXTLS_AES_CONSTANT_TIME
+ * defaults to 1 and NOXTLS_GCM_TABLE_BITS defaults to 0 (table-free cores). */
 
 /* Local helper macro scope ends here; undefine to avoid leaking into TUs. */
 #undef NOXTLS_CFG_BOOL_OK

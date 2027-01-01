@@ -71,10 +71,15 @@
  *
  * NOXTLS_FALCON_REQUIRE_HW_DOUBLE=1 turns such a build into a compile error,
  * for products whose threat model includes local timing or power analysis.
- * It is 0 by default so existing soft-float test builds keep working.
+ * Defaults to 1 under NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT, and 0
+ * otherwise so existing soft-float test builds keep working.
  */
 #ifndef NOXTLS_FALCON_REQUIRE_HW_DOUBLE
+#if defined(NOXTLS_SIDECHANNEL_PROFILE_CONSTANT_TIME_STRICT)
+#define NOXTLS_FALCON_REQUIRE_HW_DOUBLE 1
+#else
 #define NOXTLS_FALCON_REQUIRE_HW_DOUBLE 0
+#endif
 #endif
 
 #if (defined(__arm__) && (!defined(__ARM_FP) || ((__ARM_FP & 0x8) == 0))) || \
