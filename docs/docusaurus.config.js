@@ -115,6 +115,12 @@ const config = {
       },
       footer: {
         style: 'dark',
+        logo: {
+          alt: 'NoxTLS',
+          src: 'img/noxtls-logo-50.webp',
+          href: 'https://noxtls.com/',
+          width: 96,
+        },
         links: [
           {
             title: 'Documentation',
@@ -138,6 +144,14 @@ const config = {
             ],
           },
           {
+            title: 'NoxTLS',
+            items: [
+              { label: 'noxtls.com', href: 'https://noxtls.com/' },
+              { label: 'Commercial licensing', href: 'https://noxtls.com/licensing/' },
+              { label: 'NoxTLS for Rust docs', href: 'https://rsdocs.noxtls.com/' },
+            ],
+          },
+          {
             title: 'Community',
             items: [
               { label: 'GitHub', href: 'https://github.com/argenox/noxtls' },
@@ -145,7 +159,7 @@ const config = {
             ],
           },
         ],
-        copyright: `Copyright © ${new Date().getFullYear()} Argenox Technologies LLC.`,
+        copyright: `Copyright © ${new Date().getFullYear()} <a href="https://www.argenox.com/">Argenox Technologies LLC</a>. NoxTLS is an Argenox product.`,
       },
       prism: {
         theme: prismThemes.github,

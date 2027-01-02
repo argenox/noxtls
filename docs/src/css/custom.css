@@ -88,3 +88,69 @@
   opacity: 1;
   color: var(--ifm-color-primary);
 }
+
+/* Footer in Argenox navy */
+.footer.footer--dark {
+  --ifm-footer-background-color: #102d4f;
+  --ifm-footer-color: #c7d5e6;
+  --ifm-footer-link-color: #c7d5e6;
+  --ifm-footer-link-hover-color: #5ac8ff;
+  --ifm-footer-title-color: #ffffff;
+  background:
+    radial-gradient(50rem 20rem at 85% 0%, rgba(0, 170, 255, 0.16), transparent 65%),
+    linear-gradient(180deg, #102d4f 0%, #0b213c 100%);
+  padding-top: 3rem;
+  padding-bottom: 1.5rem;
+}
+
+.footer--dark .footer__title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #8fb3d9;
+  margin-bottom: 0.9rem;
+}
+
+.footer--dark .footer__link-item {
+  display: inline-block;
+  padding: 0.15rem 0;
+  font-size: 0.9375rem;
+  transition: color 0.15s ease;
+}
+
+.footer--dark .footer__link-item:hover {
+  text-decoration: none;
+}
+
+.footer--dark .footer__bottom {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(199, 213, 230, 0.18);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  text-align: left;
+}
+
+.footer--dark .footer__logo {
+  margin: 0;
+  opacity: 1;
+}
+
+.footer--dark .footer__copyright {
+  font-size: 0.8125rem;
+  color: #8fb3d9;
+}
+
+.footer--dark .footer__copyright a {
+  color: #c7d5e6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.footer--dark .footer__copyright a:hover {
+  color: #5ac8ff;
+}
