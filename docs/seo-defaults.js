@@ -23,4 +23,5 @@ export const DEFAULT_KEYWORDS = [
   'x509',
 ].join(', ');
 
-export const OG_IMAGE = `${SITE_URL}/img/logo.svg`;
+/** 1200x630 PNG. Social platforms do not render SVG preview images. */
+export const OG_IMAGE = `${SITE_URL}/img/noxtls-docs-social-card.png`;

@@ -67,6 +67,7 @@ const sidebars = {
         'benchmarks/host-x86_64',
       ],
     },
+    'comparison',
     'architecture',
     {
       type: 'category',
